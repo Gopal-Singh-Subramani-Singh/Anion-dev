@@ -1,0 +1,2327 @@
+#!/usr/bin/env python3
+"""
+Anion OS – Context Engine MVP • Unified Event Logger (+ Summarizer & Maintenance)
+
+Single-file, dependency-light Python module that:
+- Logs events to SQLite (primary) with optional JSONL mirroring.
+- Captures optional system metrics (CPU %, memory %, net bytes) when psutil is present.
+- Watches processes to emit app open/close events.
+- Provides Phase-2 summarizer hooks (local LLM via `ollama` if available; graceful fallback).
+- Includes maintenance commands (compact, prune, rotate JSONL), and a "serve" mode
+  combining process watching with periodic summarization.
+
+Quick start
+  python anion_context_event_logger.py init
+  python anion_context_event_logger.py log --source terminal --event "git status" --meta '{"cwd":"/repo"}'
+  python anion_context_event_logger.py tail --n 20
+  python anion_context_event_logger.py watch-procs --interval 3 --filter "Code" --filter "Terminal"
+  python anion_context_event_logger.py summarize --last 50 --model llama3.2:3b
+  python anion_context_event_logger.py serve --interval 3 --every 1800 --last 50
+  python anion_context_event_logger.py maint-prune --days 60
+"""
+from __future__ import annotations
+import hashlib
+import glob
+import argparse
+import contextlib
+import dataclasses
+import datetime as dt
+import json
+import threading
+import math
+import os
+import sqlite3
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+# ... (near your other imports)
+import fnmatch
+from watchdog.observers import Observer
+from watchdog.events import FileSystemEventHandler
+import shutil
+import subprocess
+import textwrap
+
+# Optional psutil for metrics & processes; degrade gracefully if missing.
+try:
+    import psutil  # type: ignore
+except Exception:  # pragma: no cover
+    psutil = None  # type: ignore
+
+ISO_FMT = "%Y-%m-%dT%H:%M:%S.%f%z"
+SUPPORTED_SOURCES = {"terminal", "app", "ai", "system"}
+_ACTION_ALLOWLIST = [
+    r"^git\s+status",
+    r"^git\s+add",
+    r"^git\s+commit",
+    r"^git\s+push",
+    r"^grep\s+",
+    r"^python\s+-m\s+pip",
+    r"^echo\s+", # Safe command for testing
+]
+# --- Watcher Config ---
+INDEX_ROOTS   = [os.path.expanduser("~/Documents"),
+                 os.path.expanduser("~/Downloads"),
+                 os.path.expanduser("~/Desktop")]
+
+INCLUDE_GLOBS = ["**/*.txt","**/*.md","**/*.pdf","**/*.py","**/*.ipynb",
+                 "**/*.json","**/*.csv","**/*.log"]
+EXCLUDE_DIRS  = {".git",".svn",".hg","__pycache__","node_modules","venv",".venv",
+                 "env",".env","site-packages","dist","build","target","out",
+                 ".local",".cache",".mozilla",".config",".idea",".vscode"}
+EXCLUDE_GLOBS = ["**/site-packages/**","**/node_modules/**","**/venv/**","**/.venv/**",
+                 "**/__pycache__/**","**/dist/**","**/build/**","**/target/**","**/out/**",
+                 "**/.local/**","**/.cache/**","**/.mozilla/**","**/.config/**"]
+@dataclasses.dataclass
+class Event:
+    timestamp: str
+    source: str  # "terminal" | "app" | "ai" | "system"
+    event: str
+    metadata: Dict[str, Any]
+    cpu: Optional[float] = None
+    mem: Optional[float] = None
+    net_in: Optional[int] = None
+    net_out: Optional[int] = None
+
+
+@dataclasses.dataclass
+class Nudge:
+    key: str
+    message: str
+
+@dataclasses.dataclass
+class NudgeAction:
+    key: str
+    label: str
+    command: str
+    cwd: Optional[str] = None
+
+
+
+
+class EventLogger:
+# In anion_ct_test.py, EventLogger.__init__
+    def __init__(
+        self,
+        db_path: str | Path = "~/.anion/context/events.db",
+        jsonl_path: Optional[str | Path] = "~/.anion/context/events.jsonl",
+        enable_metrics: bool = True,) -> None:
+# Phase 4: proactive engine rule control
+        self.DISABLED_RULE_KEYS: set[str] = set()  # existing fix
+        self._rule_cfg: dict = _load_rule_config()
+        self._rule_cfg_mtime = _RULES_PATH.stat().st_mtime if _RULES_PATH.exists() else 0.0
+        self.db_path = Path(os.path.expanduser(db_path))
+        self.jsonl_path = Path(os.path.expanduser(jsonl_path)) if jsonl_path else None
+        self.enable_metrics = enable_metrics
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.jsonl_path:
+            self.jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # 🔧 Create the lock BEFORE any method that uses it
+        import threading
+        self._lock = threading.RLock()
+
+        # DB setup
+        self._conn = self._connect()           # ok without lock
+        self._init_db()
+    def _now_iso(self):
+        import datetime
+        return datetime.datetime.now().isoformat(timespec="seconds")
+
+    def _file_sha256(self, path: str) -> str:
+        import hashlib
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def _refresh_rule_cfg_if_changed(self) -> None:
+        try:
+            if _RULES_PATH.exists():
+                mt = _RULES_PATH.stat().st_mtime
+                if mt != self._rule_cfg_mtime:
+                    self._rule_cfg = _load_rule_config()
+                    self._rule_cfg_mtime = mt
+                    print("[rules] reloaded rules.yaml")
+        except Exception:
+            pass
+    def search_files_keyword(self, query: str, k: int = 10) -> list[dict]:
+        """
+        Keyword search over indexed files (path and text content).
+        """
+        like_query = f"%{query}%"
+        fts_query = query + "*" # For FTS match, if we add it later
+        
+        with self._lock:
+            cur = self._conn.cursor()
+            # Simple LIKE search on path and text
+            cur.execute("""
+                SELECT path, mtime, size, text, 1.0 AS score
+                FROM file_vecs
+                WHERE path LIKE ? OR text LIKE ?
+                ORDER BY mtime DESC
+                LIMIT ?
+            """, (like_query, like_query, k))
+            rows = cur.fetchall()
+            
+        return [dict(r) for r in rows]
+
+    def search_files_hybrid(self, q: str, k: int = 10, pool: int = 300, embed_model: str = "nomic-embed-text") -> list[dict]:
+        """
+        Combine keyword and embedding scores for file search.
+        """
+        # --- Keyword slice ---
+        kw_hits = self.search_files_keyword(q, k=max(k, 20))
+        kw_scores = {h["path"]: float(h["score"]) for h in kw_hits}
+
+        # --- Embedding slice ---
+        embed_hits = self.search_files_embed(q, k=max(k, 20), pool=pool, embed_model=embed_model)
+        emb_scores = {h["path"]: float(h["score"]) for h in embed_hits}
+
+        # --- Union + score ---
+        union_paths = set(kw_scores) | set(emb_scores)
+        combined = []
+        
+        # Helper to get the full record from either list
+        def _get_hit(path):
+            for h in kw_hits:
+                if h["path"] == path: return h
+            for h in embed_hits:
+                if h["path"] == path: return h
+            return None
+
+        for path in union_paths:
+            base = _get_hit(path)
+            if not base: continue
+            
+            kw = kw_scores.get(path, 0.0)
+            emb = emb_scores.get(path, 0.0)
+            score = 0.3 * kw + 0.7 * emb # Same weighting as event search
+            
+            combined.append({
+                "path": path,
+                "score": float(score),
+                "preview": (base.get("preview") or base.get("text") or "")[:200].replace("\n", " "),
+                "mtime": base.get("mtime"),
+            })
+
+        combined.sort(key=lambda r: r["score"], reverse=True)
+        return combined[:k]
+# In anion_ct_ui.py, inside the AnionUI class
+    def fetch_summaries(self, limit: int = 50):
+        with self._lock:
+            c = self._conn.cursor()
+            c.execute("SELECT id, created_at, summary FROM summaries ORDER BY id DESC LIMIT ?", (limit,))
+            return [dict(r) for r in c.fetchall()]
+
+    def on_search_keyword(self):
+        q = self.search_var.get().strip()
+        if not q:
+            return
+        self.status.set(f"Searching (keyword): {q}")
+        self._busy(True)
+        def fn():
+            # FIX: Call the correct backend method, fts_search
+            return self.logger.fts_search(q, limit=50) 
+        def done(results, err):
+            self._busy(False)
+            if err:
+                messagebox.showerror("Search error", str(err)); self.status.set("Search failed"); return
+            # You will need a way to render these results, see UI enhancements below
+            self._render_search_results(results) # Example of a dedicated render function
+            self.status.set(f"Found {len(results)}")
+        run_bg(fn, on_done=done, on_error=self._on_error)
+
+    def _textify_event_row(self, row: sqlite3.Row) -> str:
+        # Build a single string for embedding/search
+        meta = row["metadata"]
+        try:
+            meta = json.dumps(json.loads(meta), ensure_ascii=False)
+        except Exception:
+            meta = str(meta)
+        return f"{row['source']} :: {row['event']} :: {meta}"
+
+
+    def search_keyword(
+        self,
+        q: str,
+        k: int = 10,
+        since: str | None = None,
+        until: str | None = None,
+        types: list[str] | None = None,
+    ) -> list[dict]:
+        """
+        Keyword/FTS search over events, returning dict rows the UI can render.
+        """
+        rows = self.fts_search(q, limit=k, since=since, until=until, types=types)
+        # fts_search likely returns sqlite3.Row; convert to dict
+        out = []
+        for r in rows:
+            d = dict(r)
+            # keep only what UI expects; add a 'kw' score = 1.0 to show a value in the Score column
+            d["kw"] = 1.0
+            out.append({
+                "timestamp": d.get("timestamp"),
+                "source":    d.get("source"),
+                "event":     d.get("event"),
+                "metadata":  d.get("metadata"),
+                "kw":        d.get("kw", 1.0),
+            })
+        return out
+
+
+    def _embed_text(self, text: str, embed_model: str) -> Optional[list[float]]:
+        """
+        Return an embedding for text using either:
+          - Ollama (default, via HTTP API on localhost:11434)
+          - Sentence-Transformers if embed_model starts with "st:".
+        """
+        if embed_model.startswith("st:"):
+            model_name = embed_model.split("st:",1)[1] or "all-MiniLM-L6-v2"
+            try:
+                from sentence_transformers import SentenceTransformer
+            except ImportError:
+                raise RuntimeError("sentence-transformers not installed. Run `pip install sentence-transformers`")
+            # cache the model
+            if not hasattr(self, "_st_model") or getattr(self, "_st_model_name", None) != model_name:
+                self._st_model = SentenceTransformer(model_name)
+                self._st_model_name = model_name
+            vec = self._st_model.encode([text], normalize_embeddings=True)[0]
+            return vec.tolist()
+
+        # Otherwise try Ollama embeddings
+        import urllib.request, json
+        payload = json.dumps({"model": embed_model, "prompt": text}).encode("utf-8")
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/embeddings",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = resp.read().decode("utf-8", errors="ignore")
+            obj = json.loads(body)
+            if "embedding" in obj:
+                return [float(x) for x in obj["embedding"]]
+            if "embeddings" in obj and obj["embeddings"]:
+                return [float(x) for x in obj["embeddings"][0]]
+        except Exception as e:
+            print("[embed] error:", e, file=sys.stderr)
+        return None
+
+
+    def backfill_event_embeddings(self, limit: int = 500, embed_model: str = "nomic-embed-text") -> int:
+        """
+        Create embeddings for events missing in event_vecs (most recent first).
+        Returns number of rows embedded.
+        """
+        emb = Embedder(embed_model)
+        done = 0
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                SELECT e.id, e.timestamp, e.source, e.event, e.metadata
+                FROM events e
+                LEFT JOIN event_vecs v ON v.event_id = e.id
+                WHERE v.event_id IS NULL
+                ORDER BY e.id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            )
+            rows = cur.fetchall()
+
+        for r in rows:
+            text = self._textify_event_row(r)
+            vec = self._embed_text(text, embed_model)
+            if not vec:
+                continue
+            norm = math.sqrt(sum(x*x for x in vec))
+            rec = (r["id"], r["timestamp"], text, json.dumps(vec), norm)
+            with self._lock:
+                cur = self._conn.cursor()
+                cur.execute(
+                    "INSERT OR REPLACE INTO event_vecs(event_id, ts, text, embedding, norm) VALUES (?,?,?,?,?)",
+                    rec,
+                )
+                self._conn.commit()
+            done += 1
+        return done
+    def _nudge_recent_ts(self, key: str, within_seconds: int) -> Optional[str]:
+        cutoff = (dt.datetime.now(tz=dt.timezone.utc).astimezone() - dt.timedelta(seconds=within_seconds)).strftime(ISO_FMT)
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT created_at FROM nudges WHERE key=? AND created_at >= ? ORDER BY created_at DESC LIMIT 1", (key, cutoff))
+            row = cur.fetchone()
+        return row["created_at"] if row else None
+
+    def emit_nudge(self, n: Nudge, cooldown_seconds: int = 3600,
+                   mirror_as_event: bool = True,
+                   actions: Optional[list[NudgeAction]] = None) -> bool:
+        if self._nudge_recent_ts(n.key, cooldown_seconds):
+            return False
+        now = _iso_now()
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("INSERT INTO nudges(key, message, created_at) VALUES (?,?,?)",
+                        (n.key, n.message, now))
+            nudge_id = cur.lastrowid
+            if mirror_as_event:
+                cur.execute(
+                    "INSERT INTO events(timestamp, source, event, metadata, cpu, mem, net_in, net_out) VALUES (?,?,?,?,?,?,?,?)",
+                    (now, "system", f"nudge:{n.key}", json.dumps({"message": n.message}), 0.0, 0.0, 0, 0)
+                )
+            if actions:
+                for a in actions:
+                    cur.execute(
+                        "INSERT INTO nudge_actions(nudge_id, key, label, command, cwd, created_at) VALUES (?,?,?,?,?,?)",
+                        (nudge_id, a.key, a.label, a.command, a.cwd, now)
+                    )
+            self._conn.commit()
+        print(f"[nudge] {n.message}")
+        try:
+            _notify_desktop("Anion OS — Nudge", n.message)
+        except Exception:
+            pass
+        return True
+
+
+    def run_rules_once(self) -> int:
+        self._refresh_rule_cfg_if_changed()
+        cfg = self._rule_cfg
+        disabled = getattr(self, "DISABLED_RULE_KEYS", set())
+
+        def actions_for(n: Nudge) -> list[NudgeAction]:
+            if n.key == "git-commit-suggest":
+                return [
+                    NudgeAction("git-status", "Check status", "git status"),
+                    NudgeAction("git-add", "Stage changes", "git add -p"),
+                    NudgeAction("git-commit", "Commit snapshot", 'git commit -m "snapshot"'),
+                    NudgeAction("git-push", "Push branch", "git push"),
+                ]
+            if n.key == "pip-remedy":
+                return [
+                    NudgeAction("pip-upgrade", "Upgrade pip", "python -m pip install --upgrade pip"),
+                ]
+            if n.key.startswith("repeat-open:"):
+                import os
+                path = n.key.split("repeat-open:", 1)[1]
+                return [
+                    NudgeAction("grep-refs", f"Grep refs to {os.path.basename(path)}",
+                                f'grep -R "{os.path.basename(path)}" .'),
+                ]
+            return []
+
+        emitted = 0
+        rules = [
+            (rule_git_commit,            "git-commit-suggest"),
+            (rule_git_add_no_commit,     "git-add-no-commit"),
+            (rule_pip_failure,           "pip-remedy"),
+            (rule_reopened_without_edit, "repeat-open"),
+        ]
+        for fn, _ in rules:
+            try:
+                n = fn(self)
+                if not n:
+                    continue
+                en, cd = _match_rule_enabled(cfg, n.key)
+                if n.key in disabled or not en:
+                    continue
+                # Attach actions here:
+                self.emit_nudge(n, cooldown_seconds=cd, actions=actions_for(n))
+                emitted += 1
+            except Exception as e:
+                print("[rules] error in", getattr(fn, "__name__", str(fn)), e, file=sys.stderr)
+        return emitted
+
+
+
+
+
+
+    def backfill_summary_embeddings(self, limit: int = 200, embed_model: str = "nomic-embed-text") -> int:
+        emb = Embedder(embed_model)
+        done = 0
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                SELECT s.id, s.ts_range_start, s.ts_range_end, s.summary, s.created_at
+                FROM summaries s
+                LEFT JOIN summary_vecs v ON v.summary_id = s.id
+                WHERE v.summary_id IS NULL
+                ORDER BY s.id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            )
+            rows = cur.fetchall()
+
+        for r in rows:
+            text = r["summary"]
+            vec = self._embed_text(r["summary"], embed_model)
+            if not vec:
+                continue
+            norm = math.sqrt(sum(x*x for x in vec))
+            rec = (r["id"], r["ts_range_start"], r["ts_range_end"], text, json.dumps(vec), norm, r["created_at"])
+            with self._lock:
+                cur = self._conn.cursor()
+                cur.execute(
+                    "INSERT OR REPLACE INTO summary_vecs(summary_id, ts_range_start, ts_range_end, summary, embedding, norm, created_at) VALUES (?,?,?,?,?,?,?)",
+                    rec,
+                )
+                self._conn.commit()
+            done += 1
+        return done
+    def search_embed_events(self, query: str, k: int = 8, pool: int = 500, embed_model: str = "nomic-embed-text:latest") -> list[dict]:
+        """
+        Pure embedding search on events: compute query embedding, score against event_vecs (cosine),
+        return top-k with joined event details.
+        """
+        q_vec =self._embed_text(query, embed_model)
+        if not q_vec:
+            return []
+        q_norm = math.sqrt(sum(x*x for x in q_vec))
+
+        # get pool of candidates (most recent vectors)
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT event_id, ts, text, embedding, norm FROM event_vecs ORDER BY event_id DESC LIMIT ?", (pool,))
+            cand = cur.fetchall()
+
+        scored = []
+        for c in cand:
+            evec = json.loads(c["embedding"])
+            sim = _cosine(q_vec, evec, q_norm, c["norm"])
+            scored.append((sim, c))
+
+        scored.sort(key=lambda t: t[0], reverse=True)
+        top = scored[:k]
+
+        # join back event rows
+        results = []
+        with self._lock:
+            cur = self._conn.cursor()
+            for sim, c in top:
+                cur.execute("SELECT id, timestamp, source, event, metadata FROM events WHERE id = ?", (c["event_id"],))
+                er = cur.fetchone()
+                results.append({
+                    "score": sim,
+                    "id": er["id"],
+                    "timestamp": er["timestamp"],
+                    "source": er["source"],
+                    "event": er["event"],
+                    "metadata": er["metadata"],
+                })
+        return results
+
+   
+    def search_hybrid(self, q: str, k: int = 8, pool: int = 300, embed_model: str = "nomic-embed-text", types=None):
+        """
+        Combine keyword (LIKE) and embedding scores.
+        - Pull kw hits from recent events
+        - Pull embed hits from vector pool
+        - Merge with simple weighted score
+        Returns list[{...,'kw':..,'embed':..,'score':..}]
+        """
+        import json, math
+        # --- keyword slice (very light; adjust if you have FTS) ---
+        where = ""
+        args = []
+        if types:
+            qs = ",".join(["?"] * len(types))
+            where += ((" WHERE " if not where else " AND ") + f"source IN ({qs})")
+            args.extend(types)
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(f"""
+                SELECT id, timestamp, source, event, metadata
+                FROM events
+                {where if where else ""}
+                ORDER BY id DESC LIMIT 800
+            """, (*args,))
+            evs = [dict(r) for r in cur.fetchall()]
+
+        kw_scores = {}
+        q_low = q.lower()
+        for r in evs:
+            hay = f"{r['source']} {r['event']} {r.get('metadata','')}"
+            if q_low in str(hay).lower():
+                kw_scores[r["id"]] = 1.0  # simple match flag (can be TF-IDF/FTS if you have it)
+
+        # --- embedding slice ---
+        embed_hits = self.search_embed_events(q, k=max(k*2, 8), pool=pool, embed_model=embed_model) or []
+        # FIX: Use "score" which is the key returned by search_embed_events
+        emb_scores = {h["id"]: float(h.get("score", 0.0)) for h in embed_hits}
+
+        # --- union + score ---
+        union_ids = set(kw_scores) | set(emb_scores)
+        combined = []
+        for eid in union_ids:
+            base = next((e for e in evs if e["id"] == eid), None)
+            if not base:
+                # pull minimal info from embed_hits
+                base = next((h for h in embed_hits if h["id"] == eid), None)
+                if not base:
+                    continue
+            kw = kw_scores.get(eid, 0.0)
+            emb = emb_scores.get(eid, 0.0)
+            score = 0.3 * kw + 0.7 * emb
+            combined.append({
+                "id": base["id"],
+                "timestamp": base.get("timestamp"),
+                "source": base.get("source"),
+                "event": base.get("event"),
+                "metadata": base.get("metadata"),
+                "kw": float(kw),
+                "embed": float(emb),
+                "score": float(score),
+            })
+
+        combined.sort(key=lambda r: r["score"], reverse=True)
+        return combined[:k]
+
+
+    def _read_text_file(self, path: str, max_bytes: int = 200_000) -> tuple[str, str, int, float]:
+        """
+        Return (text, sha256, size, mtime). Truncates to max_bytes. Skips probable binaries.
+        """
+        p = os.path.abspath(path)
+        st = os.stat(p)
+        size = st.st_size
+        mtime = st.st_mtime
+        with open(p, "rb") as f:
+            data = f.read(max_bytes + 2048)  # a little extra for binary check
+        if _is_probably_binary(data):
+            raise ValueError("binary file")
+        # normalize to utf-8 text
+        text = data[:max_bytes].decode("utf-8", errors="replace")
+        sha = _sha256(text.encode("utf-8", errors="ignore"))
+        return text, sha, size, mtime
+
+    def search_files_embed(self, query: str, k: int = 8, pool: int = 400, embed_model: str = "nomic-embed-text") -> list[dict]:
+            """
+            Embedding search against file_vecs (top-k).
+            """
+            q_vec = self._embed_text(query, embed_model)
+            if not q_vec:
+                return []
+            
+            q_norm = math.sqrt(sum(x*x for x in q_vec))
+            
+            with self._lock:
+                cur = self._conn.cursor()
+                cur.execute("SELECT path, mtime, size, text, embedding, norm FROM file_vecs ORDER BY mtime DESC LIMIT ?", (pool,))
+                rows = cur.fetchall()
+            
+            scored = []
+            for r in rows:
+                evec = json.loads(r["embedding"])
+                sim = _cosine(q_vec, evec, q_norm, r["norm"])
+                scored.append((sim, r))
+            
+            scored.sort(key=lambda t: t[0], reverse=True)
+            
+            out = []
+            for sim, r in scored[:k]:
+                out.append({
+                    "score": sim,
+                    "path": r["path"],
+                    "mtime": r["mtime"],
+                    "size": r["size"],
+                    "preview": r["text"][:200].replace("\n", " "),
+                })
+                
+            return out
+
+    def index_files_from_globs(self, patterns, embed_model="nomic-embed-text", max_bytes=200_000, verbose=False) -> int:
+        """
+        Expand one or more glob patterns and index each matching file.
+        Returns the number of files successfully indexed/updated.
+        """
+        import os, glob
+
+        if isinstance(patterns, str):
+            patterns = [patterns]
+
+        # Expand globs → absolute paths → dedupe
+        files = []
+        for pat in patterns:
+            matches = glob.glob(os.path.expanduser(pat), recursive=True)
+            files.extend(matches)
+        files = [os.path.abspath(p) for p in files if os.path.isfile(p)]
+        files = sorted(set(files))
+
+        if verbose:
+            print(f"[files-index] matched {len(files)} file(s) from patterns: {patterns}")
+
+        count = 0
+        for path in files:
+            try:
+                ok = self.index_file(path, embed_model=embed_model, max_bytes=max_bytes)
+                if ok:
+                    count += 1
+            except Exception as e:
+                if verbose:
+                    print(f"[files-index] error indexing {path}: {e}")
+                # continue with the rest
+
+        if verbose:
+            print(f"[files-index] indexed total: {count}")
+        return count
+
+
+    def index_file(self, path: str, embed_model: str = "nomic-embed-text", max_bytes: int = 200_000) -> bool:
+        """
+        Index one file into file_vecs.
+        Returns True if indexed (or updated), False if skipped.
+        """
+        import os, json, math
+
+        if not os.path.isfile(path):
+            print(f"[files-index] skip (not a file): {path}")
+            return False
+
+        try:
+            st = os.stat(path)
+            size = int(st.st_size)
+            mtime = float(st.st_mtime)
+
+            # Check if file is already indexed and unchanged
+            with self._lock:
+                cur = self._conn.cursor()
+                cur.execute("SELECT mtime, sha256 FROM file_vecs WHERE path = ?", (path,))
+                existing = cur.fetchone()
+            
+            # Read and hash the raw text
+            text, kind = _extract_file_text(path, max_bytes=max_bytes)
+            if kind in ("other", "error", "text/oversize"):
+                return False # Don't index non-text
+            
+            sha256 = self._file_sha256(path) # Use file hash for mtime check
+
+            if existing and existing["mtime"] == mtime and existing["sha256"] == sha256:
+                return False # File is already up-to-date
+
+        except Exception as e:
+            print(f"[files-index] skip (read error): {path} :: {e}")
+            return False
+
+        # File is new or changed, generate embedding
+        vec = self._embed_text(text, embed_model)
+        if not vec:
+            print(f"[files-index] skip (no embedding) model={embed_model} path={path}")
+            return False
+
+        norm = math.sqrt(sum(x*x for x in vec)) or 1.0
+        emb_json = json.dumps(vec)
+        indexed_at = self._now_iso()
+
+        with self._lock:
+            cur = self._conn.cursor()
+            # Upsert the new/updated file record
+            cur.execute("""
+                INSERT INTO file_vecs(path, mtime, size, sha256, text, embedding, norm, indexed_at)
+                VALUES (?,?,?,?,?,?,?,?)
+                ON CONFLICT(path) DO UPDATE SET
+                  mtime      = excluded.mtime,
+                  size       = excluded.size,
+                  sha256     = excluded.sha256,
+                  text       = excluded.text,
+                  embedding  = excluded.embedding,
+                  norm       = excluded.norm,
+                  indexed_at = excluded.indexed_at
+            """, (path, mtime, size, sha256, text, emb_json, norm, indexed_at))
+            self._conn.commit()
+
+        print(f"[files-index] indexed: {path} (dim={len(vec)})")
+        return True
+
+
+    def _is_allowed_action(self, cmd: str) -> bool:
+        import re
+        for pat in self._ACTION_ALLOWLIST if hasattr(self, "_ACTION_ALLOWLIST") else _ACTION_ALLOWLIST:
+            if re.search(pat, cmd):
+                return True
+        return False
+
+    def attach_actions_to_last_nudge(self, actions: list[NudgeAction]) -> list[int]:
+        """Attach actions to the most recently inserted nudge; return action ids."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT id FROM nudges ORDER BY id DESC LIMIT 1")
+            n = cur.fetchone()
+            if not n:
+                return []
+            now = _iso_now()
+            ids = []
+            for a in actions:
+                cur.execute(
+                    "INSERT INTO nudge_actions(nudge_id,key,label,command,cwd,created_at) VALUES (?,?,?,?,?,?)",
+                    (n["id"], a.key, a.label, a.command, a.cwd, now),
+                )
+                ids.append(cur.lastrowid)
+            self._conn.commit()
+        return ids
+
+    def list_pending_actions(self, limit: int = 20) -> list[dict]:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                SELECT a.id, a.nudge_id, a.key, a.label, a.command, a.cwd,
+                       a.created_at, a.executed_at, a.exit_code
+                FROM nudge_actions a
+                ORDER BY a.id DESC
+                LIMIT ?
+                """,
+                (limit,)
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def run_action(self, action_id: int, dry_run: bool = False, assume_yes: bool = False, timeout_sec: int = 120) -> dict:
+        """Run one action by id with safety checks. Returns execution record."""
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT * FROM nudge_actions WHERE id=?", (action_id,))
+            a = cur.fetchone()
+        if not a:
+            raise ValueError(f"Action {action_id} not found")
+
+        cmd = a["command"]
+        cwd = a["cwd"] or os.getcwd()
+        if not self._is_allowed_action(cmd) and not assume_yes:
+            raise PermissionError(
+                f"Command not allowed by policy: {cmd!r}. Re-run with --yes to force."
+            )
+
+        if dry_run:
+            return {"id": a["id"], "command": cmd, "cwd": cwd, "dry_run": True}
+
+        # Execute
+        try:
+            proc = subprocess.run(
+                cmd, shell=True, cwd=cwd,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                timeout=timeout_sec, check=False
+            )
+            exit_code = proc.returncode
+            out = proc.stdout.decode("utf-8", errors="replace")[:8000]
+            err = proc.stderr.decode("utf-8", errors="replace")[:8000]
+        except subprocess.TimeoutExpired as e:
+            exit_code, out, err = 124, "", f"Timeout after {timeout_sec}s"
+
+        # Store result + mirror as event
+        now = _iso_now()
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "UPDATE nudge_actions SET executed_at=?, exit_code=?, stdout=?, stderr=? WHERE id=?",
+                (now, exit_code, out, err, a["id"])
+            )
+            cur.execute(
+                "INSERT INTO events(timestamp, source, event, metadata, cpu, mem, net_in, net_out) VALUES (?,?,?,?,?,?,?,?)",
+                (now, "system", f"action:{a['key']}:{'ok' if exit_code==0 else 'fail'}",
+                 json.dumps({"action_id": a["id"], "command": cmd, "cwd": cwd, "exit_code": exit_code}),
+                 0.0, 0.0, 0, 0)
+            )
+            self._conn.commit()
+        return {"id": a["id"], "command": cmd, "cwd": cwd, "exit_code": exit_code}
+
+    def backfill_files_from_events(self, embed_model: str = "nomic-embed-text:latest", max_bytes: int = 200_000, last_n: int = 500) -> int:
+        """
+        Scan last N events' metadata for file paths (keys like 'path', 'file', 'filepath')
+        and index them if present. Returns count indexed.
+        """
+        rows = self.fetch_last_n(last_n)
+        paths: set[str] = set()
+        for r in rows:
+            meta = r["metadata"]
+            try:
+                meta = json.loads(meta) if isinstance(meta, str) else meta
+            except Exception:
+                meta = {}
+            if isinstance(meta, dict):
+                for k in ("path", "file", "filepath", "filename"):
+                    v = meta.get(k)
+                    if isinstance(v, str):
+                        ap = os.path.abspath(os.path.expanduser(v))
+                        paths.add(ap)
+        cnt = 0
+        for p in sorted(paths):
+            try:
+                if self.index_file(p, embed_model=embed_model, max_bytes=max_bytes):
+                    cnt += 1
+            except Exception:
+                continue
+        return cnt
+
+    def ask(self, question: str, k: int = 8, model: str = "qwen2.5-coder:3b", embed_model: str = "nomic-embed-text:latest") -> str:
+        """
+        Retrieve top-k hybrid results from events, plus recent summaries if available,
+        and answer the question with the local LLM.
+        """
+        # ensure we have some embeddings
+        try:
+            if self.backfill_event_embeddings(limit=0) == 0:
+                pass  # no-op; table may already be filled
+        except Exception:
+            pass
+
+        hits = self.search_hybrid(question, k=k, pool=max(300, k*20), embed_model=embed_model)
+
+        # include last 2 summaries (optional context)
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT id, ts_range_start, ts_range_end, summary FROM summaries ORDER BY id DESC LIMIT 2")
+            sums = cur.fetchall()
+
+        ctx_lines = []
+        if sums:
+            ctx_lines.append("Summaries:")
+            for s in sums:
+                ctx_lines.append(f"- [{s['ts_range_start']} → {s['ts_range_end']}] {s['summary']}")
+            ctx_lines.append("")
+
+        ctx_lines.append("Relevant events:")
+        for h in hits:
+            ctx_lines.append(f"- [{h['timestamp']}] {h['source']}: {h['event']} | meta={h['metadata']} (score={h['score']:.3f})")
+
+        prompt = (
+            "You are a helpful assistant that answers questions using the provided activity logs and summaries.\n"
+            "Answer concisely and cite the relevant events in plain text (timestamps). If you don't know, say so.\n\n"
+            + "\n".join(ctx_lines)
+            + "\n\nQuestion: " + question + "\n\nAnswer:"
+        )
+
+        return LocalSummarizer(model=model).generate(prompt)
+
+
+
+       
+
+
+    # ————— SQLite setup —————
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        with contextlib.suppress(Exception):
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+
+    def _init_db(self) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS events (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  timestamp TEXT NOT NULL,
+                  source TEXT NOT NULL CHECK (source IN ('terminal','app','ai','system')),
+                  event TEXT NOT NULL,
+                  metadata TEXT NOT NULL,
+                  cpu REAL,
+                  mem REAL,
+                  net_in INTEGER,
+                  net_out INTEGER
+                );
+                """
+            )
+            # Phase 3: embedding indexes (events + summaries)
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS event_vecs (
+                  event_id INTEGER PRIMARY KEY,
+                  ts TEXT NOT NULL,
+                  text TEXT NOT NULL,
+                  embedding TEXT NOT NULL,   -- JSON list[float]
+                  norm REAL NOT NULL,
+                  FOREIGN KEY(event_id) REFERENCES events(id) ON DELETE CASCADE
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_event_vecs_ts ON event_vecs(ts);")
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS summary_vecs (
+                  summary_id INTEGER PRIMARY KEY,
+                  ts_range_start TEXT NOT NULL,
+                  ts_range_end TEXT NOT NULL,
+                  summary TEXT NOT NULL,
+                  embedding TEXT NOT NULL,   -- JSON list[float]
+                  norm REAL NOT NULL,
+                  created_at TEXT NOT NULL,
+                  FOREIGN KEY(summary_id) REFERENCES summaries(id) ON DELETE CASCADE
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_summary_vecs_ts ON summary_vecs(ts_range_end);")
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS nudges (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  key TEXT NOT NULL,         
+                  message TEXT NOT NULL,
+                  created_at TEXT NOT NULL
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_nudges_key ON nudges(key);")
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS file_vecs (
+                  path TEXT PRIMARY KEY,         -- absolute path
+                  mtime REAL NOT NULL,           -- os.path.getmtime
+                  size  INTEGER NOT NULL,        -- bytes
+                  sha256 TEXT NOT NULL,          -- content hash (of truncated text)
+                  text  TEXT NOT NULL,           -- truncated, normalized text
+                  embedding TEXT NOT NULL,       -- JSON list[float]
+                  norm REAL NOT NULL,
+                  indexed_at TEXT NOT NULL
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_file_vecs_mtime ON file_vecs(mtime);")
+            # --- Phase 4.2: nudge_actions table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS nudge_actions (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  nudge_id INTEGER NOT NULL,
+                  key TEXT NOT NULL,
+                  label TEXT NOT NULL,
+                  command TEXT NOT NULL,
+                  cwd TEXT,
+                  created_at TEXT NOT NULL,
+                  executed_at TEXT,
+                  exit_code INTEGER,
+                  stdout TEXT,
+                  stderr TEXT,
+                  FOREIGN KEY(nudge_id) REFERENCES nudges(id) ON DELETE CASCADE
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_nudge_actions_pending ON nudge_actions(executed_at);")
+
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(timestamp);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_events_source ON events(source);")
+            # Optional FTS for event + metadata
+            with contextlib.suppress(sqlite3.OperationalError):
+                cur.execute(
+                    """
+                    CREATE VIRTUAL TABLE events_fts USING fts5(
+                        event, metadata,
+                        content='events', content_rowid='id'
+                    );
+                    """
+                )
+            # Phase-2 summaries table
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS summaries (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  ts_range_start TEXT NOT NULL,
+                  ts_range_end   TEXT NOT NULL,
+                  event_count    INTEGER NOT NULL,
+                  summary        TEXT NOT NULL,
+                  created_at     TEXT NOT NULL
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_summaries_ts ON summaries(ts_range_end);")
+            self._conn.commit()
+
+    # ————— Metrics helpers —————
+    def _system_metrics(self) -> Tuple[Optional[float], Optional[float], Optional[int], Optional[int]]:
+        if not self.enable_metrics or psutil is None:
+            return None, None, None, None
+        try:
+            cpu = psutil.cpu_percent(interval=None)
+            mem = psutil.virtual_memory().percent
+            net = psutil.net_io_counters()
+            return cpu, mem, int(net.bytes_recv), int(net.bytes_sent)
+        except Exception:
+            return None, None, None, None
+    
+
+
+    def fetch_recent_events(self, n: int = 20, types: Optional[List[str]] = None) -> List[sqlite3.Row]:
+        """Get recent events (default 20). Optionally filter by source types."""
+        sql = "SELECT timestamp, source, event, metadata FROM events"
+        params: List[Any] = []
+        if types:
+            qs = ",".join(["?"] * len(types))
+            sql += f" WHERE source IN ({qs})"
+            params.extend(types)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(n)
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+        return list(reversed(rows))  # chronological
+
+    def build_context_snippet(self, n=20, include_meta=True):
+        import json
+        def _coerce_meta(meta):
+            if meta is None:
+                return {}
+            if isinstance(meta, str):
+                try:
+                    meta = json.loads(meta)
+                except Exception:
+                    return {}
+            if not isinstance(meta, dict):
+                return {}
+            wanted = ("cwd", "path", "pid", "exit_code")
+            return {k: meta.get(k) for k in wanted if k in meta}
+
+        def _trunc(s, k=48):
+            s = str(s)
+            return s if len(s) <= k else s[:k-1] + "…"
+
+        rows = self.fetch_recent_events(n)
+        out = []
+        for r in rows:
+            # sqlite3.Row -> dict if needed
+            if not isinstance(r, dict):
+                r = dict(r)
+            ts   = r.get("timestamp") or r.get("ts") or ""
+            kind = r.get("source")    or r.get("kind") or ""
+            ev   = r.get("event")     or r.get("data") or ""
+            line = f"[{ts}] {kind}: {_trunc(ev, 120)}"
+            if include_meta:
+                m = _coerce_meta(r.get("metadata"))
+                if m:
+                    parts = []
+                    if "cwd" in m:       parts.append(f"cwd={_trunc(m['cwd'])}")
+                    if "path" in m:      parts.append(f"path={_trunc(m['path'])}")
+                    if "pid" in m:       parts.append(f"pid={m['pid']}")
+                    if "exit_code" in m: parts.append(f"exit={m['exit_code']}")
+                    if parts:
+                        line += " (" + ", ".join(parts) + ")"
+            out.append(line)
+        return "\n".join(out)
+
+
+    def get_context_for_ai(self, max_events: int = 15) -> str:
+        snippet = self.build_context_snippet(max_events)
+        return (
+            "Here is the recent user/system context you should consider:\n"
+            f"{snippet}\n\n"
+            "Use this context when answering or deciding the next action."
+        )
+    def run_summarizer(self, last_n=50, model="qwen2.5-coder:3b", store=True):
+        return self._el_run_summarizer(last_n=last_n, model=model, store=store)
+
+    def daily_digest(self, day_offset: int = 0, model: str = "qwen2.5-coder:3b") -> str:
+        """Summarize events for today (offset by N days) using the local summarizer."""
+        local_now = dt.datetime.now().astimezone()
+        day = (local_now - dt.timedelta(days=day_offset)).date()
+        start = dt.datetime.combine(day, dt.time.min, tzinfo=local_now.tzinfo).strftime(ISO_FMT)
+        end   = dt.datetime.combine(day, dt.time.max, tzinfo=local_now.tzinfo).strftime(ISO_FMT)
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "SELECT timestamp, source, event, metadata FROM events WHERE timestamp BETWEEN ? AND ? ORDER BY id ASC",
+                (start, end),
+            )
+            rows = cur.fetchall()
+        if not rows:
+            return f"(no events for {day})"
+        lines = [f"[{r['timestamp']}] {r['source']}: {r['event']} | meta={r['metadata']}" for r in rows]
+        log_text = "\n".join(lines)
+        prompt = f"Summarize the following system activity for {day}:\n\n{log_text}"
+        return LocalSummarizer(model=model).generate(prompt)
+
+
+
+
+
+    # ————— Core logging —————
+    def log_event(self, source: str, event: str, metadata: Optional[Dict[str, Any]] = None) -> Event:
+        if source not in SUPPORTED_SOURCES:
+            raise ValueError(f"Unsupported source: {source}. Must be one of {SUPPORTED_SOURCES}")
+        metadata = metadata or {}
+        safe_meta = json.loads(json.dumps(metadata, default=str))
+        now = dt.datetime.now(tz=dt.timezone.utc).astimezone()
+        timestamp = now.strftime(ISO_FMT)
+        cpu, mem, net_in, net_out = self._system_metrics()
+        ev = Event(timestamp=timestamp, source=source, event=event, metadata=safe_meta, cpu=cpu, mem=mem, net_in=net_in, net_out=net_out)
+        self._insert(ev)
+        self._mirror_jsonl(ev)
+        return ev
+
+    def _insert(self, ev: Event) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "INSERT INTO events(timestamp, source, event, metadata, cpu, mem, net_in, net_out) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    ev.timestamp,
+                    ev.source,
+                    ev.event,
+                    json.dumps(ev.metadata, ensure_ascii=False),
+                    ev.cpu,
+                    ev.mem,
+                    ev.net_in,
+                    ev.net_out,
+                ),
+            )
+            with contextlib.suppress(sqlite3.OperationalError):
+                cur.execute(
+                    "INSERT INTO events_fts(rowid, event, metadata) VALUES (last_insert_rowid(), ?, ?)",
+                    (ev.event, json.dumps(ev.metadata, ensure_ascii=False)),
+                )
+            self._conn.commit()
+
+    def _mirror_jsonl(self, ev: Event) -> None:
+        if not self.jsonl_path:
+            return
+        record = {
+            "timestamp": ev.timestamp,
+            "source": ev.source,
+            "event": ev.event,
+            "metadata": ev.metadata,
+            "cpu": ev.cpu,
+            "mem": ev.mem,
+            "net_in": ev.net_in,
+            "net_out": ev.net_out,
+        }
+        with self._lock:
+            with self.jsonl_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+    # Convenience wrappers
+    def log_terminal(self, command: str, cwd: Optional[str] = None, exit_code: Optional[int] = None) -> Event:
+        return self.log_event(
+            "terminal",
+            command,
+            {"cwd": cwd or os.getcwd(), "exit_code": exit_code, "shell": os.environ.get("SHELL")},
+        )
+
+    def log_app_opened(self, app_name: str, pid: Optional[int] = None, path: Optional[str] = None) -> Event:
+        return self.log_event("app", f"opened:{app_name}", {"pid": pid, "path": path})
+
+    def log_app_closed(self, app_name: str, pid: Optional[int] = None) -> Event:
+        return self.log_event("app", f"closed:{app_name}", {"pid": pid})
+
+    def log_ai_query(self, query: str, tool: Optional[str] = None, context: Optional[Dict[str, Any]] = None) -> Event:
+        meta = {"tool": tool}
+        if context:
+            meta.update(context)
+        return self.log_event("ai", query, meta)
+
+    def log_system(self, message: str, extra: Optional[Dict[str, Any]] = None) -> Event:
+        return self.log_event("system", message, extra or {})
+
+    # Query helpers
+    def tail(self, n: int = 20) -> List[sqlite3.Row]:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (n,))
+            return list(reversed(cur.fetchall()))
+
+
+    def dump_range(self, since: Optional[str] = None, until: Optional[str] = None, source: Optional[str] = None) -> Iterable[sqlite3.Row]:
+        sql = "SELECT * FROM events WHERE 1=1"
+        params: List[Any] = []
+        if since:
+            sql += " AND timestamp >= ?"; params.append(since)
+        if until:
+            sql += " AND timestamp <= ?"; params.append(until)
+        if source:
+            sql += " AND source = ?"; params.append(source)
+        sql += " ORDER BY timestamp ASC"
+
+        with self._lock:
+            cur = self._conn.cursor()
+            for row in cur.execute(sql, params):
+                yield row
+
+    def fts_search(self, query: str, limit: int = 50,
+                   since: Optional[str] = None, until: Optional[str] = None,
+                   types: Optional[List[str]] = None) -> List[sqlite3.Row]:
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                fts_query = query + "*"  # <-- ADD THIS LINE
+                cur.execute(
+                    "SELECT e.* FROM events_fts f JOIN events e ON e.id=f.rowid WHERE events_fts MATCH ? ORDER BY e.timestamp DESC LIMIT ?",
+                    (query, limit * 5),
+                )
+                rows = cur.fetchall()
+            except sqlite3.OperationalError:
+                like = f"%{query}%"
+                cur.execute(
+                    "SELECT * FROM events WHERE (event LIKE ? OR metadata LIKE ?) ORDER BY timestamp DESC LIMIT ?",
+                    (like, like, limit * 5),
+                )
+                rows = cur.fetchall()
+
+        def ok(r):
+            if since and r["timestamp"] < since: return False
+            if until and r["timestamp"] > until: return False
+            if types and r["source"] not in types: return False
+            return True
+
+        out = [r for r in rows if ok(r)]
+        return out[:limit]
+
+
+        # post-filter
+        def ok(r):
+            if since and r["timestamp"] < since: return False
+            if until and r["timestamp"] > until: return False
+            if types and r["source"] not in types: return False
+            return True
+
+        out = [r for r in rows if ok(r)]
+        return out[:limit]
+
+
+# ————— Process watcher —————
+def rule_git_commit(logger: "EventLogger") -> Optional[Nudge]:
+    # If 'git status' >=3 times in last 15 min → suggest committing.
+    rows = logger.fetch_last_n(200)
+    since = (dt.datetime.now(dt.timezone.utc).astimezone() - dt.timedelta(minutes=15)).strftime(ISO_FMT)
+    cnt = 0
+    for r in reversed(rows):
+        if r["timestamp"] < since: continue
+        if r["source"] == "terminal" and str(r["event"]).strip().startswith("git status"):
+            cnt += 1
+    if cnt >= 3:
+        return Nudge("git-commit-suggest", "You checked `git status` several times. Consider: `git add -p && git commit -m \"<message>\"`.")
+    return None
+
+def rule_git_add_no_commit(logger: "EventLogger") -> Optional[Nudge]:
+    # If 'git add' happened in last 20 min but no 'git commit' → suggest commit.
+    rows = logger.fetch_last_n(200)
+    since = (dt.datetime.now(dt.timezone.utc).astimezone() - dt.timedelta(minutes=20)).strftime(ISO_FMT)
+    added = False
+    committed = False
+    for r in reversed(rows):
+        if r["timestamp"] < since: continue
+        if r["source"] == "terminal":
+            ev = str(r["event"]).strip()
+            if ev.startswith("git add"):     added = True
+            if ev.startswith("git commit"):  committed = True
+    if added and not committed:
+        return Nudge("git-add-no-commit", "You staged changes recently. Consider: `git commit -m \"<message>\"`.")
+    return None
+
+
+def rule_pip_failure(logger: "EventLogger") -> Optional[Nudge]:
+    # Multiple pip installs in last 30 min with ≥1 failure → recommend fixes.
+    rows = logger.fetch_last_n(150)
+    since = (dt.datetime.now(dt.timezone.utc).astimezone() - dt.timedelta(minutes=30)).strftime(ISO_FMT)
+    installs, fails = 0, 0
+    for r in reversed(rows):
+        if r["timestamp"] < since: continue
+        if r["source"] == "terminal" and str(r["event"]).lower().startswith("pip install"):
+            installs += 1
+            try:
+                meta = json.loads(r["metadata"]) if isinstance(r["metadata"], str) else r["metadata"]
+            except Exception:
+                meta = {}
+            code = (meta or {}).get("exit_code")
+            if isinstance(code, int) and code != 0:
+                fails += 1
+    if installs >= 2 and fails >= 1:
+        return Nudge("pip-remedy", "Pip install errors detected. Try: `python -m pip install --upgrade pip` or check the package name/version.")
+    return None
+
+def rule_reopened_without_edit(logger: "EventLogger") -> Optional[Nudge]:
+    # Same file opened >5 times in last hour with no related terminal edit/run.
+    rows = logger.fetch_last_n(400)
+    since = (dt.datetime.now(dt.timezone.utc).astimezone() - dt.timedelta(hours=1)).strftime(ISO_FMT)
+    opens: dict[str,int] = {}
+    edited: set[str] = set()
+    for r in reversed(rows):
+        if r["timestamp"] < since: continue
+        if r["source"] == "app" and str(r["event"]).startswith("opened:"):
+            try:
+                meta = json.loads(r["metadata"]) if isinstance(r["metadata"], str) else r["metadata"]
+            except Exception:
+                meta = {}
+            p = (meta or {}).get("path")
+            if isinstance(p, str):
+                opens[p] = opens.get(p, 0) + 1
+        elif r["source"] == "terminal":
+            ev = str(r["event"])
+            for p in list(opens.keys()):
+                if p and p in ev:
+                    edited.add(p)
+    for p, c in opens.items():
+        if c >= 5 and p not in edited:
+            return Nudge(f"repeat-open:{p}", f"You’ve opened {p} many times without edits. Want docs, grep, or compare versions?")
+    return None
+
+def _proc_snapshot() -> Dict[int, Tuple[str, Optional[str]]]:
+    snap: Dict[int, Tuple[str, Optional[str]]] = {}
+    if psutil is None:
+        return snap
+    for p in psutil.process_iter(attrs=["pid", "name", "exe"]):
+        try:
+            info = p.info
+            snap[int(info["pid"])]= (str(info.get("name") or ""), info.get("exe"))
+        except Exception:
+            continue
+    return snap
+
+
+def watch_processes(logger: EventLogger, interval: float = 3.0, name_filters: Optional[List[str]] = None) -> None:
+    if psutil is None:
+        print("psutil not installed; process watching disabled.", file=sys.stderr)
+        return
+    def match(name: str) -> bool:
+        if not name_filters:
+            return True
+        low = name.lower()
+        return any(f.lower() in low for f in name_filters)
+
+    prev = {pid: tup for pid, tup in _proc_snapshot().items() if match(tup[0])}
+    for pid, (name, exe) in prev.items():
+        logger.log_app_opened(name, pid=pid, path=exe)
+
+    try:
+        while True:
+            time.sleep(interval)
+            cur = {pid: tup for pid, tup in _proc_snapshot().items() if match(tup[0])}
+            for pid, (name, exe) in cur.items():
+                if pid not in prev:
+                    logger.log_app_opened(name, pid=pid, path=exe)
+            for pid, (name, _exe) in list(prev.items()):
+                if pid not in cur:
+                    logger.log_app_closed(name, pid=pid)
+            prev = cur
+    except KeyboardInterrupt:
+        print("Process watcher stopped.")
+
+# ————— Phase 2: Summarizer scaffolding —————
+
+class LocalSummarizer:
+    """Local LLM wrapper using `ollama` if present; otherwise a heuristic fallback."""
+    def __init__(self, model: str = "qwen2.5-coder:3b") -> None:
+        self.model = model
+
+    def generate(self, prompt: str) -> str:
+        try:
+            if shutil.which("ollama"):
+                proc = subprocess.run(
+                    ["ollama", "run", self.model],
+                    input=prompt.encode("utf-8"),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    check=False,
+                )
+                out = proc.stdout.decode("utf-8", errors="ignore").strip()
+                if out:
+                    return out
+        except Exception:
+            pass
+        # Fallback: compress text
+        return "".join([l.strip() for l in textwrap.wrap(prompt.replace(" ", " ")[0:1000], width=100)])
+class Embedder:
+    def __init__(self, model: str = "nomic-embed-text:latest") -> None:
+        self.model = model
+
+    def _http_embed(self, text: str):
+        import json as _json
+        from urllib import request
+        payload = _json.dumps({"model": self.model, "prompt": text}).encode("utf-8")
+        req = request.Request("http://127.0.0.1:11434/api/embeddings",
+                              data=payload, headers={"Content-Type": "application/json"})
+        try:
+            with request.urlopen(req, timeout=30) as resp:
+                body = resp.read().decode("utf-8", errors="ignore")
+            obj = _json.loads(body)
+            if isinstance(obj, dict):
+                if "embedding" in obj and isinstance(obj["embedding"], list):
+                    return [float(x) for x in obj["embedding"]]
+                if "embeddings" in obj and obj["embeddings"]:
+                    v = obj["embeddings"][0]
+                    if isinstance(v, list): return [float(x) for x in v]
+        except Exception:
+            return None
+        return None
+
+    def _cli_embed(self, text: str):
+        try:
+            if not shutil.which("ollama"):
+                return None
+            proc = subprocess.run(["ollama", "embed", "-m", self.model, text],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+            out = proc.stdout.decode("utf-8", errors="ignore").strip()
+            if not out: return None
+            try:
+                obj = json.loads(out)
+                if isinstance(obj, dict) and "embeddings" in obj and obj["embeddings"]:
+                    v = obj["embeddings"][0]
+                    if isinstance(v, list): return [float(x) for x in v]
+            except Exception:
+                pass
+            lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+            if lines:
+                try:
+                    arr = json.loads(lines[-1])
+                    if isinstance(arr, list): return [float(x) for x in arr]
+                except Exception:
+                    pass
+            import re
+            m = re.search(r"\[([^\]]+)\]", out)
+            if m:
+                arr = json.loads("[" + m.group(1) + "]")
+                if isinstance(arr, list): return [float(x) for x in arr]
+        except Exception:
+            return None
+        return None
+
+    def embed(self, text: str):
+        return self._http_embed(text) or self._cli_embed(text)
+
+
+
+
+def _cosine(a: list[float], b: list[float], a_norm: Optional[float] = None, b_norm: Optional[float] = None) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    if a_norm is None:
+        a_norm = math.sqrt(sum(x*x for x in a))
+    if b_norm is None:
+        b_norm = math.sqrt(sum(x*x for x in b))
+    if a_norm == 0 or b_norm == 0:
+        return 0.0
+    dot = sum(x*y for x, y in zip(a, b))
+    return dot / (a_norm * b_norm)
+def _is_probably_binary(b: bytes) -> bool:
+    # Heuristic: NUL bytes or a high fraction of non-text chars
+    if b[:1024].find(b"\x00") != -1:
+        return True
+    text_chars = bytearray({7,8,9,10,12,13,27} | set(range(0x20,0x7F)))
+    nontext = b.translate(None, text_chars)
+    return len(nontext) > 0.30 * len(b[:2048]) if b else False
+
+def _sha256(s: bytes) -> str:
+    h = hashlib.sha256(); h.update(s); return h.hexdigest()
+
+
+def _iso_now() -> str:
+    return dt.datetime.now(tz=dt.timezone.utc).astimezone().strftime(ISO_FMT)
+
+# Attach summary/maintenance helpers to EventLogger
+@dataclasses.dataclass
+class IndexTask:
+    """A simple dataclass to pass tasks to the indexer thread."""
+    kind: str  # "upsert" or "delete"
+    path: str
+
+class WatcherEventHandler(FileSystemEventHandler):
+    """Handles file system events and puts tasks in the queue."""
+    def __init__(self, q: "queue.Queue[IndexTask]"):
+        self.q = q
+
+    def on_created(self, e):
+        if not e.is_directory: self._maybe_queue(e.src_path, "upsert")
+    def on_modified(self, e):
+        if not e.is_directory: self._maybe_queue(e.src_path, "upsert")
+    def on_moved(self, e):
+        if not e.is_directory:
+            self._maybe_queue(e.src_path, "delete") # Old path
+            self._maybe_queue(e.dest_path, "upsert") # New path
+    def on_deleted(self, e):
+        if not e.is_directory: self._maybe_queue(e.src_path, "delete")
+
+    def _maybe_queue(self, p: str, kind: str):
+        """Filters events based on configured globs and directories."""
+        P = Path(p)
+        if any(part in EXCLUDE_DIRS for part in P.parts):
+            return
+        for g in EXCLUDE_GLOBS:
+            if fnmatch.fnmatch(str(P), g):
+                return
+        # For 'upsert', we must match an include glob.
+        # For 'delete', we just process it.
+        if kind == "upsert":
+            if not any(fnmatch.fnmatch(str(P), pat) for pat in INCLUDE_GLOBS):
+                return
+        self.q.put(IndexTask(kind=kind, path=str(P)))
+
+def _index_worker(q: "queue.Queue[IndexTask]", logger_instance: "EventLogger"):
+    """A worker thread that processes file index tasks."""
+    print("[index-worker] started.")
+    while True:
+        try:
+            task = q.get()
+            if task.kind == "upsert":
+                logger_instance.index_file(task.path)
+            elif task.kind == "delete":
+                # Simple delete: remove from file_vecs table
+                with logger_instance._lock:
+                    cur = logger_instance._conn.cursor()
+                    cur.execute("DELETE FROM file_vecs WHERE path = ?", (task.path,))
+                    logger_instance._conn.commit()
+                print(f"[files-index] deleted: {task.path}")
+            q.task_done()
+        except Exception as e:
+            print(f"[index-worker] error: {e}", file=sys.stderr)
+
+def start_file_watcher(logger_instance: "EventLogger") -> Observer:
+    """Starts the file watcher and the initial crawl in background threads."""
+    import queue
+    task_q: "queue.Queue[IndexTask]" = queue.Queue()
+
+    # 1. Start the worker thread
+    threading.Thread(target=_index_worker, args=(task_q, logger_instance), daemon=True).start()
+
+    # 2. Start the watchdog observer
+    h = WatcherEventHandler(task_q)
+    obs = Observer()
+    roots = [r for r in INDEX_ROOTS if os.path.isdir(r)]
+    for r in roots:
+        obs.schedule(h, r, recursive=True)
+        print(f"[file-watcher] observing: {r}")
+    obs.start()
+
+    # 3. Start the initial crawl
+    def _crawl():
+        print("[file-watcher] starting initial crawl...")
+        for root in roots:
+            for pat in INCLUDE_GLOBS:
+                for p in Path(root).rglob(pat):
+                    h._maybe_queue(str(p), "upsert") # Use the handler's filter logic
+        print("[file-watcher] initial crawl complete.")
+    
+    threading.Thread(target=_crawl, daemon=True).start()
+    return obs
+def _pdf_extract(path: str) -> str:
+    """Helper to extract text from PDFs using multiple methods."""
+    t = ""
+    # 1) pdfminer
+    try:
+        from pdfminer.high_level import extract_text as pm
+        t = pm(path) or ""
+    except Exception:
+        t = ""
+    # 2) pypdf (if pdfminer fails)
+    if len(t.strip()) < 100:
+        try:
+            from pypdf import PdfReader
+            r = PdfReader(path)
+            buf=[]
+            for i, pg in enumerate(r.pages):
+                if i >= 25: break # limit to 25 pages
+                buf.append(pg.extract_text() or "")
+            t2 = "\n".join(buf).strip()
+            if len(t2) > len(t): t = t2
+        except Exception:
+            pass # pypdf may not be installed, that's fine
+    # 3) pdftotext CLI (fallback)
+    if len(t.strip()) < 100:
+        try:
+            out = subprocess.run(["pdftotext","-layout","-q",path,"-"],
+                                 check=True, capture_output=True)
+            t3 = out.stdout.decode("utf-8","ignore")
+            if len(t3.strip()) > len(t): t = t3
+        except Exception:
+            pass
+    return t
+
+def _extract_file_text(path: str, max_bytes: int = 200_000) -> Tuple[str, str]:
+    """Extracts text, handling PDFs and large files."""
+    ext = Path(path).suffix.lower()
+    TEXT_EXTS = {".txt",".md",".py",".js",".ts",".json",".csv",".log",".ini",".cfg",
+                 ".xml",".yml",".yaml",".html",".htm",".ipynb"}
+    
+    try:
+        st = os.stat(path)
+        if st.st_size > max_bytes * 20: # Skip huge files
+             return ("", "text/oversize")
+             
+        if ext == ".pdf":
+            return (_pdf_extract(path)[:max_bytes], "pdf")
+            
+        if ext in TEXT_EXTS:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                return (f.read(max_bytes), "text")
+                
+        return ("","other") # Not a text file we handle
+    except Exception:
+        return ("","error")
+
+def _notify_desktop(title: str, body: str) -> None:
+    try:
+        if shutil.which("notify-send"):
+            subprocess.Popen(["notify-send", "--app-name=AnionOS", title, body])
+    except Exception:
+        pass
+
+
+def _el_fetch_last_n(self, n: int = 50):
+    with self._lock:
+        cur = self._conn.cursor()
+        cur.execute("""
+            SELECT timestamp, source, event, metadata
+            FROM events
+            ORDER BY id DESC
+            LIMIT ?
+        """, (n,))
+        return [dict(row) for row in cur.fetchall()][::-1]  # chronological
+
+
+
+def _el_store_summary(self: EventLogger, ts_start: str, ts_end: str, event_count: int, summary: str) -> None:
+    with self._lock:
+        cur = self._conn.cursor()
+        cur.execute(
+            "INSERT INTO summaries(ts_range_start, ts_range_end, event_count, summary, created_at) VALUES (?,?,?,?,?)",
+            (ts_start, ts_end, event_count, summary, _iso_now()),
+        )
+        self._conn.commit()
+
+def _el_run_summarizer(
+    self: EventLogger,
+    last_n: int = 50,
+    model: str = "qwen2.5-coder:3b",
+    store: bool = True
+) -> str:
+    import re, textwrap, datetime
+
+    rows = self.fetch_last_n(last_n)
+    if not rows:
+        return "(no recent events)"
+
+    ts_start = rows[0]["timestamp"]; ts_end = rows[-1]["timestamp"]
+
+    # Build compact lines (avoid super long metadata)
+    def _shorten_meta(m, limit=160):
+        s = str(m) if m is not None else ""
+        s = s.replace("\n", " ")
+        return (s[:limit] + "…") if len(s) > limit else s
+
+    lines = [f"[{r['timestamp']}] {r['source']}: {r['event']}"
+             + (f" | meta={_shorten_meta(r.get('metadata'))}" if r.get('metadata') else "")
+             for r in rows]
+
+    # Cap total context length so model focuses
+    recent_block = "\n".join(lines)
+    MAX_CTX_CHARS = 2000
+    if len(recent_block) > MAX_CTX_CHARS:
+        recent_block = recent_block[-MAX_CTX_CHARS:]
+
+    # Extra compact “AI context” snippet (safe if you already have it)
+    try:
+        ai_context = self.get_context_for_ai(max_events=min(15, last_n))
+    except Exception:
+        ai_context = ""
+
+    # Instruction that discourages echoing
+    instruction = textwrap.dedent("""\
+        You are a concise activity summarizer. Produce 3–6 bullet points.
+        • Don’t quote or repeat the raw log lines.
+        • Be specific about files, commands, tools/apps, errors, and likely goals.
+        • Use a leading bullet (•) for each item. No preface, no headings.
+    """)
+
+    prompt = (
+        instruction
+        + "\nContext (do NOT repeat verbatim):\n"
+        + (ai_context + "\n" if ai_context else "")
+        + recent_block
+        + "\n\nNow output only the bullets."
+    )
+
+    raw = LocalSummarizer(model=model).generate(prompt)
+    summary = _clean_summary_output(raw, recent_block)
+
+    if store:
+        self.store_summary(ts_start, ts_end, len(rows), summary)
+    return summary
+
+
+def _clean_summary_output(text: str, ctx: str) -> str:
+    """
+    Strip any echoed context/prefaces and ensure bullet formatting.
+    """
+    import re
+    if not text:
+        return "(no summary)"
+
+    # Remove common prefaces
+    text = re.sub(r"^\s*(Here (is|are)|Context:|Summary:).*?\n+", "", text, flags=re.I)
+
+    # Remove exact context lines if echoed
+    ctx_lines = {ln.strip() for ln in ctx.splitlines() if ln.strip()}
+    kept = []
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not s or s in ctx_lines:
+            continue
+        kept.append(s)
+
+    # Ensure bullets & tidy
+    if kept and not kept[0].startswith("•"):
+        kept = [("• " + re.sub(r"^\W+\s*", "", k)) for k in kept]
+    # keep only 3–6 bullets
+    bullets = [b for b in kept if b.startswith("•")]
+    if not bullets:
+        bullets = ["• " + " ".join(kept)[:240]] if kept else ["• (no salient activity)"]
+    bullets = bullets[:6]
+    return "\n".join(bullets)
+
+import yaml
+from pathlib import Path
+_RULES_PATH = Path.home() / ".anion" / "context" / "rules.yaml"
+
+def _load_rule_config() -> dict:
+    try:
+        if _RULES_PATH.exists():
+            with open(_RULES_PATH, "r", encoding="utf-8") as f:
+                obj = yaml.safe_load(f) or {}
+            return obj.get("rules", {}) or {}
+    except Exception:
+        pass
+    return {}
+
+def _match_rule_enabled(cfg: dict, key: str) -> tuple[bool, int]:
+    """
+    Returns (enabled, cooldown_seconds). Supports prefix match for repeat-open:*.
+    """
+    # exact
+    if key in cfg:
+        r = cfg[key] or {}
+        return bool(r.get("enabled", True)), int(r.get("cooldown_seconds", 3600))
+    # prefix: repeat-open:...
+    for k, r in cfg.items():
+        if k.endswith(":") and key.startswith(k):
+            return bool((r or {}).get("enabled", True)), int((r or {}).get("cooldown_seconds", 3600))
+        if k == "repeat-open" and key.startswith("repeat-open:"):
+            return bool((r or {}).get("enabled", True)), int((r or {}).get("cooldown_seconds", 3600))
+    # default
+    return True, 3600
+
+
+def _el_schedule_summarizer(self: EventLogger, every_seconds: int = 1800, last_n: int = 50, model: str = "qwen2.5-coder:3b") -> None:
+    print(f"Running summarizer every {every_seconds}s; last_n={last_n}; model={model}")
+    try:
+        while True:
+            print("[summarizer] tick…")
+
+            # Optional: context preview
+            try:
+                print("[context]\n" + self.build_context_snippet(min(12, last_n)))
+            except Exception as e:
+                print("[context] (error building snippet)", e, file=sys.stderr)
+
+            # 🔔 Phase 4: rules
+            try:
+                nudges = self.run_rules_once()
+                if nudges:
+                    print(f"[rules] emitted {nudges} nudge(s)")
+            except Exception as e:
+                print("[rules] scheduler error:", e, file=sys.stderr)
+
+            # Summary
+            try:
+                out = self.run_summarizer(last_n=last_n, model=model, store=True)
+                print("[summary]", out[:200].replace("\n", " "), "…")
+            except Exception as e:
+                print("[summarizer] error:", e, file=sys.stderr)
+            try:
+                self._refresh_rule_cfg_if_changed()
+            except Exception:
+                pass
+
+            time.sleep(every_seconds)
+    except KeyboardInterrupt:
+        print("Summarizer stopped.")
+def start_rules_thread(logger: EventLogger, every_seconds: int = 60):
+    import threading, time
+    def _loop():
+        print(f"[rules] running every {every_seconds}s")
+        try:
+            while True:
+                try:
+                    n = logger.run_rules_once()
+                    if n: print(f"[rules] emitted {n} nudge(s)")
+                except Exception as e:
+                    print("[rules] error:", e, file=sys.stderr)
+                time.sleep(every_seconds)
+        except KeyboardInterrupt:
+            pass
+    t = threading.Thread(target=_loop, daemon=True)
+    t.start()
+    return t
+'''
+def _el_schedule_summarizer(self: EventLogger, every_seconds: int = 1800, last_n: int = 50, model: str = "llama3.2:3b") -> None:
+    print(f"Running summarizer every {every_seconds}s; last_n={last_n}; model={model}")
+    try:
+        while True:
+            print("[summarizer] tick…")
+
+            # Optional: show a fresh context snippet each tick
+            try:
+                print("[context]\n" + self.build_context_snippet(min(12, last_n)))
+            except Exception as e:
+                print("[context] (error building snippet)", e, file=sys.stderr)
+
+            # 🔔 Scheduler hook: run proactive rules and emit nudges (Phase 4)
+            try:
+                nudges = self.run_rules_once()
+                if nudges:
+                    print(f"[rules] emitted {nudges} nudge(s)")
+            except Exception as e:
+                print("[rules] scheduler error:", e, file=sys.stderr)
+
+            # Generate & store a summary
+            try:
+                out = self.run_summarizer(last_n=last_n, model=model, store=True)
+                print("[summary]", out[:200].replace("\n", " "), "…")
+            except Exception as e:
+                print("[summarizer] error:", e, file=sys.stderr)
+
+            time.sleep(every_seconds)
+    except KeyboardInterrupt:
+        print("Summarizer stopped.")
+
+'''
+
+def _el_compact(self: EventLogger) -> None:
+    with self._lock:
+        cur = self._conn.cursor()
+        cur.execute("VACUUM")
+        self._conn.commit()
+
+
+def _el_prune(self: EventLogger, older_than_days: int = 90) -> int:
+    cutoff = (dt.datetime.now(tz=dt.timezone.utc).astimezone() - dt.timedelta(days=older_than_days)).strftime(ISO_FMT)
+    with self._lock:
+        cur = self._conn.cursor()
+        cur.execute("DELETE FROM events WHERE timestamp < ?", (cutoff,))
+        deleted = cur.rowcount or 0
+        cur.execute("DELETE FROM summaries WHERE ts_range_end < ?", (cutoff,))
+        deleted += cur.rowcount or 0
+        self._conn.commit()
+    return deleted
+
+
+def _el_rotate_jsonl(self: EventLogger, max_mb: int = 50) -> Optional[Path]:
+    if not self.jsonl_path or not self.jsonl_path.exists():
+        return None
+    with self._lock:
+        size_mb = self.jsonl_path.stat().st_size / (1024 * 1024)
+        if size_mb < max_mb:
+            return None
+        ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        rotated = self.jsonl_path.with_name(self.jsonl_path.stem + f".{ts}.jsonl")
+        self.jsonl_path.rename(rotated)
+        self.jsonl_path.touch()
+        return rotated
+
+
+# bind
+EventLogger.fetch_last_n = _el_fetch_last_n  # type: ignore
+EventLogger.store_summary = _el_store_summary  # type: ignore
+EventLogger.run_summarizer = _el_run_summarizer  # type: ignore
+EventLogger.schedule_summarizer = _el_schedule_summarizer  # type: ignore
+EventLogger.compact_db = _el_compact  # type: ignore
+EventLogger.prune_old = _el_prune  # type: ignore
+EventLogger.rotate_jsonl = _el_rotate_jsonl  # type: ignore
+
+# ---------------- Proactive Context Retrieval ----------------
+
+
+
+
+# ————— CLI —————
+
+def _parse_args(argv: List[str]) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Anion Context Engine – Event Logger")
+    p.add_argument("command", choices=[
+    "init","log","tail","dump","fts","watch-procs",
+    "serve","summarize","schedule-summarizer",
+    "digest","context-snippet",
+    "embed-backfill","embed-summaries","search","ask",
+    "files-index","files-search",
+    "maint-compact","maint-prune","maint-rotate-jsonl",
+    "embed-test",
+    "rules-run","rules-list","rules-enable","rules-disable","rules-reload",
+    "actions-list","actions-run","actions-clear",  # <-- ADD THESE
+    ], help="Action to perform")
+    p.add_argument("--db", dest="db", default="~/.anion/context/events.db")
+    p.add_argument("--jsonl", dest="jsonl", default="~/.anion/context/events.jsonl")
+    p.add_argument("--no-jsonl", dest="no_jsonl", action="store_true")
+    p.add_argument("--no-metrics", dest="no_metrics", action="store_true")
+    p.add_argument("--rules-every", dest="rules_every", type=int, default=0, help="If >0, run proactive rules every N seconds in a separate thread.")
+
+    p.add_argument("--verbose", dest="verbose", action="store_true")
+    p.add_argument("--rule", dest="rule_key", help="Rule key or prefix (e.g., pip-remedy or repeat-open)")
+
+
+    # log
+    p.add_argument("--source", choices=list(SUPPORTED_SOURCES))
+    p.add_argument("--event")
+    p.add_argument("--meta", help="JSON metadata string")
+
+    # tail
+    p.add_argument("--n", type=int, default=20)
+
+    # dump
+    p.add_argument("--since", help="ISO timestamp, e.g. 2025-09-01T00:00:00 or 'yesterday' or 'now'")
+    p.add_argument("--until", help="ISO timestamp or 'now'")
+    p.add_argument("--of", dest="of_source", choices=list(SUPPORTED_SOURCES))
+
+    # fts
+    p.add_argument("--query")
+
+    # watcher
+    p.add_argument("--interval", type=float, default=3.0)
+    p.add_argument("--filter", dest="filters", action="append", help="Substring filter for process names; can repeat")
+
+    # summarize
+    p.add_argument("--last", dest="last_n", type=int, default=50)
+    p.add_argument("--model", dest="model", default="qwen2.5-coder:3b")
+    p.add_argument("--every", dest="every", type=int, default=1800, help="Seconds between summaries")
+
+    # maintenance
+    p.add_argument("--days", dest="days", type=int, default=90)
+    p.add_argument("--max-mb", dest="max_mb", type=int, default=50)
+    # embeddings / search / ask
+    p.add_argument("--embed-model", dest="embed_model", default="nomic-embed-text")
+    p.add_argument("--k", dest="k", type=int, default=8)
+    p.add_argument("--pool", dest="pool", type=int, default=300)
+    p.add_argument("--mode", dest="mode", choices=["keyword","embed","hybrid"], default="hybrid")
+#    p.add_argument("--q", dest="q", help="search/ask query")
+    # file indexing
+    p.add_argument("--paths", dest="paths", action="append", help="File paths or globs; can repeat")
+    p.add_argument("--max-bytes", dest="max_bytes", type=int, default=200_000)
+   # For actions-run
+    p.add_argument("--id", dest="action_id", type=int, help="Action id to run")
+    p.add_argument("--dry-run", dest="dry_run", action="store_true", help="Print what would run without executing")
+    p.add_argument("--yes", dest="assume_yes", action="store_true", help="Bypass allowlist and run anyway")
+
+
+
+    # filters for search/ask
+    p.add_argument("--types", dest="types", action="append", choices=["terminal","app","ai","system"])
+    # (You already have --since/--until; we’ll reuse those)
+    p.add_argument("--q", dest="q", help="search/ask query")
+
+
+
+
+    return p.parse_args(argv)
+
+
+def _norm_time(s: Optional[str]) -> Optional[str]:
+    if not s:
+        return None
+    s = s.strip().lower()
+    if s in {"now", "today"}:
+        return dt.datetime.now(tz=dt.timezone.utc).astimezone().strftime(ISO_FMT)
+    if s == "yesterday":
+        t = dt.datetime.now(tz=dt.timezone.utc).astimezone() - dt.timedelta(days=1)
+        return t.strftime(ISO_FMT)
+    for fmt in ["%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M%z", "%Y-%m-%d"]:
+        with contextlib.suppress(Exception):
+            dt_obj = dt.datetime.strptime(s, fmt)
+            if dt_obj.tzinfo is None:
+                dt_obj = dt_obj.replace(tzinfo=dt.timezone.utc).astimezone()
+            return dt_obj.strftime(ISO_FMT)
+    return s
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ns = _parse_args(argv or sys.argv[1:])
+    jsonl_path = None if ns.no_jsonl else ns.jsonl
+    logger = EventLogger(db_path=ns.db, jsonl_path=jsonl_path, enable_metrics=not ns.no_metrics)
+
+    if ns.command == "init":
+        print(f"Initialized DB at {logger.db_path}")
+        if logger.jsonl_path:
+            print(f"JSONL mirror at {logger.jsonl_path}")
+        return 0
+    if ns.command == "rules-run":
+        out = logger.run_rules_once()
+        print(f"Rules emitted {out} nudges")
+        return 0
+    if ns.command == "actions-list":
+        rows = logger.list_pending_actions(limit=ns.n or 50)
+        for r in rows:
+            status = "pending" if not r["executed_at"] else f"done (exit {r.get('exit_code')})"
+            print(f"#{r['id']:>5}  [{status:<16}] {r['label']}  :: {r['command']}")
+        return 0
+
+    if ns.command == "actions-run":
+        if not ns.action_id:
+            print("--id is required for 'actions-run'", file=sys.stderr); return 2
+        try:
+            res = logger.run_action(ns.action_id, dry_run=ns.dry_run, assume_yes=ns.assume_yes)
+            print(res)
+        except PermissionError as e:
+            print(f"Denied: {e}", file=sys.stderr); return 3
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr); return 1
+        return 0
+
+    if ns.command == "actions-clear":
+        with logger._lock:
+            cur = logger._conn.cursor()
+            cur.execute("DELETE FROM nudge_actions WHERE executed_at IS NULL")
+            logger._conn.commit()
+        print("Cleared pending actions")
+        return 0
+
+
+
+    if ns.command == "log":
+        if not ns.source or not ns.event:
+            print("--source and --event are required for 'log'", file=sys.stderr)
+            return 2
+        meta = {}
+        if ns.meta:
+            try:
+                meta = json.loads(ns.meta)
+            except json.JSONDecodeError as e:
+                print(f"Invalid JSON for --meta: {e}", file=sys.stderr)
+                return 2
+        ev = logger.log_event(ns.source, ns.event, meta)
+        print(json.dumps(dataclasses.asdict(ev), ensure_ascii=False))
+        return 0
+
+
+    if ns.command == "tail":
+        rows = logger.tail(ns.n)
+        for r in rows:
+            print(dict(r))
+        return 0
+    if ns.command == "rules-list":
+        logger._refresh_rule_cfg_if_changed()
+        cfg = logger._rule_cfg
+        for k, v in cfg.items():
+            print(f"{k} | enabled={v.get('enabled', True)} | cooldown={v.get('cooldown_seconds', 3600)}")
+        return 0
+
+    if ns.command == "rules-reload":
+        logger._refresh_rule_cfg_if_changed()
+        print("Rules reloaded.")
+        return 0
+
+    if ns.command == "rules-enable":
+        if not ns.rule_key:
+            print("--rule is required", file=sys.stderr); return 2
+        _RULES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        cfg = _load_rule_config()
+        r = cfg.get(ns.rule_key, {}) or {}
+        r["enabled"] = True
+        cfg[ns.rule_key] = r
+        with open(_RULES_PATH, "w", encoding="utf-8") as f:
+            yaml.safe_dump({"rules": cfg}, f, sort_keys=True)
+        print(f"Enabled: {ns.rule_key}")
+        return 0
+
+    if ns.command == "rules-disable":
+        if not ns.rule_key:
+            print("--rule is required", file=sys.stderr); return 2
+        _RULES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        cfg = _load_rule_config()
+        r = cfg.get(ns.rule_key, {}) or {}
+        r["enabled"] = False
+        cfg[ns.rule_key] = r
+        with open(_RULES_PATH, "w", encoding="utf-8") as f:
+            yaml.safe_dump({"rules": cfg}, f, sort_keys=True)
+        print(f"Disabled: {ns.rule_key}")
+        return 0
+
+
+    if ns.command == "dump":
+        since = _norm_time(ns.since); until = _norm_time(ns.until)
+        for r in logger.dump_range(since=since, until=until, source=ns.of_source):
+            print(dict(r))
+        return 0
+
+    if ns.command == "fts":
+        if not ns.query:
+            print("--query is required for 'fts'", file=sys.stderr)
+            return 2
+        for r in logger.fts_search(ns.query):
+            print(dict(r))
+        return 0
+    if ns.command == "digest":
+        # Uses Llama 3.2 3B via LocalSummarizer if available
+        out = logger.daily_digest(day_offset=ns.days, model=ns.model)
+        print(out)
+        return 0
+
+    if ns.command == "context-snippet":
+        # Quick, plain-text recent context for grounding
+        print(logger.build_context_snippet(n=ns.n))
+        return 0
+
+    if ns.command == "watch-procs":
+        watch_processes(logger, interval=ns.interval, name_filters=ns.filters)
+        return 0
+
+    if ns.command == "serve":
+        
+        import threading
+        print(f"Serving: process watch (interval={ns.interval}s) + summaries every {ns.every}s")
+        t = threading.Thread(target=watch_processes, args=(logger, ns.interval, ns.filters), daemon=True)
+        t.start()
+        start_file_watcher(logger)
+        if hasattr(ns, "rules_every") and ns.rules_every:
+            start_rules_thread(logger, every_seconds=ns.rules_every)
+
+        # NEW: quick context snapshot on startup (so you see something immediately)
+        try:
+            print("[context]\n" + logger.build_context_snippet(15))
+        except Exception as e:
+            print("[context] (error building snippet)", e, file=sys.stderr)
+
+        logger.schedule_summarizer(every_seconds=ns.every, last_n=ns.last_n, model=ns.model)
+        return 0
+
+
+    if ns.command == "summarize":
+        out = logger.run_summarizer(last_n=ns.last_n, model=ns.model, store=True)
+        print(out)
+        return 0
+    if ns.command == "embed-test":
+        if not ns.q:
+            print("--q is required for 'embed-test'", file=sys.stderr); return 2
+        vec = Embedder(ns.embed_model).embed(ns.q)
+        print("dim:", 0 if not vec else len(vec))
+        return 0
+
+
+    if ns.command == "schedule-summarizer":
+        logger.schedule_summarizer(every_seconds=ns.every, last_n=ns.last_n, model=ns.model)
+        return 0
+
+    if ns.command == "maint-compact":
+        logger.compact_db(); print("Compacted DB"); return 0
+
+    if ns.command == "maint-prune":
+        removed = logger.prune_old(older_than_days=ns.days)
+        print(f"Pruned {removed} rows older than {ns.days} days"); return 0
+
+    if ns.command == "maint-rotate-jsonl":
+        rotated = logger.rotate_jsonl(max_mb=ns.max_mb)
+        print(f"Rotated file: {rotated}" if rotated else "No rotation needed"); return 0
+    if ns.command == "embed-backfill":
+        added = logger.backfill_event_embeddings(limit=ns.n or 500, embed_model=ns.embed_model)
+        print(f"Embedded {added} event vectors")
+        return 0
+
+    if ns.command == "embed-summaries":
+        added = logger.backfill_summary_embeddings(limit=ns.n or 200, embed_model=ns.embed_model)
+        print(f"Embedded {added} summary vectors")
+        return 0
+
+    if ns.command == "search":
+        if not ns.q:
+            print("--q is required for 'search'", file=sys.stderr); return 2
+        if ns.mode == "keyword":
+            rows = logger.fts_search(ns.q, limit=ns.k)
+            for r in rows: print(dict(r))
+            return 0
+        elif ns.mode == "embed":
+            out = logger.search_embed_events(ns.q, k=ns.k, pool=ns.pool, embed_model=ns.embed_model)
+        else:
+            out = logger.search_hybrid(ns.q, k=ns.k, pool=ns.pool, embed_model=ns.embed_model)
+        for r in out: print(r)
+        return 0
+    if ns.command == "files-index":
+        if not ns.paths:
+            print("--paths is required (can repeat)", file=sys.stderr); return 2
+        added = logger.index_files_from_globs(ns.paths, embed_model=ns.embed_model, max_bytes=ns.max_bytes, verbose=ns.verbose)
+
+        print(f"Indexed {added} files")
+        return 0
+
+    if ns.command == "files-search":
+        if not ns.q:
+            print("--q is required for 'files-search'", file=sys.stderr); return 2
+        out = logger.search_files_embed(ns.q, k=ns.k, pool=ns.pool, embed_model=ns.embed_model)
+        for r in out: print(r)
+        return 0
+
+    # Enhance existing 'search' to accept filters
+    if ns.command == "search":
+        if not ns.q:
+            print("--q is required for 'search'", file=sys.stderr); return 2
+        since = _norm_time(ns.since)
+        until = _norm_time(ns.until)
+        if ns.mode == "keyword":
+            rows = logger.fts_search(ns.q, limit=ns.k, since=since, until=until, types=ns.types)
+            for r in rows: print(dict(r))
+            return 0
+        elif ns.mode == "embed":
+            out = logger.search_embed_events(ns.q, k=ns.k, pool=ns.pool, embed_model=ns.embed_model)
+        else:
+            out = logger.search_hybrid(ns.q, k=ns.k, pool=ns.pool, embed_model=ns.embed_model, since=since, until=until, types=ns.types)
+        for r in out: print(r)
+        return 0
+
+    # Enhance 'ask' to accept filters (applies to hybrid part)
+    if ns.command == "ask":
+        if not ns.q:
+            print("--q is required for 'ask'", file=sys.stderr); return 2
+        since = _norm_time(ns.since)
+        until = _norm_time(ns.until)
+        # Pull hybrid results with filters, assemble prompt like before:
+        hits = logger.search_hybrid(ns.q, k=ns.k, pool=ns.pool,
+                            embed_model=ns.embed_model,
+                            since=_norm_time(ns.since),
+                            until=_norm_time(ns.until),
+                            types=ns.types)
+
+        with logger._lock:
+            cur = logger._conn.cursor()
+            cur.execute("SELECT id, ts_range_start, ts_range_end, summary FROM summaries ORDER BY id DESC LIMIT 2")
+            sums = cur.fetchall()
+        ctx_lines = []
+        if sums:
+            ctx_lines.append("Summaries:")
+            for s in sums:
+                ctx_lines.append(f"- [{s['ts_range_start']} → {s['ts_range_end']}] {s['summary']}")
+            ctx_lines.append("")
+        ctx_lines.append("Relevant events:")
+        for h in hits:
+            ctx_lines.append(f"- [{h['timestamp']}] {h['source']}: {h['event']} | meta={h['metadata']} (score={h['score']:.3f})")
+        prompt = (
+            "You are a helpful assistant that answers questions using the provided activity logs and summaries.\n"
+            "Answer concisely and cite relevant events by timestamps. If unknown, say so.\n\n"
+            + "\n".join(ctx_lines)
+            + "\n\nQuestion: " + ns.q + "\n\nAnswer:"
+        )
+        ans = LocalSummarizer(model=ns.model).generate(prompt)
+        print(ans)
+        return 0
+
+
+    if ns.command == "ask":
+        if not ns.q:
+            print("--q is required for 'ask'", file=sys.stderr); return 2
+        ans = logger.ask(ns.q, k=ns.k, model=ns.model, embed_model=ns.embed_model)
+        print(ans)
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+# ————————————————————————————————————————————————————————————————
+# Shell integration snippets (optional):
+#   See earlier notes; add Bash/Zsh hooks to auto-log terminal commands.
+# ————————————————————————————————————————————————————————————————
