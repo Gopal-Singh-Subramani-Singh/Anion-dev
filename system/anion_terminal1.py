@@ -26,7 +26,7 @@ from rich import box
 from datetime import datetime as _dt
 import sys
 from aniond_client import AnionDLoggerAdapter
-
+from aniond_client import call
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 import mimetypes, pathlib, shutil
 try:
@@ -1527,8 +1527,29 @@ class AnionShell:
                 plugin_tools_prompt = self.plugins.get_tools_prompt()
                 
                 # Get AI Response
-                intent_string = nl_to_command(self.model, line, history_tail, full_context, plugin_tools_prompt)
-                
+                # Get AI Response
+                # Get AI Response (prefer daemon intent_v0; fallback to local model)
+                intent_string = ""
+                try:
+                    r = call(
+                        "intent_v0",
+                        payload={"text": line, "client": "anion_terminal"},
+                        timeout=8.0
+                    )
+                    if r.get("ok") and (r.get("data") or {}).get("intent_string"):
+                        intent_string = r["data"]["intent_string"]
+                except Exception:
+                    intent_string = ""
+
+                # fallback to local model if daemon didn't produce an actionable intent
+                if not intent_string:
+                    intent_string = nl_to_command(self.model, line, history_tail, full_context, plugin_tools_prompt)
+                # ---- Normalize thought block (works for daemon + local model) ----
+                thought_block = _extract_thought_block(intent_string) or ""
+                thought = thought_block  # legacy variable used elsewhere in the file
+
+
+                thought_block = _extract_thought_block(intent_string) or ""
                 if intent_string.startswith("__ERR_AI__"):
                     printc(intent_string, "red")
                     continue
@@ -1601,20 +1622,25 @@ class AnionShell:
 
                             if self.beginner:
                                 _print_receipt(goal, plan, risk, [cmd], result)
+                            # ---- Receipt logging to AnionD (Intent v0) ----
+                            try:
+                                call(
+                                    "receipt_log",
+                                    {
+                                        "nl": line,                         # original user input
+                                        "intent_string": intent_string,     # daemon or model intent
+                                        "cmd": cmd,                         # shell command executed
+                                        "cwd": os.getcwd(),
+                                        "returncode": result.get("returncode"),
+                                        "stdout": result.get("stdout", ""),
+                                        "stderr": result.get("stderr", ""),
+                                        "risk": risk,
+                                    },
+                                    timeout=4.0,
+                                )
+                            except Exception:
+                                pass
 
-                        if self.safe and is_dangerous(cmd):
-                            printc("[BLOCKED] dangerous command.", "red")
-                            result["stderr"] = "BLOCKED"
-                            result["returncode"] = -1
-                        else:
-                            # Interactive check
-                            prog_name = cmd.split()[0] if cmd.split() else ""
-                            if prog_name == "sudo" and len(cmd.split()) > 1: prog_name = cmd.split()[1]
-                            
-                            if prog_name in INTERACTIVE_PROGS:
-                                result = sh_interactive(cmd)
-                            else:
-                                result = self.run_shell(cmd) if not self.dryrun else result
 
                     elif action_type == "TOOL":
                         printc(f"↪ [Tool] {content}", "magenta")
@@ -1649,6 +1675,29 @@ class AnionShell:
                                 result = {"returncode":-1, "stdout":"", "stderr":f"Tool Error: {e}", "duration":0.0}
                         else:
                              result = {"returncode":-1, "stdout":"", "stderr":f"Bad tool syntax: {content}", "duration":0.0}
+                        # --- ALWAYS render tool output ---
+                        rc = result.get("returncode", 0)
+                        stdout = result.get("stdout", "") or ""
+                        stderr = result.get("stderr", "") or ""
+
+                        printc(f"⏱  {result.get('duration',0):.2f}s   exit={rc}", "dim")
+
+                        if not stdout.strip() and not stderr.strip():
+                            printc("(no results)", "dim")
+                        else:
+                            render_file_listing_or_stdout(stdout, stderr)
+
+                        # log tool invocation like a command (optional but useful)
+                        append_history({
+                            "time": now_iso(),
+                            "nl": line,
+                            "command": log_cmd,
+                            "returncode": rc,
+                            "stdout": stdout[:4000],
+                            "stderr": stderr[:4000],
+                            "model": self.model
+                        })
+
 
                     elif action_type == "CHAT":
                         printc(f"[AI] {content}", "blue")
@@ -1657,7 +1706,12 @@ class AnionShell:
 
                 else:
                     # Fallback
-                    fallback_msg = intent_string.replace(f"THOUGHT: {thought}", "").strip()
+                    fallback_msg = intent_string
+                    if thought_block:
+                        fallback_msg = intent_string.replace(f"THOUGHT: {thought_block}", "").strip()
+                    if not fallback_msg and thought_block:
+                        fallback_msg = thought_block
+
                     if not fallback_msg and thought: fallback_msg = thought
                     printc(f"[AI] {fallback_msg}", "blue")
                     log_cmd = "(chat fallback)"
@@ -1673,7 +1727,7 @@ class AnionShell:
 
                 if self.logger:
                     try:
-                        self.logger.log_ai_query(query=line, tool="anion-agent", context={"intent": log_cmd, "thought": thought, "exit_code": rc})
+                        self.logger.log_ai_query(query=line, tool="anion-agent", context={"intent": log_cmd, "thought": thought_block, "exit_code": rc})
                         if cmd:
                             self.logger.log_terminal(command=cmd, cwd=os.getcwd(), exit_code=rc)
                     except Exception: pass

@@ -118,46 +118,50 @@ class AnionDClient:
 
 class AnionDLoggerAdapter:
     """
-    Drop-in adapter so existing code that expects an EventLogger-like interface can
-    talk to AnionD with minimal changes.
+    Drop-in replacement for EventLogger that routes calls to AnionD.
 
-    Methods implemented here mirror what anion_terminal1.py uses:
-      - get_context_for_ai(max_events=...)
+    Adapter surface used by anion_terminal1.py:
+      - get_context_for_ai(max_events)
       - search_hybrid(query,k)
-      - log_ai_query(query, tool=None, context=None)
-      - log_terminal(command, cwd=None, exit_code=None)
-
-    Under the hood this maps to the ops your daemon actually supports:
-      - summarize_recent
-      - search
-      - log_event
+      - log_ai_query(query, tool, context)
+      - log_terminal(command, cwd, exit_code)
     """
-
     def __init__(self, sock_path: str = DEFAULT_SOCK):
         self.sock_path = sock_path
-        self.client = AnionDClient(sock_path=sock_path)
 
     def get_context_for_ai(self, max_events: int = 10) -> str:
-        # Daemon currently supports summarize_recent(minutes=...).
-        # Keep this lightweight: pull a recent summary window.
-        # (You can later add an explicit context_for_ai op in daemon.)
+        # daemon: summarize_recent(payload={"minutes":...}) -> {"summary": "...", ...}
         try:
-            # Heuristic: more events => bigger window
-            minutes = 60 if max_events <= 10 else 180
-            return self.client.summarize_recent(minutes=minutes) or ""
+            minutes = max(15, int(6 * max_events))  # heuristic
+            resp = call("summarize_recent", payload={"minutes": minutes}, sock_path=self.sock_path, timeout=15.0)
+            if resp.get("ok"):
+                data = resp.get("data") or {}
+                return (data.get("summary") or "").strip()
         except Exception:
-            return ""
+            pass
+        return ""
 
     def search_hybrid(self, query: str, k: int = 5):
+        # daemon: search(payload={"query":..., "k":..., "mode":"hybrid"}) -> {"rows":[...]}
         try:
-            return self.client.search(query=query, k=k, mode="hybrid")
+            resp = call("search", payload={"query": query, "k": int(k), "mode": "hybrid"}, sock_path=self.sock_path, timeout=15.0)
+            if resp.get("ok"):
+                data = resp.get("data") or {}
+                return data.get("rows") or []
         except Exception:
-            return []
+            pass
+        return []
 
     def log_ai_query(self, query: str, tool: Optional[str] = None, context: Optional[Dict[str, Any]] = None):
-        meta = {"query": query, "tool": tool, "context": context or {}}
-        return self.client.log_event(source="ai", event="ai_query", meta=meta)
+        meta = {"tool": tool, "context": context or {}}
+        try:
+            return call("log_event", payload={"source": "ai", "event": query, "meta": meta}, sock_path=self.sock_path, timeout=4.0)
+        except Exception:
+            return None
 
     def log_terminal(self, command: str, cwd: Optional[str] = None, exit_code: Optional[int] = None):
-        meta = {"command": command, "cwd": cwd, "exit_code": exit_code}
-        return self.client.log_event(source="terminal", event="run", meta=meta)
+        meta = {"cwd": cwd, "exit_code": exit_code}
+        try:
+            return call("log_event", payload={"source": "terminal", "event": command, "meta": meta}, sock_path=self.sock_path, timeout=4.0)
+        except Exception:
+            return None

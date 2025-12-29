@@ -10,7 +10,84 @@ from typing import Any, Dict, Optional
 from anion_ct import EventLogger
 
 DEFAULT_SOCKET = os.path.expanduser("~/.anion/aniond.sock")
-DEFAULT_DB = os.path.expanduser("~/.anion/anion.db")
+DEFAULT_DB = os.path.expanduser("~/.anion/context/events.db")
+import re
+import os
+
+def intent_v0_plan(text: str) -> str:
+    """
+    Deterministic intent router v0.
+    Returns a terminal-compatible THOUGHT/ACTION string.
+    """
+    t = (text or "").strip()
+    tl = t.lower()
+
+    # --- simple helpers ---
+    def out(goal: str, plan: list[str], action_type: str, content: str) -> str:
+        plan_lines = "\n".join([f"PLAN: {p}" for p in plan[:3]])
+        return (
+            f"THOUGHT: GOAL: {goal}\n"
+            f"{plan_lines}\n"
+            f"ACTION: {action_type}: {content}"
+        )
+    # ---- Explicit tool invocation passthrough (user typed a tool call) ----
+    m = re.search(r'\b(search|find)\s+(in\s+)?memory\s+(for\s+)?(.+)$', tl)
+        if m:
+            q = m.group(4).strip().strip('"\'')
+
+            # guard against empty
+            if q:
+                return (
+                    "THOUGHT: GOAL: search memory\n"
+                    "PLAN: Use memory_search tool.\n"
+                    f'ACTION: TOOL: memory_search("{q}")'
+                )
+
+        m = re.search(r'^\s*memory\s+search\s+(.+)$', tl)
+        if m:
+            q = m.group(1).strip().strip('"\'')
+
+            if q:
+                return (
+                    "THOUGHT: GOAL: search memory\n"
+                    "PLAN: Use memory_search tool.\n"
+                    f'ACTION: TOOL: memory_search("{q}")'
+                )
+
+    # greetings
+    if tl in ("hi", "hello", "hey"):
+        return "THOUGHT: GOAL: greet\nACTION: CHAT: Hello! Tell me what you want to do in the terminal."
+
+    # list files
+    if re.search(r"\b(list|show)\s+(files|directory|dir)\b", tl) or tl in ("ls", "list"):
+        return out("list files", ["Run ls with details"], "SHELL", "ls -la")
+
+    # disk usage
+    if "disk usage" in tl or "free space" in tl or re.search(r"\bdf\b", tl):
+        return out("show disk usage", ["Run df in human readable form"], "SHELL", "df -h")
+
+    # create file called X (home)
+    m = re.search(r"\bcreate\s+(a\s+)?file\s+called\s+([^\s]+)\b", tl)
+    if m:
+        name = m.group(2).strip().strip("'\"")
+        # if user said "in my home", default home, otherwise still home for v0
+        return out(f"create {name}", ["Create the file with touch"], "SHELL", f"touch ~/{name}")
+
+    # rename A to B
+    m = re.search(r"\brename\s+([^\s]+)\s+to\s+([^\s]+)\b", tl)
+    if m:
+        a = m.group(1).strip().strip("'\"")
+        b = m.group(2).strip().strip("'\"")
+        return out(f"rename {a} to {b}", ["Use mv to rename"], "SHELL", f"mv ~/{a} ~/{b}")
+
+    # find files modified recently (delegate to deterministic handler in terminal usually, but daemon can propose)
+    if "modified" in tl and ("last" in tl or "today" in tl):
+        return out("find recently modified files", ["Use find with mtime/mmin"], "CHAT",
+                   "I can do that. Tell me: in which folder (default .) and what time window (e.g., last 10 minutes)?")
+
+    # fallback: let local model handle it
+    return out("route to AI model", ["No deterministic intent matched"], "CHAT",
+               "I’m not sure deterministically. Falling back to AI planner.")
 
 def _ensure_dir(path: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -47,17 +124,60 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
 
         if op == "search":
             # payload: {query, k, mode}
-            q = payload.get("query", "")
-            k = int(payload.get("k", 8))
-            mode = payload.get("mode", "hybrid")
-            rows = logger.search(q, k=k, mode=mode)
+            q = (payload.get("query", "") or "").strip()
+            k = int(payload.get("k", 8) or 8)
+            mode = (payload.get("mode", "hybrid") or "hybrid").strip()
+
+            # Map daemon op to the actual EventLogger API in anion_ct.py
+            if mode in ("hybrid", "files_hybrid"):
+                rows = logger.search_files_hybrid(q, k=k)
+            elif mode in ("files", "files_keyword", "keyword_files"):
+                rows = logger.search_files_keyword(q, k=k)
+            else:
+                # default: keyword search over events/fts
+                rows = logger.search_keyword(q, k=k)
+
             return {"ok": True, "data": {"rows": rows}}
 
         if op == "summarize_recent":
-            # payload: {minutes}
-            minutes = int(payload.get("minutes", 60))
-            summary = logger.summarize_recent(minutes=minutes)
-            return {"ok": True, "data": {"summary": summary}}
+            # payload: {minutes}  (EventLogger doesn't do time windows here; we return latest summaries)
+            # We'll keep minutes accepted for forward compatibility.
+            _minutes = int(payload.get("minutes", 60) or 60)
+
+            # Best-effort: just fetch most recent summaries
+            limit = int(payload.get("limit", 20) or 20)
+            items = logger.fetch_summaries(limit=limit)
+
+            # Return both the raw rows and a stitched string summary
+            stitched = "\n".join((r.get("summary", "") or "").strip() for r in items if (r.get("summary") or "").strip())
+
+            return {"ok": True, "data": {"items": items, "summary": stitched}}
+
+        if op == "intent_v0":
+            text = payload.get("text", "") or ""
+            client = payload.get("client", "unknown")
+            intent_string = intent_v0_plan(text)
+
+            # log request + deterministic decision
+            logger.log_event("ai", "intent_v0", {"text": text, "client": client})
+
+            return {"ok": True, "data": {"intent_string": intent_string}}
+        if op == "receipt_log":
+            # payload: {nl, intent_string, cmd, cwd, returncode, stdout, stderr, risk}
+            nl = payload.get("nl", "") or ""
+            intent_string = payload.get("intent_string", "") or ""
+            meta = {
+                "cmd": payload.get("cmd"),
+                "cwd": payload.get("cwd"),
+                "returncode": payload.get("returncode"),
+                "stdout": (payload.get("stdout") or "")[:8000],
+                "stderr": (payload.get("stderr") or "")[:8000],
+                "risk": payload.get("risk"),
+                "intent": intent_string[:8000],
+            }
+            logger.log_event("terminal", nl, meta)
+            return {"ok": True, "data": {"logged": True}}
+
 
         # Placeholder: the future "OS layer" call
         if op == "intent":
