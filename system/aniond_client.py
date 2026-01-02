@@ -103,6 +103,16 @@ class AnionDClient:
         if resp.get("ok"):
             return (resp.get("data", {}) or {}).get("rows", []) or []
         return []
+    def events_tail(self, n: int = 20, source: str = "", contains: str = ""):
+        resp = call(
+            "events_tail",
+            payload={"n": int(n), "source": source, "contains": contains},
+            sock_path=self.sock_path,
+            timeout=self.timeout,
+        )
+        if resp.get("ok"):
+            return (resp.get("data", {}) or {}).get("rows", []) or []
+        return []
 
     def summarize_recent(self, minutes: int = 60) -> str:
         resp = call(
@@ -144,7 +154,7 @@ class AnionDLoggerAdapter:
     def search_hybrid(self, query: str, k: int = 5):
         # daemon: search(payload={"query":..., "k":..., "mode":"hybrid"}) -> {"rows":[...]}
         try:
-            resp = call("search", payload={"query": query, "k": int(k), "mode": "hybrid"}, sock_path=self.sock_path, timeout=15.0)
+            resp = call("search", payload={"query": query, "k": int(k), "mode": "keyword"}, sock_path=self.sock_path, timeout=15.0)
             if resp.get("ok"):
                 data = resp.get("data") or {}
                 return data.get("rows") or []

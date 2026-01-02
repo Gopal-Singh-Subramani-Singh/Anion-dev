@@ -1159,6 +1159,26 @@ class EventLogger:
         self._insert(ev)
         self._mirror_jsonl(ev)
         return ev
+    def log(self, source: str, event: str, meta: Optional[Dict[str, Any]] = None, *, subsystem: Optional[str] = None, op: Optional[str] = None):
+        """
+        Option A logger:
+          - `source` is strict: app/terminal/ai/system
+          - everything else goes into meta as structured fields
+        Usage:
+          logger.log("system", "started", subsystem="daemon")
+          logger.log("app", "git_status", subsystem="git", op="status")
+        """
+        if meta is None:
+            meta = {}
+
+        # Add structured fields
+        if subsystem:
+            meta.setdefault("subsystem", subsystem)
+        if op:
+            meta.setdefault("op", op)
+
+        return self.log_event(source, event, meta)
+
 
     def _insert(self, ev: Event) -> None:
         with self._lock:

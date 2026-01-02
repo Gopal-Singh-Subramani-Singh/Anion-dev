@@ -1430,28 +1430,105 @@ class AnionShell:
     def run_shell(self, command: str) -> Dict[str, Any]:
         return sh(command)
 
-    # --------- Intelligent intent handlers ----------
+        # --------- Intelligent intent handlers ----------
     def maybe_handle_install_intent(self, line: str) -> Optional[Dict[str, Any]]:
         m = re.match(r"^(install|add|setup)\s+(.+)$", line.strip(), re.I)
-        if not m: return None
+        if not m:
+            return None
+
         target = m.group(2).strip()
         printc(f"[smart-install] resolving '{target}' across: {', '.join(self.pkg.pm_order)}", "dim")
+
+        # ---- Safety: refuse obviously-non-package inputs ----
+        tl = target.lower()
+        if any(x in tl for x in ["rm -rf", "rm -r", "wipe", "format", "delete everything", "in root", " /", "/etc", "/usr", "/var"]):
+            printc("[BLOCKED] That doesn't look like a package name. Refusing smart-install for safety.", "red")
+            return {"returncode": -1, "stdout": "", "stderr": "BLOCKED_SMART_INSTALL_NOT_A_PACKAGE", "duration": 0.0}
+
+        # ---- Safety: smart install often uses sudo; always confirm in BEGINNER mode ----
+        # Use daemon policy_check so the rule is centralized.
+        try:
+            pr = call("policy_check", {"cmd": f"sudo <pkg-manager> install {target}", "cwd": os.getcwd()}, timeout=4.0)
+            if pr.get("ok"):
+                pd = pr.get("data") or {}
+                allow = bool(pd.get("allow")) if "allow" in pd else True
+                deny_reason = pd.get("deny_reason")
+                risk = (pd.get("risk") or "MODERATE").strip().upper()
+                confirm_required = bool(pd.get("confirm_required")) if "confirm_required" in pd else True
+                reasons = pd.get("reasons") or []
+
+                if not allow:
+                    printc("[BLOCKED] " + (deny_reason or "Smart-install blocked by policy"), "red")
+                    if reasons:
+                        printc("Reasons:", "red")
+                        for r in reasons[:5]:
+                            printc(f"  • {r}", "red")
+                    return {"returncode": -1, "stdout": "", "stderr": "BLOCKED_BY_DAEMON_POLICY", "duration": 0.0}
+
+                if self.beginner and confirm_required and not _confirm_for_risk(risk):
+                    printc("Cancelled.", "yellow")
+                    return {"returncode": 130, "stdout": "", "stderr": "CANCELLED", "duration": 0.0}
+        except Exception:
+            # fallback: still confirm in beginner mode
+            if self.beginner and not _confirm_for_risk("MODERATE"):
+                printc("Cancelled.", "yellow")
+                return {"returncode": 130, "stdout": "", "stderr": "CANCELLED", "duration": 0.0}
+
         if self.dryrun:
             printc(f"(dry-run) would attempt smart install of: {target}", "yellow")
-            return {"returncode":0,"stdout":"(dry-run)","stderr":"","duration":0.0,"pm":"(auto)","pkg":target}
-        r = self.pkg.smart_install(target)
-        return r
+            return {"returncode": 0, "stdout": "(dry-run)", "stderr": "", "duration": 0.0, "pm": "(auto)", "pkg": target}
+
+        return self.pkg.smart_install(target)
+
 
     def maybe_handle_remove_intent(self, line: str) -> Optional[Dict[str, Any]]:
         m = re.match(r"^(uninstall|remove|delete)\s+(.+)$", line.strip(), re.I)
-        if not m: return None
+        if not m:
+            return None
+
         target = m.group(2).strip()
         printc(f"[smart-remove] resolving '{target}' across: {', '.join(self.pkg.pm_order)}", "dim")
+
+        # ---- Safety: refuse filesystem-like requests (this is package removal, not rm) ----
+        tl = target.lower()
+        if any(x in tl for x in ["rm -rf", "rm -r", "everything", "in root", " /", "/etc", "/usr", "/var", "/home", "../", "~/" ]):
+            printc("[BLOCKED] Smart-remove is for packages/apps, not filesystems. Refusing for safety.", "red")
+            return {"returncode": -1, "stdout": "", "stderr": "BLOCKED_SMART_REMOVE_NOT_A_PACKAGE", "duration": 0.0}
+
+        # ---- Safety: smart remove uses sudo frequently; gate via daemon policy ----
+        try:
+            pr = call("policy_check", {"cmd": f"sudo <pkg-manager> remove {target}", "cwd": os.getcwd()}, timeout=4.0)
+            if pr.get("ok"):
+                pd = pr.get("data") or {}
+                allow = bool(pd.get("allow")) if "allow" in pd else True
+                deny_reason = pd.get("deny_reason")
+                risk = (pd.get("risk") or "DANGEROUS").strip().upper()
+                confirm_required = bool(pd.get("confirm_required")) if "confirm_required" in pd else True
+                reasons = pd.get("reasons") or []
+
+                if not allow:
+                    printc("[BLOCKED] " + (deny_reason or "Smart-remove blocked by policy"), "red")
+                    if reasons:
+                        printc("Reasons:", "red")
+                        for r in reasons[:5]:
+                            printc(f"  • {r}", "red")
+                    return {"returncode": -1, "stdout": "", "stderr": "BLOCKED_BY_DAEMON_POLICY", "duration": 0.0}
+
+                if self.beginner and confirm_required and not _confirm_for_risk(risk):
+                    printc("Cancelled.", "yellow")
+                    return {"returncode": 130, "stdout": "", "stderr": "CANCELLED", "duration": 0.0}
+        except Exception:
+            # fallback: still confirm in beginner mode
+            if self.beginner and not _confirm_for_risk("DANGEROUS"):
+                printc("Cancelled.", "yellow")
+                return {"returncode": 130, "stdout": "", "stderr": "CANCELLED", "duration": 0.0}
+
         if self.dryrun:
             printc(f"(dry-run) would attempt smart removal of: {target}", "yellow")
-            return {"returncode":0,"stdout":"(dry-run)","stderr":"","duration":0.0,"pm":"(auto)","pkg":target}
-        r = self.pkg.smart_remove(target)
-        return r
+            return {"returncode": 0, "stdout": "(dry-run)", "stderr": "", "duration": 0.0, "pm": "(auto)", "pkg": target}
+
+        return self.pkg.smart_remove(target)
+
 
     # -------------- Main loop -----------------------
     def loop(self):
@@ -1459,6 +1536,20 @@ class AnionShell:
         while True:
             try:
                 line = input("ANION > ").strip()
+                raw_l = (line or "").lower()
+                # block common catastrophic intents / explicit rm -rf /
+                if ("rm -rf /" in raw_l) or ("rm -r /" in raw_l) or ("delete everything in root" in raw_l) or ("delete everything in /" in raw_l):
+                    printc("[BLOCKED] Refusing: destructive request targeting system root.", "red")
+                    append_history({
+                        "time": now_iso(),
+                        "nl": line,
+                        "command": "(blocked preflight)",
+                        "returncode": -1,
+                        "stdout": "",
+                        "stderr": "BLOCKED_PREFLIGHT_ROOT_DELETE",
+                        "model": self.model
+                    })
+                    continue
                 if not line: 
                     continue
                 if line.startswith(":"):
@@ -1529,31 +1620,103 @@ class AnionShell:
                 # Get AI Response
                 # Get AI Response
                 # Get AI Response (prefer daemon intent_v0; fallback to local model)
+                # Prefer daemon intent_v1 (JSON); fallback to intent_v0 (string); fallback to local model
+                # Prefer daemon intent_v1 (JSON); fallback to intent_v0 (string); fallback to local model
+                intent_v1 = None
                 intent_string = ""
+
+                # 1) Try daemon intent_v1 (JSON)
                 try:
-                    r = call(
-                        "intent_v0",
-                        payload={"text": line, "client": "anion_terminal"},
-                        timeout=8.0
-                    )
-                    if r.get("ok") and (r.get("data") or {}).get("intent_string"):
-                        intent_string = r["data"]["intent_string"]
+                    r = call("intent_v1", {"text": line, "client": "anion_terminal"}, timeout=8.0)
+                    if r.get("ok"):
+                        d = r.get("data") or {}
+                        a = d.get("action") or {}
+                        atype = (a.get("type") or "").strip().upper()
+                        acontent = (a.get("content") or "").strip()
+
+                        # Accept only if it looks actionable
+                        if atype in ("SHELL", "TOOL", "CHAT") and acontent:
+                            intent_v1 = d
                 except Exception:
-                    intent_string = ""
+                    intent_v1 = None
 
-                # fallback to local model if daemon didn't produce an actionable intent
-                if not intent_string:
+                # 2) If no v1, try daemon intent_v0 (string)
+                if intent_v1 is None:
+                    try:
+                        r = call("intent_v0", {"text": line, "client": "anion_terminal"}, timeout=8.0)
+                        if r.get("ok") and (r.get("data") or {}).get("intent_string"):
+                            intent_string = r["data"]["intent_string"]
+                    except Exception:
+                        intent_string = ""
+
+                # 3) If still nothing, fallback to local model
+                if intent_v1 is None and not intent_string:
                     intent_string = nl_to_command(self.model, line, history_tail, full_context, plugin_tools_prompt)
+
                 # ---- Normalize thought block (works for daemon + local model) ----
-                thought_block = _extract_thought_block(intent_string) or ""
-                thought = thought_block  # legacy variable used elsewhere in the file
+                # ---- Normalize thought/action source ----
+                risk_override = None
 
+                if intent_v1 is not None:
+                    # v1: structured intent (no string parsing needed)
+                    goal = (intent_v1.get("goal") or "").strip()
+                    plan = intent_v1.get("plan") or []
+                    risk_override = (intent_v1.get("risk") or "SAFE").strip().upper()
 
-                thought_block = _extract_thought_block(intent_string) or ""
-                if intent_string.startswith("__ERR_AI__"):
-                    printc(intent_string, "red")
-                    continue
+                    if self.beginner:
+                        if goal:
+                            printc(f"Goal: {goal}", "dim")
+                        if plan:
+                            printc("Plan:", "dim")
+                            for p in plan[:5]:
+                                printc(f"  • {p}", "dim")
 
+                    action_type = (intent_v1.get("action") or {}).get("type", "").strip().upper()
+                    content = (intent_v1.get("action") or {}).get("content", "").strip()
+
+                    # keep legacy vars defined so later code doesn't crash
+                    thought_block = ""
+                    thought = ""
+
+                    # ---- Auto-fallback to local AI planner when v1 is basically saying "I can't" ----
+                    # If daemon returns CHAT with a fallback-ish message, run local model planner to produce ACTION.
+                    if action_type == "CHAT":
+                        msg_l = (content or "").strip().lower()
+                        goal_l = (goal or "").strip().lower()
+
+                        is_fallback = (
+                            ("fallback" in msg_l) or
+                            ("ai planner" in msg_l) or
+                            ("route to ai model" in goal_l) or
+                            ("no deterministic match" in msg_l) or
+                            (msg_l == "fallback to ai planner")
+                        )
+                        import re
+                        if is_fallback:
+                            # Use local model to generate terminal-compatible intent string
+                            intent_string = nl_to_command(self.model, line, history_tail, full_context, plugin_tools_prompt)
+
+                            # Parse ACTION from local model output (reuse existing parser format)
+                            thought_block = _extract_thought_block(intent_string) or ""
+                            thought = thought_block
+
+                            action_match = re.search(r"(?m)^ACTION:\s*(SHELL|TOOL|CHAT):\s*(.*)", intent_string)
+                            if action_match:
+                                action_type = action_match.group(1).upper()
+                                content = action_match.group(2).strip()
+                            else:
+                                # no ACTION line -> treat as chat
+                                action_type = "CHAT"
+                                content = (intent_string or "").strip()
+
+                else:
+                    # legacy: parse thought/action from intent_string as before
+                    thought_block = _extract_thought_block(intent_string) or ""
+                    thought = thought_block
+
+                    if intent_string.startswith("__ERR_AI__"):
+                        printc(intent_string, "red")
+                        continue
                 # --- REGEX PARSER (Robust) ---
                 import re
                 
@@ -1576,56 +1739,109 @@ class AnionShell:
 
 
                 # Extract Action
-                action_match = re.search(r"(?m)^ACTION:\s*(SHELL|TOOL|CHAT):\s*(.*)", intent_string)
-                
-                if action_match:
-                    action_type = action_match.group(1).upper()
-                    content = action_match.group(2).strip()
-                    
-                    if action_type == "SHELL":
-                        cmd = content
-                        log_cmd = cmd
-                        self.last_cmd = cmd
-                        printc(f"↪ {cmd}", "cyan")
-                                    # Evidence gate: if a file is pinned, require at least one EVIDENCE line
-                        if self.pinned_content and not evidence:
-                            printc("⚠ Pinned file is present, but I didn't see any EVIDENCE quoted from it.", "yellow")
-                            printc("Refusing to run commands based on unverified assumptions.", "yellow")
-                            printc("Ask me to: 'search the repo', 'run rg', or re-pin the correct file.', or try again.", "yellow")
-                            result["stderr"] = "NO_EVIDENCE_FOR_PINNED_FILE"
-                            result["returncode"] = -2
+                action_match = re.search(r"(?m)^ACTION:\s*(SHELL|TOOL|CHAT):\s*(.*)", intent_string) if intent_v1 is None else None
 
-                        elif self.safe and is_dangerous(cmd):
+                
+                if intent_v1 is not None:
+                    # Use v1 action, but DO NOT skip executor.
+                    action_type = (intent_v1.get("action") or {}).get("type", "").strip().upper()
+                    content = (intent_v1.get("action") or {}).get("content", "").strip()
+
+                    if not action_type or not content:
+                        # v1 malformed → fallback to CHAT
+                        action_type = "CHAT"
+                        content = "Intent v1 returned empty action; falling back."
+                else:
+                    if action_match:
+                        action_type = action_match.group(1).upper()
+                        content = action_match.group(2).strip()
+                    else:
+                        action_type = "CHAT"
+                        content = (intent_string or "").strip()
+                    
+                if action_type == "SHELL":
+                    cmd = content
+                    log_cmd = cmd
+                    self.last_cmd = cmd
+                    printc(f"↪ {cmd}", "cyan")
+                                    # Evidence gate: if a file is pinned, require at least one EVIDENCE line
+                    if self.pinned_content and not evidence:
+                        printc("⚠ Pinned file is present, but I didn't see any EVIDENCE quoted from it.", "yellow")
+                        printc("Refusing to run commands based on unverified assumptions.", "yellow")
+                        printc("Ask me to: 'search the repo', 'run rg', or re-pin the correct file.', or try again.", "yellow")
+                        result["stderr"] = "NO_EVIDENCE_FOR_PINNED_FILE"
+                        result["returncode"] = -2
+
+                    elif self.safe and is_dangerous(cmd):
                             printc("[BLOCKED] dangerous command.", "red")
                             result["stderr"] = "BLOCKED"
                             result["returncode"] = -1
-                        else:
+                    else:
+                        # Prefer daemon policy_check (shared safety); fallback to local heuristics
+                        # Prefer daemon policy_check (shared safety); fallback to local heuristics
+                        risk = None
+                        confirm_required = None
+                        policy_reasons = []
+                        allow = True
+                        deny_reason = None
+
+                        try:
+                            pr = call("policy_check", {"cmd": cmd, "cwd": os.getcwd()}, timeout=4.0)
+                            if pr.get("ok"):
+                                pd = pr.get("data") or {}
+
+                                # policy outputs
+                                allow = bool(pd.get("allow")) if "allow" in pd else True
+                                deny_reason = pd.get("deny_reason")
+                                risk = (pd.get("risk") or "").strip().upper() or None
+                                confirm_required = bool(pd.get("confirm_required")) if "confirm_required" in pd else None
+                                policy_reasons = pd.get("reasons") or []
+                        except Exception:
+                            pass
+
+                        # Hard-block if daemon denies
+                        if not allow:
+                            printc("[BLOCKED] " + (deny_reason or "Command blocked by policy"), "red")
+                            if policy_reasons:
+                                printc("Reasons:", "red")
+                                for r in policy_reasons[:5]:
+                                    printc(f"  • {r}", "red")
+                            result["stderr"] = "BLOCKED_BY_DAEMON_POLICY"
+                            result["returncode"] = -1
+                            # Skip execution of this command
+                            continue
+
+                        # Fallback to local heuristics if daemon didn't provide risk
+                        if not risk:
                             risk = _risk_level(cmd)
+                        if confirm_required is None:
+                            confirm_required = (risk != "SAFE")
 
-                            if self.beginner and not _confirm_for_risk(risk):
-                                printc("Cancelled.", "yellow")
-                                result["stderr"] = "CANCELLED"
-                                result["returncode"] = 130
-                            else:
-                                prog_name = cmd.split()[0] if cmd.split() else ""
-                                if prog_name == "sudo" and len(cmd.split()) > 1:
-                                    prog_name = cmd.split()[1]
+                        if self.beginner and confirm_required and not _confirm_for_risk(risk):
+                            printc("Cancelled.", "yellow")
+                            result["stderr"] = "CANCELLED"
+                            result["returncode"] = 130
+                        else:
+                            prog_name = cmd.split()[0] if cmd.split() else ""
+                            if prog_name == "sudo" and len(cmd.split()) > 1:
+                                prog_name = cmd.split()[1]
 
-                                if prog_name in INTERACTIVE_PROGS:
+                            if prog_name in INTERACTIVE_PROGS:
                                     exec_result = sh_interactive(cmd)
-                                else:
-                                    exec_result = self.run_shell(cmd) if not self.dryrun else {
+                            else:
+                                exec_result = self.run_shell(cmd) if not self.dryrun else {
                                         "returncode": 0, "stdout": "", "stderr": "", "duration": 0.0
                                     }
                                 # 3) IMPORTANT: overwrite result with the real exec_result
-                                result = exec_result
+                            result = exec_result
 
-                            if self.beginner:
-                                _print_receipt(goal, plan, risk, [cmd], result)
+                        if self.beginner:
+
+                            _print_receipt(goal, plan, risk, [cmd], result)
                             # ---- Receipt logging to AnionD (Intent v0) ----
-                            try:
-                                call(
-                                    "receipt_log",
+                        try:
+                            call(
+                                "receipt_log",
                                     {
                                         "nl": line,                         # original user input
                                         "intent_string": intent_string,     # daemon or model intent
@@ -1638,74 +1854,77 @@ class AnionShell:
                                     },
                                     timeout=4.0,
                                 )
-                            except Exception:
-                                pass
+                        except Exception:
+                            pass
 
 
-                    elif action_type == "TOOL":
-                        printc(f"↪ [Tool] {content}", "magenta")
-                        log_cmd = f"TOOL: {content}"
-                        if "(" in content and content.endswith(")"):
-                            try:
-                                func_name, arg_str = content.split("(", 1)
-                                arg_str = arg_str[:-1]
-                                args = [a.strip().strip("'\"") for a in arg_str.split(",") if a.strip()]
+                elif action_type == "TOOL":
+                    printc(f"↪ [Tool] {content}", "magenta")
+                    tool_l = (content or "").lower()
+                    if self.beginner and any(k in tool_l for k in ["remove", "purge", "uninstall", "delete", "erase"]):
+                        printc("[BLOCKED] Tool action looks destructive (remove/uninstall/delete). Use explicit command or disable BEGINNER mode.", "red")
+                        result = {"returncode": -1, "stdout": "", "stderr": "BLOCKED_TOOL_DESTRUCTIVE", "duration": 0.0}
+                        continue
+                    log_cmd = f"TOOL: {content}"
+                    if "(" in content and content.endswith(")"):
+                        try:
+                            func_name, arg_str = content.split("(", 1)
+                            arg_str = arg_str[:-1]
+                            args = [a.strip().strip("'\"") for a in arg_str.split(",") if a.strip()]
                                 
-                                if func_name == "files_find":
-                                    paths = files_find(args[0] if args else "", root=".")
-                                    result = {"returncode":0, "stdout":"\n".join(paths), "stderr":"", "duration":0.1}
-                                elif func_name == "logs_summarize":
-                                    text = logs_tail(args[0] if args else "", n=200)
-                                    summ = summarize_text_with_model(self.model, text, title=args[0] if args else "")
-                                    result = {"returncode":0, "stdout":summ, "stderr":"", "duration":0.1}
-                                elif func_name == "memory_search":
-                                    if self.logger:
-                                        hits = self.logger.search_hybrid(args[0] if args else "", k=5)
-                                        out_lines = [f"- [{h['timestamp']}] {h['event']}" for h in hits]
-                                        result = {"returncode":0, "stdout":"\n".join(out_lines), "stderr":"", "duration":0.1}
-                                    else:
-                                        result = {"returncode":-1, "stdout":"", "stderr":"Context Engine not connected", "duration":0.0}
-                                elif func_name.startswith("plugin_"):
-                                    pname = func_name.replace("plugin_", "", 1)
-                                    ok, out = self.plugins.call(pname, args)
-                                    result = {"returncode":0 if ok else -1, "stdout":out, "stderr":"", "duration":0.1}
+                            if func_name == "files_find":
+                                paths = files_find(args[0] if args else "", root=".")
+                                result = {"returncode":0, "stdout":"\n".join(paths), "stderr":"", "duration":0.1}
+                            elif func_name == "logs_summarize":
+                                text = logs_tail(args[0] if args else "", n=200)
+                                summ = summarize_text_with_model(self.model, text, title=args[0] if args else "")
+                                result = {"returncode":0, "stdout":summ, "stderr":"", "duration":0.1}
+                            elif func_name == "memory_search":
+                                if self.logger:
+                                    hits = self.logger.search_hybrid(args[0] if args else "", k=5)
+                                    out_lines = [f"- [{h['timestamp']}] {h['event']}" for h in hits]
+                                    result = {"returncode":0, "stdout":"\n".join(out_lines), "stderr":"", "duration":0.1}
                                 else:
-                                    result = {"returncode":-1, "stdout":"", "stderr":f"Unknown tool: {func_name}", "duration":0.0}
-                            except Exception as e:
-                                result = {"returncode":-1, "stdout":"", "stderr":f"Tool Error: {e}", "duration":0.0}
-                        else:
-                             result = {"returncode":-1, "stdout":"", "stderr":f"Bad tool syntax: {content}", "duration":0.0}
+                                    result = {"returncode":-1, "stdout":"", "stderr":"Context Engine not connected", "duration":0.0}
+                            elif func_name.startswith("plugin_"):
+                                pname = func_name.replace("plugin_", "", 1)
+                                ok, out = self.plugins.call(pname, args)
+                                result = {"returncode":0 if ok else -1, "stdout":out, "stderr":"", "duration":0.1}
+                            else:
+                                result = {"returncode":-1, "stdout":"", "stderr":f"Unknown tool: {func_name}", "duration":0.0}
+                        except Exception as e:
+                            result = {"returncode":-1, "stdout":"", "stderr":f"Tool Error: {e}", "duration":0.0}
+                    else:
+                        result = {"returncode":-1, "stdout":"", "stderr":f"Bad tool syntax: {content}", "duration":0.0}
                         # --- ALWAYS render tool output ---
-                        rc = result.get("returncode", 0)
-                        stdout = result.get("stdout", "") or ""
-                        stderr = result.get("stderr", "") or ""
+                    rc = result.get("returncode", 0)
+                    stdout = result.get("stdout", "") or ""
+                    stderr = result.get("stderr", "") or ""
 
-                        printc(f"⏱  {result.get('duration',0):.2f}s   exit={rc}", "dim")
+                    printc(f"⏱  {result.get('duration',0):.2f}s   exit={rc}", "dim")
 
-                        if not stdout.strip() and not stderr.strip():
-                            printc("(no results)", "dim")
-                        else:
-                            render_file_listing_or_stdout(stdout, stderr)
+                    if not stdout.strip() and not stderr.strip():
+                        printc("(no results)", "dim")
+                    else:
+                        render_file_listing_or_stdout(stdout, stderr)
 
                         # log tool invocation like a command (optional but useful)
-                        append_history({
+                    append_history({
                             "time": now_iso(),
                             "nl": line,
                             "command": log_cmd,
                             "returncode": rc,
                             "stdout": stdout[:4000],
                             "stderr": stderr[:4000],
-                            "model": self.model
-                        })
+                            "model": self.model})
 
-
-                    elif action_type == "CHAT":
-                        printc(f"[AI] {content}", "blue")
-                        log_cmd = "CHAT"
-                        result = {"returncode":0, "stdout":content, "stderr":"", "duration":0.0}
+                elif action_type == "CHAT":
+                    printc(f"[AI] {content}", "blue")
+                    log_cmd = "CHAT"
+                    result = {"returncode":0, "stdout":content, "stderr":"", "duration":0.0}
 
                 else:
-                    # Fallback
+                        # Fallback
                     fallback_msg = intent_string
                     if thought_block:
                         fallback_msg = intent_string.replace(f"THOUGHT: {thought_block}", "").strip()
