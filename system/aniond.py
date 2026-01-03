@@ -253,6 +253,54 @@ def intent_v1_plan(text: str) -> dict:
                 "confidence": 0.9,
                 "route": "DETERMINISTIC",
             }
+    # D) "show recent activity / history / recent events"
+    m = re.search(r'\b(show|list|what(’|\'|)s|what is)?\s*(my\s+)?(recent|latest)\s+(activity|actions|events|history)\b', tl)
+    if m:
+        return {
+            "goal": "show recent activity",
+            "plan": ["Fetch latest events from daemon history"],
+            "action": {"type": "TOOL", "content": "events_tail(20)"},
+            "risk": "SAFE",
+            "confidence": 0.9,
+            "route": "DETERMINISTIC",
+        }
+
+    # E) "last N commands" / "recent commands"
+    m = re.search(r'\b(last|recent)\s+(\d+)?\s*(commands|cmds)\b', tl)
+    if m:
+        n = int(m.group(2) or 20)
+        n = max(1, min(n, 200))
+        return {
+            "goal": f"show last {n} commands",
+            "plan": ["Fetch latest terminal events"],
+            # args: (n, source, contains)
+            "action": {"type": "TOOL", "content": f"events_tail({n},\"terminal\",\"\")"},
+            "risk": "SAFE",
+            "confidence": 0.9,
+            "route": "DETERMINISTIC",
+        }
+
+    # F) "why was that blocked" / "show blocked"
+    if re.search(r'\b(why\s+was\s+that\s+blocked|show\s+blocked|blocked\s+commands)\b', tl):
+        return {
+            "goal": "show blocked commands",
+            "plan": ["Fetch recent events mentioning BLOCKED"],
+            "action": {"type": "TOOL", "content": "events_tail(30,\"\",\"BLOCKED\")"},
+            "risk": "SAFE",
+            "confidence": 0.85,
+            "route": "DETERMINISTIC",
+        }
+
+    # G) "undo that" / "undo last"
+    if re.match(r'^\s*undo(\s+that|\s+last)?\s*$', t, flags=re.IGNORECASE):
+        return {
+            "goal": "undo last action",
+            "plan": ["Get the most recent undo hint from history"],
+            "action": {"type": "TOOL", "content": "undo_apply()"},
+            "risk": "SAFE",
+            "confidence": 0.88,
+            "route": "DETERMINISTIC",
+        }
 
     # Fallback → AI model
     return {
@@ -421,10 +469,11 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             return {"ok": True, "data": {"items": items, "summary": stitched}}
             
         elif op == "events_tail":
-            # payload: {n, source?, contains?}
+            # payload: {n, source?, contains?, include_telemetry?}
             n = int(payload.get("n", 20) or 20)
             source = (payload.get("source") or "").strip()
             contains = (payload.get("contains") or "").strip()
+            include_telemetry = bool(payload.get("include_telemetry", False))
 
             import sqlite3
 
@@ -441,9 +490,14 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
                 args.append(source)
 
             if contains:
-                # match event text OR metadata JSON blob
                 where.append("(event LIKE ? OR metadata LIKE ?)")
                 args.extend([f"%{contains}%", f"%{contains}%"])
+
+            # 🔴 DEFAULT: exclude telemetry
+            if not include_telemetry:
+                where.append(
+                    "NOT (source='system' AND json_extract(metadata,'$.subsystem')='telemetry')"
+                )
 
             wh = ("WHERE " + " AND ".join(where)) if where else ""
             cur.execute(
@@ -460,6 +514,7 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             con.close()
 
             return {"ok": True, "data": {"rows": rows}}
+
 
         elif op == "intent_v0":
             text = payload.get("text", "") or ""
@@ -506,6 +561,7 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
                 "stderr": (payload.get("stderr") or "")[:8000],
                 "risk": payload.get("risk"),
                 "intent": intent_string[:8000],
+                "undo" : payload.get("undo")
             }
             meta.setdefault("subsystem", "receipt")
             meta.setdefault("op", "exec")

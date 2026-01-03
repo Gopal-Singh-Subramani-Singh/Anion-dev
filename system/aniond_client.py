@@ -103,16 +103,22 @@ class AnionDClient:
         if resp.get("ok"):
             return (resp.get("data", {}) or {}).get("rows", []) or []
         return []
-    def events_tail(self, n: int = 20, source: str = "", contains: str = ""):
+    def events_tail(self, n: int = 20, source: str = "", contains: str = "", include_telemetry: bool = False):
         resp = call(
             "events_tail",
-            payload={"n": int(n), "source": source, "contains": contains},
+            payload={
+                "n": int(n),
+                "source": source,
+                "contains": contains,
+                "include_telemetry": bool(include_telemetry),
+            },
             sock_path=self.sock_path,
             timeout=self.timeout,
         )
         if resp.get("ok"):
             return (resp.get("data", {}) or {}).get("rows", []) or []
         return []
+
 
     def summarize_recent(self, minutes: int = 60) -> str:
         resp = call(

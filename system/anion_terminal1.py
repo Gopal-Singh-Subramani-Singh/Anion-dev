@@ -16,6 +16,7 @@ from rich.align import Align
 from rich.table import Table
 from rich import box
 import re
+import json
 import psutil
 import difflib
 import importlib.util, traceback, multiprocessing as mp, uuid, textwrap
@@ -291,6 +292,45 @@ def _preflight_paths(cmd: str) -> str | None:
                 return f"Target not found: {targets[-1]}"
 
     return None
+def _undo_hint_for_cmd(cmd: str) -> str:
+    """
+    Best-effort undo hints for common filesystem commands.
+    Returns "" if unknown.
+    """
+    s = (cmd or "").strip()
+    parts = s.split()
+    if not parts:
+        return ""
+
+    # ignore sudo wrapper
+    if parts[0] == "sudo" and len(parts) > 1:
+        parts = parts[1:]
+
+    prog = parts[0]
+    args = parts[1:]
+
+    try:
+        if prog == "touch" and args:
+            return f"rm -f -- {args[-1]}"
+        if prog == "mkdir" and args:
+            # handle -p
+            targets = [a for a in args if not a.startswith("-")]
+            if targets:
+                return f"rmdir -- {targets[-1]}"
+        if prog == "mv" and len(args) >= 2:
+            src = args[-2]
+            dst = args[-1]
+            return f"mv -- {dst} {src}"
+        if prog == "cp" and len(args) >= 2:
+            dst = args[-1]
+            # if recursive copy, safest undo is rm -rf dst
+            if any(a in args for a in ["-r", "-R", "--recursive"]):
+                return f"rm -rf -- {dst}"
+            return f"rm -f -- {dst}"
+    except Exception:
+        return ""
+
+    return ""
 
 def _risk_level(cmd: str) -> str:
     """
@@ -1662,52 +1702,67 @@ class AnionShell:
                     goal = (intent_v1.get("goal") or "").strip()
                     plan = intent_v1.get("plan") or []
                     risk_override = (intent_v1.get("risk") or "SAFE").strip().upper()
-
-                    if self.beginner:
+                    route = (intent_v1.get("route") or "DETERMINISTIC").strip().upper()
+                    if self.beginner and route == "DETERMINISTIC":
                         if goal:
                             printc(f"Goal: {goal}", "dim")
                         if plan:
                             printc("Plan:", "dim")
-                            for p in plan[:5]:
+                            for p in plan[:3]:
                                 printc(f"  • {p}", "dim")
-
                     action_type = (intent_v1.get("action") or {}).get("type", "").strip().upper()
                     content = (intent_v1.get("action") or {}).get("content", "").strip()
+                    # ---- Route is authoritative ----
+                    
+                    # if self.beginner and route != "LOCAL_PLANNER":
+                    #     if goal:
+                    #         printc(f"Goal: {goal}", "dim")
+                    #     if plan:
+                    #         printc("Plan:", "dim")
+                    #         for p in plan[:5]:
+                    #             printc(f"  • {p}", "dim")
+                    import re
+                    if route == "LOCAL_PLANNER":
+                        # Daemon says: use local model planner (NOT the v1 CHAT content).
+                        intent_string = nl_to_command(self.model, line, history_tail, full_context, plugin_tools_prompt)
 
-                    # keep legacy vars defined so later code doesn't crash
-                    thought_block = ""
-                    thought = ""
+                        # Keep legacy vars defined so later code doesn't crash
+                        thought_block = _extract_thought_block(intent_string) or ""
+                        thought = thought_block
+
+                        # Extract ACTION from local model output
+                        action_match = re.search(r"(?m)^ACTION:\s*(SHELL|TOOL|CHAT):\s*(.*)", intent_string)
+                        if action_match:
+                            action_type = action_match.group(1).upper()
+                            content = action_match.group(2).strip()
+                        else:
+                            action_type = "CHAT"
+                            content = (intent_string or "").strip()
+
+                        # Important: treat this like legacy mode now
+                        intent_v1 = None
+
 
                     # ---- Auto-fallback to local AI planner when v1 is basically saying "I can't" ----
                     # If daemon returns CHAT with a fallback-ish message, run local model planner to produce ACTION.
-                    if action_type == "CHAT":
-                        msg_l = (content or "").strip().lower()
-                        goal_l = (goal or "").strip().lower()
+                    # ---- Route-based execution (authoritative) ----
 
-                        is_fallback = (
-                            ("fallback" in msg_l) or
-                            ("ai planner" in msg_l) or
-                            ("route to ai model" in goal_l) or
-                            ("no deterministic match" in msg_l) or
-                            (msg_l == "fallback to ai planner")
-                        )
+                    if route == "LOCAL_PLANNER":
                         import re
-                        if is_fallback:
-                            # Use local model to generate terminal-compatible intent string
-                            intent_string = nl_to_command(self.model, line, history_tail, full_context, plugin_tools_prompt)
+                        # Daemon explicitly says: use local model
+                        intent_string = nl_to_command(self.model, line, history_tail, full_context, plugin_tools_prompt)
 
-                            # Parse ACTION from local model output (reuse existing parser format)
-                            thought_block = _extract_thought_block(intent_string) or ""
-                            thought = thought_block
+                        thought_block = _extract_thought_block(intent_string) or ""
+                        thought = thought_block
 
-                            action_match = re.search(r"(?m)^ACTION:\s*(SHELL|TOOL|CHAT):\s*(.*)", intent_string)
-                            if action_match:
-                                action_type = action_match.group(1).upper()
-                                content = action_match.group(2).strip()
-                            else:
-                                # no ACTION line -> treat as chat
-                                action_type = "CHAT"
-                                content = (intent_string or "").strip()
+                        action_match = re.search(r"(?m)^ACTION:\s*(SHELL|TOOL|CHAT):\s*(.*)", intent_string)
+                        if action_match:
+                            action_type = action_match.group(1).upper()
+                            content = action_match.group(2).strip()
+                        else:
+                            action_type = "CHAT"
+                            content = (intent_string or "").strip()
+
 
                 else:
                     # legacy: parse thought/action from intent_string as before
@@ -1724,18 +1779,13 @@ class AnionShell:
                 thought_block = _extract_thought_block(intent_string)
                 goal, plan, evidence = _extract_goal_plan_evidence(thought_block)
 
-                if thought_block:
-                    if self.beginner:
-                        if goal:
-                            printc(f"Goal: {goal}", "dim")
-                        if plan:
-                            printc("Plan:", "dim")
-                            for p in plan[:5]:
-                                printc(f"  • {p}", "dim")
-                    else:
-                        first_line = thought_block.splitlines()[0] if thought_block else ""
-                        if first_line:
-                            printc(f"THOUGHT: {first_line}", "dim")
+                # Only show a minimal thought hint in non-beginner mode.
+                # Goal/Plan is printed elsewhere (once) for deterministic routes.
+                if thought_block and (not self.beginner):
+                    first_line = thought_block.splitlines()[0].strip() if thought_block else ""
+                    if first_line:
+                        printc(f"THOUGHT: {first_line}", "dim")
+
 
 
                 # Extract Action
@@ -1801,7 +1851,10 @@ class AnionShell:
 
                         # Hard-block if daemon denies
                         if not allow:
-                            printc("[BLOCKED] " + (deny_reason or "Command blocked by policy"), "red")
+                            printc("⛔ This action was blocked for safety.", "red")
+                            if deny_reason:
+                                printc(f"Reason: {deny_reason}", "red")
+
                             if policy_reasons:
                                 printc("Reasons:", "red")
                                 for r in policy_reasons[:5]:
@@ -1834,7 +1887,11 @@ class AnionShell:
                                     }
                                 # 3) IMPORTANT: overwrite result with the real exec_result
                             result = exec_result
-
+                            undo_hint = ""
+                            if result.get("returncode", 0) == 0:
+                                undo_hint = _undo_hint_for_cmd(cmd)
+                                if undo_hint and self.beginner:
+                                    printc(f"↩ Undo: {undo_hint}", "dim")
                         if self.beginner:
 
                             _print_receipt(goal, plan, risk, [cmd], result)
@@ -1851,6 +1908,7 @@ class AnionShell:
                                         "stdout": result.get("stdout", ""),
                                         "stderr": result.get("stderr", ""),
                                         "risk": risk,
+                                        "undo": undo_hint,
                                     },
                                     timeout=4.0,
                                 )
@@ -1875,10 +1933,12 @@ class AnionShell:
                             if func_name == "files_find":
                                 paths = files_find(args[0] if args else "", root=".")
                                 result = {"returncode":0, "stdout":"\n".join(paths), "stderr":"", "duration":0.1}
+
                             elif func_name == "logs_summarize":
                                 text = logs_tail(args[0] if args else "", n=200)
                                 summ = summarize_text_with_model(self.model, text, title=args[0] if args else "")
                                 result = {"returncode":0, "stdout":summ, "stderr":"", "duration":0.1}
+
                             elif func_name == "memory_search":
                                 if self.logger:
                                     hits = self.logger.search_hybrid(args[0] if args else "", k=5)
@@ -1886,6 +1946,138 @@ class AnionShell:
                                     result = {"returncode":0, "stdout":"\n".join(out_lines), "stderr":"", "duration":0.1}
                                 else:
                                     result = {"returncode":-1, "stdout":"", "stderr":"Context Engine not connected", "duration":0.0}
+                            elif func_name == "events_tail":
+                                # usage: events_tail(n, source, contains)
+                                n = int(args[0]) if len(args) >= 1 and args[0] else 20
+                                source = args[1] if len(args) >= 2 else ""
+                                contains = args[2] if len(args) >= 3 else ""
+
+                                resp = call(
+                                        "events_tail",
+                                        {"n": n, "source": source, "contains": contains},
+                                        timeout=5.0,
+                                    )
+                                if resp.get("ok"):
+                                    rows = (resp.get("data") or {}).get("rows") or []
+                                        # pretty-print minimal rows
+                                    out_lines = []
+                                    for r in rows:
+                                        ts = r.get("timestamp", "")
+                                        src = r.get("source", "")
+                                        ev = r.get("event", "")
+                                        out_lines.append(f"- [{ts}] {src}: {ev}")
+                                    result = {"returncode": 0, "stdout": "\n".join(out_lines), "stderr": "", "duration": 0.1}
+                                else:
+                                    result = {"returncode": -1, "stdout": "", "stderr": resp.get("error", "events_tail failed"), "duration": 0.1}
+
+                            elif func_name == "undo_hint":
+                                    # Pull the latest undo hint from terminal receipts
+                                resp = call(
+                                        "events_tail",
+                                        {"n": 50, "source": "terminal", "contains": "\"undo\":"},
+                                        timeout=5.0,
+                                    )
+                                if resp.get("ok"):
+                                    rows = (resp.get("data") or {}).get("rows") or []
+                                    undo = None
+                                    for r in rows:
+                                        md = r.get("metadata") or ""
+                                        try:
+                                            j = json.loads(md)
+                                            if isinstance(j, dict) and j.get("undo"):
+                                                undo = j.get("undo")
+                                                break
+                                        except Exception:
+                                            continue
+
+                                    if undo:
+                                        result = {"returncode": 0, "stdout": f"↩ Undo suggestion:\n{undo}", "stderr": "", "duration": 0.1}
+                                    else:
+                                        result = {"returncode": 0, "stdout": "No undo hint found for recent actions.", "stderr": "", "duration": 0.1}
+                                else:
+                                    result = {"returncode": -1, "stdout": "", "stderr": resp.get("error", "undo_hint failed"), "duration": 0.1}
+                            elif func_name == "undo_apply":
+                                    # 1) fetch latest undo hint
+                                resp = call(
+                                        "events_tail",
+                                        {"n": 50, "source": "terminal", "contains": "\"undo\":"},
+                                        timeout=5.0,
+                                    )
+                                undo = None
+                                if resp.get("ok"):
+                                    rows = (resp.get("data") or {}).get("rows") or []
+                                    for r in rows:
+                                        md = r.get("metadata") or ""
+                                        try:
+                                            j = json.loads(md)
+                                            if isinstance(j, dict) and j.get("undo"):
+                                                undo = (j.get("undo") or "").strip()
+                                                nl_origin = j.get("cmd") or ""
+                                                break
+                                        except Exception:
+                                            continue
+
+                                if not undo:
+                                    result = {"returncode": 0, "stdout": "No undo hint found for recent actions.", "stderr": "", "duration": 0.1}
+                                else:
+                                    printc(f"↩ Applying undo: {undo}", "yellow")
+
+                                        # 2) policy check undo command
+                                    risk = "MODERATE"
+                                    confirm_required = True
+                                    allow = True
+                                    deny_reason = None
+                                    try:
+                                        pr = call("policy_check", {"cmd": undo, "cwd": os.getcwd()}, timeout=4.0)
+                                        if pr.get("ok"):
+                                            pd = pr.get("data") or {}
+                                            allow = bool(pd.get("allow")) if "allow" in pd else True
+                                            deny_reason = pd.get("deny_reason")
+                                            risk = (pd.get("risk") or risk).strip().upper()
+                                            confirm_required = bool(pd.get("confirm_required")) if "confirm_required" in pd else confirm_required
+                                    except Exception:
+                                        pass
+
+                                        # 3) enforce deny
+                                    if not allow:
+                                        printc("[BLOCKED] " + (deny_reason or "Undo blocked by policy"), "red")
+                                        result = {"returncode": -1, "stdout": "", "stderr": "UNDO_BLOCKED_BY_POLICY", "duration": 0.0}
+                                    else:
+                                            # 4) confirm in beginner mode
+                                        if self.beginner and confirm_required and not _confirm_for_risk(risk):
+                                            printc("Cancelled.", "yellow")
+                                            result = {"returncode": 130, "stdout": "", "stderr": "CANCELLED", "duration": 0.0}
+                                        else:
+                                                # 5) run undo
+                                            exec_result = self.run_shell(undo) if not self.dryrun else {
+                                                    "returncode": 0, "stdout": "(dry-run)", "stderr": "", "duration": 0.0
+                                                }
+                                            result = exec_result
+
+                                                # 6) print receipt (like shell)
+                                            if self.beginner:
+                                                _print_receipt("undo last action", ["Apply undo hint"], risk, [undo], result)
+
+                                                # 7) log receipt to daemon
+                                            try:
+                                                call(
+                                                        "receipt_log",
+                                                        {
+                                                            "nl": "undo that",
+                                                            "intent_string": "TOOL: undo_apply()",
+                                                            "cmd": undo,
+                                                            "cwd": os.getcwd(),
+                                                            "returncode": result.get("returncode"),
+                                                            "stdout": result.get("stdout", ""),
+                                                            "stderr": result.get("stderr", ""),
+                                                            "risk": risk,
+                                                            "undo": "",  # undo of undo not tracked for now
+                                                        },
+                                                        timeout=4.0,
+                                                    )
+                                            except Exception:
+                                                pass
+
                             elif func_name.startswith("plugin_"):
                                 pname = func_name.replace("plugin_", "", 1)
                                 ok, out = self.plugins.call(pname, args)
@@ -1904,7 +2096,7 @@ class AnionShell:
                     printc(f"⏱  {result.get('duration',0):.2f}s   exit={rc}", "dim")
 
                     if not stdout.strip() and not stderr.strip():
-                        printc("(no results)", "dim")
+                        pass
                     else:
                         render_file_listing_or_stdout(stdout, stderr)
 
@@ -1919,7 +2111,6 @@ class AnionShell:
                             "model": self.model})
 
                 elif action_type == "CHAT":
-                    printc(f"[AI] {content}", "blue")
                     log_cmd = "CHAT"
                     result = {"returncode":0, "stdout":content, "stderr":"", "duration":0.0}
 
