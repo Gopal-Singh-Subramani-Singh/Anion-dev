@@ -1592,6 +1592,9 @@ class AnionShell:
                     continue
                 if not line: 
                     continue
+                ll = line.lower()
+                if ll in ("recent", "activity", "history"):
+                    line = "show recent activity"
                 if line.startswith(":"):
                     if self.handle_internal(line): 
                         continue
@@ -1836,7 +1839,16 @@ class AnionShell:
                         deny_reason = None
 
                         try:
-                            pr = call("policy_check", {"cmd": cmd, "cwd": os.getcwd()}, timeout=4.0)
+                            pr = call(
+                                "preflight",
+                                {
+                                    "nl": line,           # original user prompt
+                                    "cmd": cmd,           # proposed command
+                                    "cwd": os.getcwd(),
+                                    "client": "terminal",
+                                },
+                                timeout=4.0,
+                            )
                             if pr.get("ok"):
                                 pd = pr.get("data") or {}
 
@@ -1869,29 +1881,54 @@ class AnionShell:
                             risk = _risk_level(cmd)
                         if confirm_required is None:
                             confirm_required = (risk != "SAFE")
+                        # ---- Daemon preflight (required for LOCAL_PLANNER / model-proposed commands) ----
+                        try:
+                            if (route or "").upper() == "LOCAL_PLANNER":
+                                pr = call(
+                                    "preflight",
+                                    {"nl": line, "cmd": cmd, "cwd": os.getcwd(), "client": "terminal"},
+                                    timeout=4.0,
+                                )
+                                if pr.get("ok"):
+                                    pd = pr.get("data") or {}
+                                    allow = bool(pd.get("allow", True))
+                                    deny_reason = pd.get("deny_reason")
+                                    risk = (pd.get("risk") or risk).strip().upper()
+                                    confirm_required = bool(pd.get("confirm_required", True))
+                                    # Optional: keep reasons for future UI/debug
+                                    # reasons = pd.get("reasons", [])
 
-                        if self.beginner and confirm_required and not _confirm_for_risk(risk):
-                            printc("Cancelled.", "yellow")
-                            result["stderr"] = "CANCELLED"
-                            result["returncode"] = 130
+                                    if not allow:
+                                        printc("⛔ This action was blocked for safety.", "red")
+                                        if deny_reason:
+                                            printc(f"Reason: {deny_reason}", "red")
+                                        result["stderr"] = "BLOCKED_BY_DAEMON_PREFLIGHT"
+                                        result["returncode"] = -1
+                                        # Skip execution
+                                        exec_result = None
+                        except Exception:
+                            # If daemon is down, don't break terminal; fall back to local risk logic
+                            exec_result = None
+
+# preflight ran earlier and may have set result to blocked
+
+                    if self.beginner and confirm_required and not _confirm_for_risk(risk):
+                        printc("Cancelled.", "yellow")
+                        result["stderr"] = "CANCELLED"
+                        result["returncode"] = 130
+                    else:
+                        # ---- Step 4 guard ----
+                        if result.get("returncode") == -1 and result.get("stderr") == "BLOCKED_BY_DAEMON_PREFLIGHT":
+                            continue
+
+                        prog_name = cmd.split()[0] if cmd.split() else ""
+                        if prog_name in INTERACTIVE_PROGS:
+                            exec_result = sh_interactive(cmd)
                         else:
-                            prog_name = cmd.split()[0] if cmd.split() else ""
-                            if prog_name == "sudo" and len(cmd.split()) > 1:
-                                prog_name = cmd.split()[1]
+                            exec_result = self.run_shell(cmd)
 
-                            if prog_name in INTERACTIVE_PROGS:
-                                    exec_result = sh_interactive(cmd)
-                            else:
-                                exec_result = self.run_shell(cmd) if not self.dryrun else {
-                                        "returncode": 0, "stdout": "", "stderr": "", "duration": 0.0
-                                    }
-                                # 3) IMPORTANT: overwrite result with the real exec_result
-                            result = exec_result
-                            undo_hint = ""
-                            if result.get("returncode", 0) == 0:
-                                undo_hint = _undo_hint_for_cmd(cmd)
-                                if undo_hint and self.beginner:
-                                    printc(f"↩ Undo: {undo_hint}", "dim")
+                        result = exec_result
+
                         if self.beginner:
 
                             _print_receipt(goal, plan, risk, [cmd], result)
@@ -2028,7 +2065,16 @@ class AnionShell:
                                     allow = True
                                     deny_reason = None
                                     try:
-                                        pr = call("policy_check", {"cmd": undo, "cwd": os.getcwd()}, timeout=4.0)
+                                        pr = call(
+                                                "preflight",
+                                                {
+                                                    "nl": "undo that",
+                                                    "cmd": undo,
+                                                    "cwd": os.getcwd(),
+                                                    "client": "terminal",
+                                                },
+                                                timeout=4.0,
+                                            )
                                         if pr.get("ok"):
                                             pd = pr.get("data") or {}
                                             allow = bool(pd.get("allow")) if "allow" in pd else True
@@ -2123,6 +2169,14 @@ class AnionShell:
                         fallback_msg = thought_block
 
                     if not fallback_msg and thought: fallback_msg = thought
+                    # If model response looks like a request for clarification, offer next steps
+                    msg_l = (content or "").strip().lower()
+                    if any(k in msg_l for k in ["need", "which", "what", "where", "clarify", "more context", "not sure", "provide"]):
+                        printc("Try one of these:", "dim")
+                        printc("  • search repo for <term>", "dim")
+                        printc("  • find python files importing <module>", "dim")
+                        printc("  • show recent activity", "dim")
+                        printc("  • last 10 commands", "dim")
                     printc(f"[AI] {fallback_msg}", "blue")
                     log_cmd = "(chat fallback)"
                     result = {"returncode":0, "stdout":fallback_msg, "stderr":"", "duration":0.0}

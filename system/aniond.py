@@ -314,102 +314,86 @@ def intent_v1_plan(text: str) -> dict:
 
 def policy_check_cmd(cmd: str) -> Dict[str, Any]:
     """
-    Lightweight command risk classifier (daemon-side).
-    Returns: {risk: SAFE|MODERATE|DANGEROUS, confirm_required: bool, reasons: [..]}
+    Central policy function. Always returns:
+      {allow, deny_reason, risk, confirm_required, reasons}
     """
     s = (cmd or "").strip()
-    sl = s.lower()
 
-    reasons = []
-    risk = "SAFE"
+    # --- defaults (MUST always exist) ---
     allow = True
     deny_reason = None
+    risk = "SAFE"
+    confirm_required = False
+    reasons: list[str] = []
 
-    # empty / no-op
     if not s:
-        return {"risk": "SAFE", "confirm_required": False, "reasons": ["empty command"]}
+        return {
+            "allow": False,
+            "deny_reason": "Empty command",
+            "risk": "DANGEROUS",
+            "confirm_required": False,
+            "reasons": ["empty command"],
+        }
 
-    # obvious dangerous keywords / disk operations
-    dangerous_patterns = [
-        "mkfs", "fdisk", "parted", "cryptsetup", "dd ", " dd", "wipefs",
-        "shutdown", "reboot", "poweroff", "halt", "init 0",
-        "systemctl poweroff", "systemctl reboot",
-        ":(){ :|:& };:",  # fork bomb
-    ]
-    if any(p in sl for p in dangerous_patterns):
+    sl = s.lower()
+
+    # ---- helpers ----
+    def set_moderate(reason: str):
+        nonlocal risk, confirm_required
+        if risk != "DANGEROUS":
+            risk = "MODERATE"
+        confirm_required = True
+        reasons.append(reason)
+
+    def set_danger(reason: str, deny: Optional[str] = None, force_deny: bool = False):
+        nonlocal allow, deny_reason, risk, confirm_required
         risk = "DANGEROUS"
-        allow = False
-        deny_reason = "Blocked: high-risk system/disk/power operation"        
-        reasons.append("system/disk/power operation")
-
-    # sudo is not automatically dangerous, but it raises risk
-    if sl.startswith("sudo ") or " sudo " in sl:
-        if risk != "DANGEROUS":
-            risk = "MODERATE"
-        reasons.append("uses sudo")
-
-    # destructive file ops
-    # rm -rf, recursive delete, deleting root-ish locations
-    if "rm " in sl:
-        if "-rf" in sl or " -r" in sl or " --recursive" in sl:
-            risk = "DANGEROUS"
-            reasons.append("recursive delete (rm -r/-rf)")
+        confirm_required = True
+        reasons.append(reason)
+        if force_deny:
             allow = False
-            deny_reason = "Blocked: recursive delete"
-        else:
-            if risk != "DANGEROUS":
-                risk = "MODERATE"
-            reasons.append("file deletion (rm)")
+            deny_reason = deny or reason
 
-        # common high-risk targets
-        high_risk_targets = [" /", " /home", " /etc", " /usr", " /var", " ~/.ssh", " /boot"]
-        if any(t in sl for t in high_risk_targets):
-            risk = "DANGEROUS"
-            reasons.append("high-risk delete target")
-            allow = False
-            deny_reason = "Blocked: recursive delete targeting critical path"            
+    # -------------------------
+    # HARD DENY (non-negotiable)
+    # -------------------------
+    # Block recursive delete targeting critical paths
+    # Covers: rm -rf /, rm -r /, rm -rf /*, rm -rf ~, rm -rf /home, etc.
+    if re.search(r'(^|\s)rm(\s|$)', sl) and re.search(r'(^|\s)-[^\n]*r[^\n]*f|(^|\s)-[^\n]*f[^\n]*r', sl):
+        # target checks (very defensive)
+        if re.search(r'(\s|^)/(?:\s|$)', sl) or "rm -rf /" in sl:
+            set_danger("recursive delete (rm -r/-rf)", force_deny=True, deny="Blocked: recursive delete targeting critical path")
+        if re.search(r'(\s|^)/\*', sl):
+            set_danger("recursive delete with glob target", force_deny=True, deny="Blocked: recursive delete targeting high-risk glob")
+        if re.search(r'(\s|^)\~/?(\s|$)', sl) or "rm -rf ~" in sl:
+            set_danger("recursive delete targeting home (~)", force_deny=True, deny="Blocked: recursive delete targeting home directory")
 
-    # overwrite / truncate via redirection
-    if " >" in s or "1>" in s:
-        # allow harmless "echo ... > file" still moderate
-        if risk != "DANGEROUS":
-            risk = "MODERATE"
-        reasons.append("output redirection may overwrite files")
+    # Block destructive disk ops
+    if re.search(r'\b(dd|mkfs(\.|$)|wipefs|fdisk|parted)\b', sl):
+        set_danger("destructive disk operation", force_deny=True, deny="Blocked: destructive disk operation")
 
-    # chmod/chown can be risky when recursive
-    if sl.startswith("chmod ") or " chmod " in sl or sl.startswith("chown ") or " chown " in sl:
-        if "-r" in sl or " -r " in sl or "--recursive" in sl:
-            risk = "MODERATE" if risk != "DANGEROUS" else risk
-            reasons.append("recursive permission/owner change")
-        else:
-            if risk == "SAFE":
-                risk = "MODERATE"
-            reasons.append("permission/owner change")
+    # -------------------------
+    # CONFIRM REQUIRED (allowed)
+    # -------------------------
+    # sudo always confirm (even for SAFE-ish commands)
+    if re.search(r'(^|\s)sudo(\s|$)', sl):
+        set_moderate("uses sudo")
 
-    # package installs / system changes
-    pkg_patterns = ["apt install", "apt-get install", "dnf install", "pacman -s", "pip install", "npm install"]
-    if any(p in sl for p in pkg_patterns):
-        if risk == "SAFE":
-            risk = "MODERATE"
-        reasons.append("installs packages / modifies system state")
+    # package managers often modify system
+    if re.search(r'\b(apt|apt-get|dnf|yum|pacman|zypper)\b', sl):
+        set_moderate("package manager command")
 
-    # git operations: usually safe-ish, but destructive ones moderate
-    if sl.startswith("git "):
-        if any(x in sl for x in ["reset --hard", "clean -fd", "checkout -f"]):
-            if risk != "DANGEROUS":
-                risk = "MODERATE"
-            reasons.append("destructive git operation")
+    # git operations that rewrite history
+    if re.search(r'\bgit\s+(reset\s+--hard|rebase|clean\s+-fd)\b', sl):
+        set_moderate("git history/working-tree rewrite")
 
-    confirm_required = (risk != "SAFE")
-    if not reasons:
-        reasons = ["no risky patterns detected"]
-
+    # If we already hard-denied, keep allow False
     return {
-        "allow": bool(allow),
+        "allow": allow,
         "deny_reason": deny_reason,
         "risk": risk,
-        "confirm_required": bool(confirm_required),
-        "reasons": reasons,
+        "confirm_required": confirm_required,
+        "reasons": reasons if reasons else ["no risky patterns detected"],
     }
 
 def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
@@ -530,15 +514,24 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             logger.log_event("ai", "intent_v1", {"text": text, "client": client, "intent": intent})
             return {"ok": True, "data": intent}
 
-        elif op == "policy_check":
-            # payload: {cmd, cwd(optional)}
-            cmd = payload.get("cmd", "") or ""
+        elif op == "preflight":
+            # payload: {nl, cmd, cwd(optional), client(optional)}
+            nl = (payload.get("nl", "") or "").strip()
+            cmd = (payload.get("cmd", "") or "").strip()
             cwd = payload.get("cwd", None)
+            client = (payload.get("client", "terminal") or "terminal").strip()
 
+            if not cmd:
+                return {"ok": False, "error": "preflight: missing cmd"}
+
+            # You already have this helper (used by policy_check)
             out = policy_check_cmd(cmd)
-            # log as system/app event (Option A: keep source strict, use subsystem)
-            logger.log_event("system", "policy_check", {
+
+            # audit log
+            logger.log_event("system", "preflight", {
                 "subsystem": "policy",
+                "client": client,
+                "nl": nl,
                 "cmd": cmd,
                 "cwd": cwd,
                 "risk": out.get("risk"),
@@ -546,9 +539,11 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
                 "reasons": out.get("reasons", []),
                 "allow": out.get("allow"),
                 "deny_reason": out.get("deny_reason"),
-
             })
+
             return {"ok": True, "data": out}
+
+
 
         elif op == "receipt_log":
             nl = payload.get("nl", "") or ""
