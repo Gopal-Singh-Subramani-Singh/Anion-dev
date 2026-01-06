@@ -270,7 +270,110 @@ class EventLogger:
                 "kw":        d.get("kw", 1.0),
             })
         return out
+    def start_indexing(self):
+        """
+        Start background file watcher + indexing threads (idempotent).
+        """
+        if getattr(self, "_file_observer", None) is not None:
+            return
+        try:
+            self._file_observer = start_file_watcher(self)
+            self.log_event("system", "files_indexing_started", {"subsystem": "files"})
+        except Exception as e:
+            self._file_observer = None
+            self.log_event("system", "files_indexing_failed", {"subsystem": "files", "error": str(e)})
 
+    def stop_indexing(self):
+        obs = getattr(self, "_file_observer", None)
+        if obs is None:
+            return
+        try:
+            obs.stop()
+            obs.join(timeout=2.0)
+        except Exception:
+            pass
+        self._file_observer = None
+        try:
+            self.log_event("system", "files_indexing_stopped", {"subsystem": "files"})
+        except Exception:
+            pass
+
+    def search(self, q: str, k: int = 10, mode: str = "hybrid") -> list[dict]:
+        """
+        Stable search API.
+        Modes:
+          - "keyword": events FTS
+          - "files_keyword": file text/name keyword
+          - "files_hybrid": combine file keyword + embeddings (if you have it)
+          - "hybrid": alias for keyword (events) for now
+        """
+        q = (q or "").strip()
+        k = max(1, min(int(k or 10), 50))
+        mode = (mode or "hybrid").strip().lower()
+
+        if not q:
+            return []
+
+        if mode in ("keyword", "hybrid", "events", "events_keyword"):
+            return self.search_keyword(q, k=k)
+
+        if mode in ("files", "files_keyword", "keyword_files"):
+            if hasattr(self, "search_files_keyword"):
+                return self.search_files_keyword(q, k=k)
+            # fallback: just search events metadata if files search isn't present
+            return self.search_keyword(q, k=k)
+
+        if mode in ("files_hybrid", "hybrid_files"):
+            if hasattr(self, "search_files_hybrid"):
+                return self.search_files_hybrid(q, k=k)
+            if hasattr(self, "search_files_keyword"):
+                return self.search_files_keyword(q, k=k)
+            return self.search_keyword(q, k=k)
+
+        # unknown mode -> safe fallback
+        return self.search_keyword(q, k=k)
+
+    def events_tail(
+        self,
+        n: int = 50,
+        source: str | None = None,
+        contains: str | None = None,
+        exclude_telemetry: bool = True,
+    ) -> list[dict]:
+        """
+        Return newest N events, optionally filtered by source and substring match.
+        exclude_telemetry=True hides system aniond_rpc telemetry spam by default.
+        """
+        n = max(1, min(int(n or 50), 500))
+
+        where = []
+        params = []
+
+        if source:
+            where.append("source = ?")
+            params.append(source)
+
+        if contains:
+            where.append("(event LIKE ? OR metadata LIKE ?)")
+            params.extend([f"%{contains}%", f"%{contains}%"])
+
+        if exclude_telemetry:
+            # we store subsystem under metadata JSON; this filters the common daemon telemetry.
+            where.append("NOT (source='system' AND event='aniond_rpc' AND json_extract(metadata,'$.subsystem')='telemetry')")
+
+        sql = """
+            SELECT id, timestamp, source, event, metadata
+            FROM events
+        """
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(n)
+
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(sql, tuple(params))
+            return [dict(r) for r in cur.fetchall()]
 
     def _embed_text(self, text: str, embed_model: str) -> Optional[list[float]]:
         """
@@ -2064,6 +2167,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ns = _parse_args(argv or sys.argv[1:])
     jsonl_path = None if ns.no_jsonl else ns.jsonl
     logger = EventLogger(db_path=ns.db, jsonl_path=jsonl_path, enable_metrics=not ns.no_metrics)
+    if os.environ.get("ANION_FILES_INDEX", "0") == "1":
+        logger.start_indexing()
 
     if ns.command == "init":
         print(f"Initialized DB at {logger.db_path}")

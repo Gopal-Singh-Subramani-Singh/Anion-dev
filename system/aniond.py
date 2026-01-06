@@ -12,6 +12,12 @@ from typing import Any, Dict, Optional
 
 # Import your context engine
 from anion_ct import EventLogger
+try:
+    # file feed (watchdog-based)
+    from anion_ct import start_file_watcher
+except Exception:
+    start_file_watcher = None
+
 
 DEFAULT_SOCKET = os.path.expanduser("~/.anion/aniond.sock")
 DEFAULT_DB = os.path.expanduser("~/.anion/context/events.db")
@@ -311,6 +317,40 @@ def intent_v1_plan(text: str) -> dict:
         "confidence": 0.3,
         "route": "LOCAL_PLANNER",
     }
+DEFAULT_POLICY_PATH = os.path.expanduser("~/.anion/policy.json")
+
+def load_policy_config(path: str = DEFAULT_POLICY_PATH) -> dict:
+    """
+    Load ~/.anion/policy.json. If missing or invalid, return sane defaults.
+    """
+    defaults = {
+        "always_confirm": {
+            "sudo": True,
+            "package_managers": True,
+            "git_rewrite": True,
+        },
+        "deny_regex": [
+            # hard deny patterns (can add more later)
+            r"(^|\s)rm(\s|$).*-(?:[^\\n]*r[^\\n]*f|[^\\n]*f[^\\n]*r).*([\\s]|^)/(\\s|$)",
+            r"(^|\s)(dd|mkfs(\.|$)|wipefs|fdisk|parted)(\s|$)",
+        ],
+        "deny_reason": "Blocked by policy config",
+    }
+
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if not os.path.exists(path):
+            return defaults
+        with open(path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        if not isinstance(cfg, dict):
+            return defaults
+        # shallow merge
+        out = defaults.copy()
+        out.update(cfg)
+        return out
+    except Exception:
+        return defaults
 
 def policy_check_cmd(cmd: str) -> Dict[str, Any]:
     """
@@ -336,6 +376,7 @@ def policy_check_cmd(cmd: str) -> Dict[str, Any]:
         }
 
     sl = s.lower()
+    cfg = load_policy_config(os.environ.get("ANION_POLICY", DEFAULT_POLICY_PATH))
 
     # ---- helpers ----
     def set_moderate(reason: str):
@@ -386,6 +427,15 @@ def policy_check_cmd(cmd: str) -> Dict[str, Any]:
     # git operations that rewrite history
     if re.search(r'\bgit\s+(reset\s+--hard|rebase|clean\s+-fd)\b', sl):
         set_moderate("git history/working-tree rewrite")
+# Config-driven denies
+    try:
+        for rx in (cfg.get("deny_regex") or []):
+            if re.search(rx, s, flags=re.IGNORECASE):
+                set_danger("config deny pattern matched", force_deny=True,
+                           deny=(cfg.get("deny_reason") or "Blocked by policy config"))
+                break
+    except Exception:
+        pass
 
     # If we already hard-denied, keep allow False
     return {
@@ -395,6 +445,113 @@ def policy_check_cmd(cmd: str) -> Dict[str, Any]:
         "confirm_required": confirm_required,
         "reasons": reasons if reasons else ["no risky patterns detected"],
     }
+def _db_events_tail(
+    logger: EventLogger,
+    n: int = 20,
+    source: str | None = None,
+    contains: str | None = None,
+    exclude_telemetry: bool = True,
+) -> list[dict]:
+    """
+    Read last N rows from events table.
+    exclude_telemetry=True hides system aniond_rpc telemetry rows by default.
+    """
+    n = max(1, min(int(n or 20), 500))
+
+    where = []
+    args = []
+
+    if source:
+        where.append("source = ?")
+        args.append(source)
+
+    if contains:
+        where.append("(event LIKE ? OR metadata LIKE ?)")
+        like = f"%{contains}%"
+        args.extend([like, like])
+
+    if exclude_telemetry:
+        # hide daemon internal telemetry
+        where.append("NOT (source='system' AND event='aniond_rpc' AND json_extract(metadata,'$.subsystem')='telemetry')")
+
+    where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+    sql = f"""
+        SELECT id, timestamp, source, event, metadata
+        FROM events
+        {where_sql}
+        ORDER BY id DESC
+        LIMIT ?
+    """
+
+    args.append(n)
+
+    # EventLogger already has _conn + _lock in your CT
+    with getattr(logger, "_lock", None) or _DummyLock():
+        cur = logger._conn.cursor()
+        rows = cur.execute(sql, args).fetchall()
+
+    # normalize to dict
+    out = []
+    for r in rows:
+        try:
+            out.append(dict(r))
+        except Exception:
+            # fallback: row is tuple
+            out.append({
+                "id": r[0],
+                "timestamp": r[1],
+                "source": r[2],
+                "event": r[3],
+                "metadata": r[4],
+            })
+    return out
+
+
+class _DummyLock:
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+
+def _context_pack_text(blocks: dict) -> str:
+    """
+    Convert structured blocks into a single prompt-friendly string.
+    """
+    parts = []
+
+    # terminal recent
+    if blocks.get("terminal_recent"):
+        parts.append("## Recent terminal actions")
+        for r in blocks["terminal_recent"]:
+            parts.append(f"- [{r.get('timestamp','')}] {r.get('event','')}")
+        parts.append("")
+
+    # terminal errors
+    if blocks.get("terminal_errors"):
+        parts.append("## Recent terminal errors")
+        for r in blocks["terminal_errors"]:
+            parts.append(f"- [{r.get('timestamp','')}] {r.get('event','')}")
+            md = (r.get("metadata") or "")
+            if md:
+                parts.append(f"  meta: {md[:400]}")
+        parts.append("")
+
+    # undo hints
+    if blocks.get("undo_hints"):
+        parts.append("## Recent undo hints")
+        for u in blocks["undo_hints"]:
+            parts.append(f"- {u}")
+        parts.append("")
+
+    # summaries
+    if blocks.get("summaries"):
+        parts.append("## Recent summaries")
+        for s in blocks["summaries"]:
+            created = s.get("created_at") or s.get("timestamp") or ""
+            summary = s.get("summary") or ""
+            parts.append(f"- [{created}] {summary}")
+        parts.append("")
+
+    return "\n".join(parts).strip()
 
 def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
     """
@@ -407,6 +564,96 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
     try:
         if op == "ping":
             return {"ok": True, "data": {"pong": True, "ts": time.time()}}
+        if op == "events_tail":
+            # payload: {n, source(optional), contains(optional), exclude_telemetry(optional)}
+            n = int(payload.get("n", 20) or 20)
+            source = payload.get("source") or None
+            contains = payload.get("contains") or None
+            exclude_telemetry = bool(payload.get("exclude_telemetry", True))
+
+            rows = _db_events_tail(
+                logger,
+                n=n,
+                source=source,
+                contains=contains,
+                exclude_telemetry=exclude_telemetry,
+            )
+            return {"ok": True, "data": {"rows": rows}}
+
+        if op == "summaries_latest":
+            # payload: {limit}
+            limit = int(payload.get("limit", 10) or 10)
+            limit = max(1, min(limit, 50))
+
+            # EventLogger already has fetch_summaries(limit=...)
+            items = []
+            try:
+                items = logger.fetch_summaries(limit=limit) or []
+            except Exception:
+                items = []
+
+            return {"ok": True, "data": {"items": items}}
+
+        if op == "context_pack":
+            # payload: {max_terminal, max_errors, max_undo, max_summaries, exclude_telemetry}
+            max_terminal = int(payload.get("max_terminal", 12) or 12)
+            max_errors = int(payload.get("max_errors", 6) or 6)
+            max_undo = int(payload.get("max_undo", 6) or 6)
+            max_summaries = int(payload.get("max_summaries", 5) or 5)
+            exclude_telemetry = bool(payload.get("exclude_telemetry", True))
+
+            terminal_recent = _db_events_tail(
+                logger,
+                n=max_terminal,
+                source="terminal",
+                exclude_telemetry=exclude_telemetry,
+            )
+
+            # crude but effective: stderr / blocked / error-ish signals live in metadata string
+            terminal_errors = _db_events_tail(
+                logger,
+                n=max_errors * 4,
+                source="terminal",
+                contains="stderr",
+                exclude_telemetry=exclude_telemetry,
+            )[:max_errors]
+
+            # Undo hints come from terminal receipts metadata: {"undo": "..."}
+            undo_rows = _db_events_tail(
+                logger,
+                n=80,
+                source="terminal",
+                contains='"undo"',
+                exclude_telemetry=exclude_telemetry,
+            )
+
+            undo_hints = []
+            for r in undo_rows:
+                md = r.get("metadata") or ""
+                try:
+                    j = json.loads(md)
+                    if isinstance(j, dict) and j.get("undo"):
+                        undo_hints.append(str(j["undo"]).strip())
+                except Exception:
+                    continue
+                if len(undo_hints) >= max_undo:
+                    break
+
+            summaries = []
+            try:
+                summaries = (logger.fetch_summaries(limit=max_summaries) or [])
+            except Exception:
+                summaries = []
+
+            blocks = {
+                "terminal_recent": terminal_recent,
+                "terminal_errors": terminal_errors,
+                "undo_hints": undo_hints,
+                "summaries": summaries,
+            }
+            text = _context_pack_text(blocks)
+
+            return {"ok": True, "data": {"text": text, "blocks": blocks}}
 
         elif op == "log_event":
             # Option A:
@@ -651,8 +898,20 @@ def main() -> None:
     logger = EventLogger(db_path=db_path)
     logger.log_event("system", "aniond_start", {"sock": sock_path, "db": db_path})
 
+    # Optional: enable file feed (watchdog) so CT indexes files continuously
+    if os.environ.get("ANION_FILE_FEED", "0") == "1":
+        if start_file_watcher is None:
+            logger.log_event("system", "file_feed_disabled", {"reason": "start_file_watcher import failed"})
+        else:
+            try:
+                start_file_watcher(logger)
+                logger.log_event("system", "file_feed_enabled", {"subsystem": "files"})
+            except Exception as e:
+                logger.log_event("system", "file_feed_failed", {"error": f"{type(e).__name__}: {e}"})
+
     server = UnixSocketServer(sock_path, logger)
     server.serve_forever()
+
 
 
 if __name__ == "__main__":

@@ -1466,6 +1466,44 @@ class AnionShell:
 
 
         return False
+    def run_shell_guarded(self, cmd: str, nl: str = "", route: str = "", client: str = "terminal"):
+        """
+        Always preflight + confirm (beginner) before executing any shell command.
+        Use this from tools/plugins to prevent bypass.
+        """
+        cmd = (cmd or "").strip()
+        if not cmd:
+            return {"returncode": -1, "stdout": "", "stderr": "EMPTY_CMD", "duration": 0.0}
+
+        # daemon preflight
+        try:
+            pr = call(
+                "preflight",
+                {"nl": nl or cmd, "cmd": cmd, "cwd": os.getcwd(), "client": client},
+                timeout=4.0,
+            )
+            if pr.get("ok"):
+                pd = pr.get("data") or {}
+                allow = bool(pd.get("allow", True))
+                deny_reason = pd.get("deny_reason")
+                risk = (pd.get("risk") or "SAFE").strip().upper()
+                confirm_required = bool(pd.get("confirm_required", risk != "SAFE"))
+
+                if not allow:
+                    return {"returncode": -1, "stdout": "", "stderr": f"BLOCKED: {deny_reason or 'policy'}", "duration": 0.0}
+
+                if self.beginner and confirm_required and not _confirm_for_risk(risk):
+                    return {"returncode": 130, "stdout": "", "stderr": "CANCELLED", "duration": 0.0}
+        except Exception:
+            # daemon down → fallback to local risk
+            risk = _risk_level(cmd)
+            if self.beginner and risk != "SAFE" and not _confirm_for_risk(risk):
+                return {"returncode": 130, "stdout": "", "stderr": "CANCELLED", "duration": 0.0}
+
+        # execute
+        if self.dryrun:
+            return {"returncode": 0, "stdout": "(dry-run)", "stderr": "", "duration": 0.0}
+        return self.run_shell(cmd)
 
     def run_shell(self, command: str) -> Dict[str, Any]:
         return sh(command)
@@ -1643,20 +1681,34 @@ class AnionShell:
                 # --- AI AGENT LOGIC ---
                 
                 # Build Context
+                # Build Context (prefer daemon context_pack)
                 recent = load_history(6)
                 tail = [f"User: {e.get('nl','')}\nCmd: {e.get('command','')}\nExit: {e.get('returncode')}" for e in recent]
                 history_tail = "\n\n".join(tail)
 
                 ai_context = ""
-                if self.logger:
-                    try:
-                        ai_context = self.logger.get_context_for_ai(max_events=10)
-                    except Exception: pass
-                
+                try:
+                    cp = call(
+                        "context_pack",
+                        {
+                            "max_terminal": 12,
+                            "max_errors": 6,
+                            "max_undo": 6,
+                            "max_summaries": 5,
+                            "exclude_telemetry": True,
+                        },
+                        timeout=4.0,
+                    )
+                    if cp.get("ok"):
+                        ai_context = (cp.get("data") or {}).get("text", "") or ""
+                except Exception:
+                    ai_context = ""
+
                 # Inject Pinned File
                 full_context = ai_context
-                if hasattr(self, 'pinned_content') and self.pinned_content:
-                     full_context = self.pinned_content + "\n" + ai_context
+                if hasattr(self, "pinned_content") and self.pinned_content:
+                    full_context = self.pinned_content + "\n\n" + ai_context
+
 
                 plugin_tools_prompt = self.plugins.get_tools_prompt()
                 
@@ -1739,6 +1791,7 @@ class AnionShell:
                             action_type = action_match.group(1).upper()
                             content = action_match.group(2).strip()
                         else:
+
                             action_type = "CHAT"
                             content = (intent_string or "").strip()
 
@@ -1817,6 +1870,17 @@ class AnionShell:
                     log_cmd = cmd
                     self.last_cmd = cmd
                     printc(f"↪ {cmd}", "cyan")
+                    # ---- SECURITY: block sudo suggested by LOCAL_PLANNER ----
+                    # If the AI planner proposes sudo, require the user to type sudo explicitly.
+                    if (route or "").upper() == "LOCAL_PLANNER" and cmd.strip().startswith("sudo "):
+                        # Check if user explicitly typed sudo in the original input
+                        if not (line or "").lstrip().lower().startswith("sudo "):
+                            printc("⛔ Refusing to run sudo suggested by AI.", "red")
+                            printc("If you want sudo, please type it explicitly.", "red")
+                            result["stderr"] = "SUDO_MUST_BE_EXPLICIT"
+                            result["returncode"] = -1
+                            continue
+
                                     # Evidence gate: if a file is pinned, require at least one EVIDENCE line
                     if self.pinned_content and not evidence:
                         printc("⚠ Pinned file is present, but I didn't see any EVIDENCE quoted from it.", "yellow")
@@ -1879,6 +1943,34 @@ class AnionShell:
                         # Fallback to local heuristics if daemon didn't provide risk
                         if not risk:
                             risk = _risk_level(cmd)
+                            # ---- Daemon preflight for LOCAL_PLANNER commands ----
+                            confirm_required = False
+                            deny_reason = None
+
+                            try:
+                                if (route or "").upper() == "LOCAL_PLANNER":
+                                    pr = call(
+                                        "preflight",
+                                        {"nl": line, "cmd": cmd, "cwd": os.getcwd(), "client": "terminal"},
+                                        timeout=4.0,
+                                    )
+                                    if pr.get("ok"):
+                                        pd = pr.get("data") or {}
+                                        allow = bool(pd.get("allow", True))
+                                        deny_reason = pd.get("deny_reason")
+                                        risk = (pd.get("risk") or risk).strip().upper()
+                                        confirm_required = bool(pd.get("confirm_required", True))
+
+                                        if not allow:
+                                            printc("⛔ Blocked by daemon preflight.", "red")
+                                            if deny_reason:
+                                                printc(f"Reason: {deny_reason}", "red")
+                                            result["stderr"] = "BLOCKED_BY_DAEMON_PREFLIGHT"
+                                            result["returncode"] = -1
+                            except Exception:
+                                # daemon down → fallback to local risk logic only
+                                pass
+
                         if confirm_required is None:
                             confirm_required = (risk != "SAFE")
                         # ---- Daemon preflight (required for LOCAL_PLANNER / model-proposed commands) ----
@@ -1920,6 +2012,10 @@ class AnionShell:
                         # ---- Step 4 guard ----
                         if result.get("returncode") == -1 and result.get("stderr") == "BLOCKED_BY_DAEMON_PREFLIGHT":
                             continue
+                        # ---- STOP execution if daemon preflight blocked ----
+                        if result.get("returncode") == -1 and result.get("stderr") == "BLOCKED_BY_DAEMON_PREFLIGHT":
+                            # skip running command entirely
+                            continue
 
                         prog_name = cmd.split()[0] if cmd.split() else ""
                         if prog_name in INTERACTIVE_PROGS:
@@ -1927,7 +2023,9 @@ class AnionShell:
                         else:
                             exec_result = self.run_shell(cmd)
 
-                        result = exec_result
+                                                # Mark as already rendered so the TOOL renderer doesn't print again
+                        result = dict(exec_result)
+                        result["_rendered"] = True
 
                         if self.beginner:
 
@@ -2028,11 +2126,31 @@ class AnionShell:
                                             continue
 
                                     if undo:
-                                        result = {"returncode": 0, "stdout": f"↩ Undo suggestion:\n{undo}", "stderr": "", "duration": 0.1}
+                                        result = {
+                                            "returncode": 0,
+                                            "stdout": f"↩ Undo suggestion:\n{undo}",
+                                            "stderr": "",
+                                            "duration": 0.1,
+                                            "_rendered": True,
+                                        }
                                     else:
-                                        result = {"returncode": 0, "stdout": "No undo hint found for recent actions.", "stderr": "", "duration": 0.1}
+                                        result = {
+                                            "returncode": 0,
+                                            "stdout": "No undo hint found for recent actions.",
+                                            "stderr": "",
+                                            "duration": 0.1,
+                                            "_rendered": True,
+                                        }
+
                                 else:
-                                    result = {"returncode": -1, "stdout": "", "stderr": resp.get("error", "undo_hint failed"), "duration": 0.1}
+                                    result = {
+                                                "returncode": -1,
+                                                "stdout": "",
+                                                "stderr": resp.get("error", "undo_hint failed"),
+                                                "duration": 0.1,
+                                                "_rendered": True,
+                                            }
+
                             elif func_name == "undo_apply":
                                     # 1) fetch latest undo hint
                                 resp = call(
@@ -2087,18 +2205,22 @@ class AnionShell:
                                         # 3) enforce deny
                                     if not allow:
                                         printc("[BLOCKED] " + (deny_reason or "Undo blocked by policy"), "red")
-                                        result = {"returncode": -1, "stdout": "", "stderr": "UNDO_BLOCKED_BY_POLICY", "duration": 0.0}
+                                        result = {"returncode": -1, "stdout": "", "stderr": "UNDO_BLOCKED_BY_POLICY", "duration": 0.0, "_rendered": True}
                                     else:
                                             # 4) confirm in beginner mode
                                         if self.beginner and confirm_required and not _confirm_for_risk(risk):
                                             printc("Cancelled.", "yellow")
-                                            result = {"returncode": 130, "stdout": "", "stderr": "CANCELLED", "duration": 0.0}
+                                            result = {"returncode": 130, "stdout": "", "stderr": "CANCELLED", "duration": 0.0, "_rendered": True}
                                         else:
                                                 # 5) run undo
-                                            exec_result = self.run_shell(undo) if not self.dryrun else {
-                                                    "returncode": 0, "stdout": "(dry-run)", "stderr": "", "duration": 0.0
-                                                }
-                                            result = exec_result
+                                            exec_result = self.run_shell_guarded(undo, nl="undo that", route="TOOL", client="terminal") if not self.dryrun else {
+                                                "returncode": 0, "stdout": "(dry-run)", "stderr": "", "duration": 0.0
+                                            }
+
+                                            # Mark as already rendered so the generic TOOL renderer doesn't duplicate output/timing
+                                            result = dict(exec_result)
+                                            result["_rendered"] = True
+
 
                                                 # 6) print receipt (like shell)
                                             if self.beginner:
@@ -2135,16 +2257,21 @@ class AnionShell:
                     else:
                         result = {"returncode":-1, "stdout":"", "stderr":f"Bad tool syntax: {content}", "duration":0.0}
                         # --- ALWAYS render tool output ---
+                    # --- render tool output unless tool already rendered its own UI ---
                     rc = result.get("returncode", 0)
                     stdout = result.get("stdout", "") or ""
                     stderr = result.get("stderr", "") or ""
 
-                    printc(f"⏱  {result.get('duration',0):.2f}s   exit={rc}", "dim")
+                    already_rendered = bool(result.get("_rendered"))
 
-                    if not stdout.strip() and not stderr.strip():
-                        pass
-                    else:
-                        render_file_listing_or_stdout(stdout, stderr)
+                    if not already_rendered:
+                        printc(f"⏱  {result.get('duration',0):.2f}s   exit={rc}", "dim")
+
+                        if not stdout.strip() and not stderr.strip():
+                            printc("(no results)", "dim")
+                        else:
+                            render_file_listing_or_stdout(stdout, stderr)
+
 
                         # log tool invocation like a command (optional but useful)
                     append_history({
