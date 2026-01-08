@@ -61,9 +61,14 @@ _ACTION_ALLOWLIST = [
     r"^echo\s+", # Safe command for testing
 ]
 # --- Watcher Config ---
-INDEX_ROOTS   = [os.path.expanduser("~/Documents"),
-                 os.path.expanduser("~/Downloads"),
-                 os.path.expanduser("~/Desktop")]
+INDEX_ROOTS = [
+    os.path.expanduser("~/anion"),
+    os.path.expanduser("~/Documents"),
+    os.path.expanduser("~/Downloads"),
+    os.path.expanduser("~/Desktop"),
+]
+
+
 
 INCLUDE_GLOBS = ["**/*.txt","**/*.md","**/*.pdf","**/*.py","**/*.ipynb",
                  "**/*.json","**/*.csv","**/*.log"]

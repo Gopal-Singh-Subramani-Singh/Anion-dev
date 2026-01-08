@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from typing import Any, Dict, Optional
-
+import anion_fs as fs
 # Import your context engine
 from anion_ct import EventLogger
 try:
@@ -305,6 +305,50 @@ def intent_v1_plan(text: str) -> dict:
             "action": {"type": "TOOL", "content": "undo_apply()"},
             "risk": "SAFE",
             "confidence": 0.88,
+            "route": "DETERMINISTIC",
+        }
+    m = re.match(r"^\s*find\s+file\s+(.+)$", text, re.IGNORECASE)
+    if m:
+        q = m.group(1).strip().strip('"')
+        return {
+            "goal": f"find file {q}",
+            "plan": ["Search indexed files by name"],
+            "action": {"type": "TOOL", "content": f'files_search("{q}", 12, "files_keyword")'},
+            "risk": "SAFE",
+            "confidence": 0.9,
+            "route": "DETERMINISTIC",
+        }
+    m = re.match(r"^\s*search\s+files\s+for\s+(.+)$", text, re.IGNORECASE)
+    if m:
+        q = m.group(1).strip().strip('"')
+        return {
+            "goal": f"search files for {q}",
+            "plan": ["Search file contents"],
+            "action": {"type": "TOOL", "content": f'files_search("{q}", 12, "files_keyword")'},
+            "risk": "SAFE",
+            "confidence": 0.9,
+            "route": "DETERMINISTIC",
+        }
+    m = re.match(r"^\s*open\s+file\s+(.+)$", text, re.IGNORECASE)
+    if m:
+        path = m.group(1).strip().strip('"')
+        return {
+            "goal": f"open file {path}",
+            "plan": ["Open a snippet of the file"],
+            "action": {"type": "TOOL", "content": f'files_open_snippet("{path}", 1, 120)'},
+            "risk": "SAFE",
+            "confidence": 0.9,
+            "route": "DETERMINISTIC",
+        }
+    m = re.match(r"^\s*open\s+file\s+(.+)$", text, re.IGNORECASE)
+    if m:
+        path = m.group(1).strip().strip('"')
+        return {
+            "goal": f"open file {path}",
+            "plan": ["Open a snippet of the file"],
+            "action": {"type": "TOOL", "content": f'files_open_snippet("{path}", 1, 120)'},
+            "risk": "SAFE",
+            "confidence": 0.9,
             "route": "DETERMINISTIC",
         }
 
@@ -654,6 +698,33 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             text = _context_pack_text(blocks)
 
             return {"ok": True, "data": {"text": text, "blocks": blocks}}
+
+        elif op == "files_search":
+            q = (payload.get("query") or "").strip()
+            k = int(payload.get("k", 12) or 12)
+
+            # Accept old mode names from terminal, normalize to fs v0
+            mode = (payload.get("mode") or "hybrid").strip().lower()
+            if mode in ("files_keyword", "name", "filename"):
+                mode = "keyword"
+            elif mode in ("files_hybrid",):
+                mode = "hybrid"
+
+            # fs.files_search returns {"ok": True, "data": {"results": [...]}}
+            return fs.files_search(logger, q, k=k, mode=mode)
+
+        elif op == "files_open_snippet":
+            path = payload.get("path") or payload.get("file") or ""
+            start_line = int(payload.get("start_line", 1) or 1)
+            n_lines = int(payload.get("n_lines", 120) or 120)
+
+            res = fs.open_snippet(str(path), start_line=start_line, n_lines=n_lines)
+            if not res.get("ok"):
+                return {"ok": False, "error": res.get("error") or "open failed"}
+            return {"ok": True, "data": (res.get("data") or {})}
+
+
+
 
         elif op == "log_event":
             # Option A:

@@ -2103,7 +2103,76 @@ class AnionShell:
                                         out_lines.append(f"- [{ts}] {src}: {ev}")
                                     result = {"returncode": 0, "stdout": "\n".join(out_lines), "stderr": "", "duration": 0.1}
                                 else:
-                                    result = {"returncode": -1, "stdout": "", "stderr": resp.get("error", "events_tail failed"), "duration": 0.1}
+                                    result = {"returncode": -1, "stdout": "", "stderr": resp.get("error", "events_tail failed"), "duration": 0.1,"_rendered": True}
+
+                            elif func_name == "files_search":
+                                # usage: files_search(query, k=12, mode="keyword|hybrid|files_keyword|files_hybrid|name")
+                                query = args[0] if len(args) >= 1 else ""
+                                k = int(args[1]) if len(args) >= 2 and str(args[1]).strip() else 12
+                                mode = args[2] if len(args) >= 3 and str(args[2]).strip() else "hybrid"
+
+                                # normalize legacy/daemon modes
+                                ml = (mode or "").strip().lower()
+                                if ml in ("files_keyword", "name", "filename", "path"):
+                                    mode = "keyword"
+                                elif ml in ("files_hybrid", "hybrid", "content", "semantic"):
+                                    mode = "hybrid"
+                                elif ml not in ("keyword", "hybrid"):
+                                    mode = "hybrid"
+
+                                resp = call(
+                                    "files_search",
+                                    {"query": str(query), "k": int(k), "mode": str(mode)},
+                                    timeout=8.0,
+                                )
+
+                                if resp.get("ok"):
+                                    data = resp.get("data") or {}
+                                    # accept both schemas to avoid drift
+                                    results = data.get("results") or data.get("rows") or []
+                                    if not results:
+                                        result = {"returncode": 0, "stdout": "(no matches)", "stderr": "", "duration": 0.1, "_rendered": True}
+                                    else:
+                                        out_lines = []
+                                        for i, r in enumerate(results[:k], 1):
+                                            p = (r.get("path") or "").strip()
+                                            sc = r.get("score", None)
+                                            why = (r.get("why") or "").strip()
+                                            if sc is None:
+                                                line = f"{i}. {p}"
+                                            else:
+                                                try:
+                                                    line = f"{i}. {p}  (score={float(sc):.3f})"
+                                                except Exception:
+                                                    line = f"{i}. {p}  (score={sc})"
+                                            if why:
+                                                line += f"\n   ↳ {why}"
+                                            out_lines.append(line)
+                                        result = {"returncode": 0, "stdout": "\n".join(out_lines), "stderr": "", "duration": 0.1, "_rendered": True}
+                                else:
+                                    result = {"returncode": -1, "stdout": "", "stderr": resp.get("error", "files_search failed"), "duration": 0.1, "_rendered": True}
+
+
+
+                            elif func_name == "files_open_snippet":
+                                # usage: files_open_snippet(path, start_line, n_lines)
+                                path = args[0] if len(args) >= 1 else ""
+                                start_line = int(args[1]) if len(args) >= 2 and args[1] else 1
+                                n_lines = int(args[2]) if len(args) >= 3 and args[2] else 120
+
+                                resp = call(
+                                    "files_open_snippet",
+                                    {"path": path, "start_line": start_line, "n_lines": n_lines},
+                                    timeout=5.0,
+                                )
+                                if resp.get("ok"):
+                                    d = resp.get("data") or {}
+                                    header = f"{d.get('path','')}  (lines {d.get('start_line','?')}-{d.get('end_line','?')})"
+                                    text = d.get("text") or ""
+                                    result = {"returncode": 0, "stdout": header + "\n" + text, "stderr": "", "duration": 0.1,"_rendered": True}
+                                else:
+                                    result = {"returncode": -1, "stdout": "", "stderr": resp.get("error", "open failed"), "duration": 0.1,"_rendered": True}
+
 
                             elif func_name == "undo_hint":
                                     # Pull the latest undo hint from terminal receipts
