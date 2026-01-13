@@ -57,8 +57,12 @@ def intent_v0_plan(text: str) -> str:
         )
 
     # 0) Explicit tool invocation passthrough: memory_search("x"), files_find(...), logs_summarize(...)
-    m = re.match(r'^\s*(memory_search|files_find|logs_summarize)\s*\((.*)\)\s*$',
-                 t, flags=re.IGNORECASE)
+    m = re.match(
+        r'^\s*(memory_search|files_find|files_search|files_open_snippet|open_snippet|logs_summarize)\s*\((.*)\)\s*$',
+        t,
+        flags=re.IGNORECASE
+    )
+
     if m:
         tool = m.group(1)
         args = m.group(2).strip()
@@ -107,6 +111,14 @@ def intent_v0_plan(text: str) -> str:
         a = m.group(1).strip().strip("'\"")
         b = m.group(2).strip().strip("'\"")
         return out(f"rename {a} to {b}", ["Use mv to rename"], "SHELL", f"mv ~/{a} ~/{b}")
+    # folder summary: "what is this folder X" / "summarize this project X"
+    m = re.search(r'^\s*(what\s+is\s+this\s+folder|summarize\s+(this\s+)?(folder|project))\s+(.+)$', tl)
+    if m:
+        p = (m.group(4) or "").strip().strip('"\'')
+
+        if p:
+            return out("summarize folder", ["Use files_search directory summary mode"], "TOOL",
+                       f'files_search("{p}", 1, "keyword")')
 
     # fallback: let local model handle it
     return out("route to AI model", ["No deterministic intent matched"], "CHAT",
@@ -313,7 +325,7 @@ def intent_v1_plan(text: str) -> dict:
         return {
             "goal": f"find file {q}",
             "plan": ["Search indexed files by name"],
-            "action": {"type": "TOOL", "content": f'files_search("{q}", 12, "files_keyword")'},
+            "action": {"type": "TOOL", "content": f'files_search("{q}", 12, "keyword")'},
             "risk": "SAFE",
             "confidence": 0.9,
             "route": "DETERMINISTIC",
@@ -324,11 +336,41 @@ def intent_v1_plan(text: str) -> dict:
         return {
             "goal": f"search files for {q}",
             "plan": ["Search file contents"],
-            "action": {"type": "TOOL", "content": f'files_search("{q}", 12, "files_keyword")'},
+            "action": {"type": "TOOL", "content": f'files_search("{q}", 12, "keyword")'},
             "risk": "SAFE",
             "confidence": 0.9,
             "route": "DETERMINISTIC",
         }
+        # ----------------------------
+    # FS v1: Folder summaries (read-only)
+    # ----------------------------
+    # "summarize this project <path>" / "summarize project <path>"
+    m = re.search(r'^\s*(summarize)\s+(this\s+)?(project|repo|repository|folder|directory)\s+(.+)$', t, flags=re.IGNORECASE)
+    if m:
+        path = (m.group(4) or "").strip().strip('"\'')
+        # call files_search with the directory path; anion_fs.py will detect dir and return data.summary
+        return {
+            "goal": f"summarize {path}",
+            "plan": ["Summarize folder structure using filesystem intelligence"],
+            "action": {"type": "TOOL", "content": f'files_search("{path}", 1, "keyword")'},
+            "risk": "SAFE",
+            "confidence": 0.92,
+            "route": "DETERMINISTIC",
+        }
+
+    # "what is this folder <path>" / "what is this directory <path>"
+    m = re.search(r'^\s*what\s+is\s+this\s+(folder|dir|directory)\s+(.+)$', t, flags=re.IGNORECASE)
+    if m:
+        path = (m.group(2) or "").strip().strip('"\'')
+        return {
+            "goal": f"describe folder {path}",
+            "plan": ["Summarize folder structure using filesystem intelligence"],
+            "action": {"type": "TOOL", "content": f'files_search("{path}", 1, "keyword")'},
+            "risk": "SAFE",
+            "confidence": 0.92,
+            "route": "DETERMINISTIC",
+        }
+
     m = re.match(r"^\s*open\s+file\s+(.+)$", text, re.IGNORECASE)
     if m:
         path = m.group(1).strip().strip('"')
@@ -624,6 +666,23 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             )
             return {"ok": True, "data": {"rows": rows}}
 
+        if op == "files_search":
+            q = str(payload.get("query", "") or "").strip()
+            k = int(payload.get("k", 12) or 12)
+            mode = str(payload.get("mode", "hybrid") or "hybrid").strip()
+            # v1: delegate to filesystem module (no RPC recursion)
+            return fs.files_search(logger, q, k=k, mode=mode)
+
+        if op == "files_open_snippet":
+            path = str(payload.get("path", "") or "").strip()
+            start_line = int(payload.get("start_line", 1) or 1)
+            n_lines = int(payload.get("n_lines", 120) or 120)
+            res = fs.open_snippet(path, start_line=start_line, n_lines=n_lines)
+            if not res.get("ok"):
+                return {"ok": False, "error": res.get("error") or "open failed"}
+            return {"ok": True, "data": res.get("data") or {}}
+
+
         if op == "summaries_latest":
             # payload: {limit}
             limit = int(payload.get("limit", 10) or 10)
@@ -699,33 +758,7 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
 
             return {"ok": True, "data": {"text": text, "blocks": blocks}}
 
-        elif op == "files_search":
-            q = (payload.get("query") or "").strip()
-            k = int(payload.get("k", 12) or 12)
-
-            # Accept old mode names from terminal, normalize to fs v0
-            mode = (payload.get("mode") or "hybrid").strip().lower()
-            if mode in ("files_keyword", "name", "filename"):
-                mode = "keyword"
-            elif mode in ("files_hybrid",):
-                mode = "hybrid"
-
-            # fs.files_search returns {"ok": True, "data": {"results": [...]}}
-            return fs.files_search(logger, q, k=k, mode=mode)
-
-        elif op == "files_open_snippet":
-            path = payload.get("path") or payload.get("file") or ""
-            start_line = int(payload.get("start_line", 1) or 1)
-            n_lines = int(payload.get("n_lines", 120) or 120)
-
-            res = fs.open_snippet(str(path), start_line=start_line, n_lines=n_lines)
-            if not res.get("ok"):
-                return {"ok": False, "error": res.get("error") or "open failed"}
-            return {"ok": True, "data": (res.get("data") or {})}
-
-
-
-
+        
         elif op == "log_event":
             # Option A:
             # - source must stay in {'app','terminal','ai','system'}
@@ -860,8 +893,6 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             })
 
             return {"ok": True, "data": out}
-
-
 
         elif op == "receipt_log":
             nl = payload.get("nl", "") or ""
