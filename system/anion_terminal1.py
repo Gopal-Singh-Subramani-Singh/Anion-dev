@@ -97,24 +97,29 @@ def _get_cached_result_path(idx: int) -> str:
 
 def _rewrite_open_result(text: str) -> str | None:
     """
-    Returns rewritten explicit tool call or None if no match / cannot rewrite.
+    Rewrite cached-result navigation into explicit tool calls.
+
     Supported:
       - open result N
       - show lines A-B of result N
+      - show line A of result N
+    Returns a TOOL-call string like:
+      files_open_snippet("path", start_line, n_lines)
     """
     import re
 
     t = (text or "").strip()
 
+    # open result N  -> first ~200 lines
     m = re.match(r"^\s*open\s+result\s+(\d+)\s*$", t, flags=re.IGNORECASE)
     if m:
         n = int(m.group(1))
         p = _get_cached_result_path(n)
         if not p:
             return None
-        # default snippet window
         return f'files_open_snippet("{p}", 1, 200)'
 
+    # show lines A-B of result N  (supports '-' and '–')
     m = re.match(
         r"^\s*show\s+lines?\s+(\d+)\s*[-–]\s*(\d+)\s+of\s+result\s+(\d+)\s*$",
         t,
@@ -124,15 +129,74 @@ def _rewrite_open_result(text: str) -> str | None:
         a = int(m.group(1))
         b = int(m.group(2))
         n = int(m.group(3))
-        if a < 1 or b < 1:
-            return None
+
+        if a < 1:
+            a = 1
         if b < a:
             a, b = b, a
+
         p = _get_cached_result_path(n)
         if not p:
             return None
-        n_lines = min(400, (b - a + 1))
+
+        n_lines = (b - a + 1)
+        # hard cap to keep UI snappy
+        n_lines = max(1, min(n_lines, 400))
         return f'files_open_snippet("{p}", {a}, {n_lines})'
+
+    # show line A of result N
+    m = re.match(
+        r"^\s*show\s+line\s+(\d+)\s+of\s+result\s+(\d+)\s*$",
+        t,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        a = int(m.group(1))
+        n = int(m.group(2))
+        if a < 1:
+            a = 1
+
+        p = _get_cached_result_path(n)
+        if not p:
+            return None
+        return f'files_open_snippet("{p}", {a}, 1)'
+
+    return None
+
+
+def _rewrite_open_path(text: str) -> str | None:
+    """
+    Rewrite:
+      - open file <path>
+      - open <path>
+      - show lines A-B of <path>
+    into files_open_snippet("path", start, n_lines)
+    """
+    import re, os
+
+    t = (text or "").strip()
+
+    # show lines A-B of PATH
+    m = re.match(r"^\s*show\s+lines?\s+(\d+)\s*[-–]\s*(\d+)\s+of\s+(.+)\s*$", t, flags=re.IGNORECASE)
+    if m:
+        a = int(m.group(1)); b = int(m.group(2))
+        p = (m.group(3) or "").strip().strip('"').strip("'")
+        if b < a: a, b = b, a
+        n_lines = max(1, min((b - a + 1), 400))
+        return f'files_open_snippet("{p}", {max(1,a)}, {n_lines})'
+
+    # open file PATH
+    m = re.match(r"^\s*open\s+file\s+(.+)\s*$", t, flags=re.IGNORECASE)
+    if m:
+        p = (m.group(1) or "").strip().strip('"').strip("'")
+        return f'files_open_snippet("{p}", 1, 200)'
+
+    # open PATH  (only if it looks like a path)
+    m = re.match(r"^\s*open\s+(.+)\s*$", t, flags=re.IGNORECASE)
+    if m:
+        p = (m.group(1) or "").strip().strip('"').strip("'")
+        if "/" in p or p.startswith("~") or p.startswith("."):
+            return f'files_open_snippet("{p}", 1, 200)'
 
     return None
 
@@ -182,6 +246,144 @@ def show_files_table(paths: list[str]) -> None:
             table.add_row(str(idx), os.path.basename(p) or p, _shorten(p), "?", "?", "?")
 
     _console.print(table)
+def _run_tool_string_in_terminal(shell: "AnionShell", tool_call: str) -> Dict[str, Any]:
+    """
+    Execute a TOOL call string like:
+      files_open_snippet("path", 1, 120)
+    using the SAME parsing logic as your ACTION: TOOL: handler.
+    Returns a result dict {returncode, stdout, stderr, duration, _rendered}.
+    """
+    content = (tool_call or "").strip()
+    if not content or "(" not in content or not content.endswith(")"):
+        return {"returncode": -1, "stdout": "", "stderr": f"Bad tool syntax: {content}", "duration": 0.0, "_rendered": True}
+
+    func_name, arg_str = content.split("(", 1)
+    func_name = (func_name or "").strip()
+    arg_str = (arg_str[:-1] if arg_str.endswith(")") else arg_str).strip()
+
+    # Simple arg split like your existing tool handler
+    if arg_str:
+        args = [a.strip().strip("'\"") for a in arg_str.split(",") if a.strip()]
+    else:
+        args = []
+
+    t0 = time.time()
+
+    try:
+        # ---- re-use your existing tool implementations ----
+        if func_name == "files_search":
+            query = args[0] if len(args) >= 1 else ""
+            k = int(args[1]) if len(args) >= 2 and str(args[1]).strip() else 12
+            mode = args[2] if len(args) >= 3 and str(args[2]).strip() else "hybrid"
+
+            ml = (mode or "").strip().lower()
+            if ml in ("files_keyword", "name", "filename", "path", "paths"):
+                mode = "keyword"
+            elif ml in ("files_hybrid", "hybrid", "content", "semantic", "vector"):
+                mode = "hybrid"
+            elif ml not in ("keyword", "hybrid"):
+                mode = "hybrid"
+
+            resp = call("files_search", {"query": str(query), "k": int(k), "mode": str(mode)}, timeout=8.0)
+            if not resp.get("ok"):
+                return {"returncode": -1, "stdout": "", "stderr": resp.get("error", "files_search failed"), "duration": time.time()-t0, "_rendered": True}
+
+            data = resp.get("data") or {}
+            summ = data.get("summary")
+
+            # folder/project summary formatting
+            if summ:
+                lines = []
+                lines.append(f"Folder: {summ.get('path','')}")
+                lines.append(f"Files: {summ.get('file_count',0)}")
+
+                # NEW: top folders
+                top_dirs = summ.get("top_dirs") or []
+                if top_dirs:
+                    lines.append("Top folders:")
+                    for it in top_dirs[:8]:
+                        lines.append(f"  • {it.get('name')}: {it.get('files',0)} files")
+
+                by_lang = summ.get("by_language") or {}
+                if by_lang:
+                    lines.append("Languages:")
+                    for k_, v_ in list(by_lang.items())[:8]:
+                        lines.append(f"  • {k_}: {v_}")
+
+                by_role = summ.get("by_role") or {}
+                if by_role:
+                    lines.append("Roles:")
+                    for k_, v_ in list(by_role.items())[:8]:
+                        lines.append(f"  • {k_}: {v_}")
+
+                sig = summ.get("signals") or []
+                if sig:
+                    lines.append("Signals:")
+                    for s in sig[:10]:
+                        lines.append(f"  • {s}")
+
+                desc = (summ.get("description") or "").strip()
+                if desc:
+                    lines.append("\nDescription:")
+                    lines.append(desc)
+
+                # clear last result cache for summaries
+                try:
+                    _cache_files_search_results([], k)
+                except Exception:
+                    pass
+
+                return {"returncode": 0, "stdout": "\n".join(lines), "stderr": "", "duration": time.time()-t0, "_rendered": True}
+
+            # normal results list
+            results = data.get("results") or data.get("rows") or []
+            try:
+                _cache_files_search_results(results, k)
+            except Exception:
+                pass
+
+            if not results:
+                return {"returncode": 0, "stdout": "(no matches)", "stderr": "", "duration": time.time()-t0, "_rendered": True}
+
+            out_lines = []
+            for i, r in enumerate(results[:k], 1):
+                p = (r.get("path") or "").strip()
+                sc = r.get("score", None)
+                role = (r.get("role") or "").strip()
+                lang = (r.get("language") or "").strip()
+                tag = f"  [{role}{'/' if (role and lang) else ''}{lang}]" if (role or lang) else ""
+                if sc is None:
+                    line_out = f"{i}. {p}{tag}"
+                else:
+                    try:
+                        line_out = f"{i}. {p}  (score={float(sc):.3f}){tag}"
+                    except Exception:
+                        line_out = f"{i}. {p}  (score={sc}){tag}"
+                why = (r.get("why") or "").strip()
+                if why:
+                    line_out += f"\n   ↳ {why}"
+                out_lines.append(line_out)
+
+            return {"returncode": 0, "stdout": "\n".join(out_lines), "stderr": "", "duration": time.time()-t0, "_rendered": True}
+
+        if func_name == "files_open_snippet":
+            path = args[0] if len(args) >= 1 else ""
+            start_line = int(args[1]) if len(args) >= 2 and str(args[1]).strip().isdigit() else 1
+            n_lines = int(args[2]) if len(args) >= 3 and str(args[2]).strip().isdigit() else 120
+
+            resp = call("files_open_snippet", {"path": path, "start_line": start_line, "n_lines": n_lines}, timeout=6.0)
+            if not resp.get("ok"):
+                return {"returncode": -1, "stdout": "", "stderr": resp.get("error", "open failed"), "duration": time.time()-t0, "_rendered": True}
+
+            d = resp.get("data") or {}
+            header = f"{d.get('path','')}  (lines {d.get('start_line','?')}-{d.get('end_line','?')})"
+            text = d.get("text") or ""
+            return {"returncode": 0, "stdout": header + "\n" + text, "stderr": "", "duration": time.time()-t0, "_rendered": True}
+
+        return {"returncode": -1, "stdout": "", "stderr": f"Unknown tool: {func_name}", "duration": time.time()-t0, "_rendered": True}
+
+    except Exception as e:
+        return {"returncode": -1, "stdout": "", "stderr": f"Tool Error: {type(e).__name__}: {e}", "duration": time.time()-t0, "_rendered": True}
 
 def file_actions_menu(paths: list[str]) -> None:
     if not paths:
@@ -1328,6 +1530,10 @@ def deterministic_nl_to_find(nl: str) -> Optional[str]:
     Handles common 'find files modified ...' intents deterministically to avoid LLM mistakes.
     Returns a shell command string or None to fall back to the model.
     """
+    # FS v1: never generate shell commands for cached-result navigation
+    if re.search(r"\bresult\s+\d+\b", nl, flags=re.IGNORECASE):
+        return None
+
     m = TIME_RE.match(nl)
     if not m:
         return None
@@ -1688,6 +1894,36 @@ class AnionShell:
         while True:
             try:
                 line = input("ANION > ").strip()
+                 # FS v1: cached-result navigation ("open result N", "show lines A-B of result N")
+                                # -----------------------------
+                # FS v1 deterministic rewrites (terminal-owned)
+                # -----------------------------
+                rewritten = None
+                try:
+                    rewritten = _rewrite_open_result(line) or _rewrite_open_path(line)
+                except Exception:
+                    rewritten = None
+
+                if rewritten:
+                    # Execute tool directly in terminal for stability (no daemon intent).
+                    printc(f"↪ [Tool] {rewritten}", "magenta")
+                    result = _run_tool_string_in_terminal(self, rewritten)
+                    rc = result.get("returncode", 0)
+                    stdout = result.get("stdout", "") or ""
+                    stderr = result.get("stderr", "") or ""
+                    printc(f"⏱  {result.get('duration',0):.2f}s   exit={rc}", "dim")
+                    render_file_listing_or_stdout(stdout, stderr)
+                    append_history({
+                        "time": now_iso(),
+                        "nl": line,
+                        "command": f"TOOL: {rewritten}",
+                        "returncode": rc,
+                        "stdout": stdout[:4000],
+                        "stderr": stderr[:4000],
+                        "model": self.model
+                    })
+                    continue
+
                 raw_l = (line or "").lower()
                 # block common catastrophic intents / explicit rm -rf /
                 if ("rm -rf /" in raw_l) or ("rm -r /" in raw_l) or ("delete everything in root" in raw_l) or ("delete everything in /" in raw_l):
@@ -1718,6 +1954,9 @@ class AnionShell:
                 rewritten = _rewrite_open_result(line)
                 if rewritten:
                     line = rewritten
+                if line.strip().lower().startswith("files_open_snippet("):
+                    # don't let any later handlers reinterpret it
+                    pass
                 elif re.match(r"^\s*(open\s+result|show\s+lines?)\b", (line or ""), flags=re.IGNORECASE):
                     printc("No cached results. First run: find file <name>  (or files_search(...))", "yellow")
                     continue
@@ -1756,6 +1995,9 @@ class AnionShell:
                     continue
 
                 # --- Deterministic Handlers ---
+                rewritten = _rewrite_open_result(line)
+                if rewritten:
+                    line = rewritten
                 det_cmd = deterministic_nl_to_find(line)
                 if det_cmd:
                     self.last_cmd = det_cmd
@@ -2284,6 +2526,10 @@ class AnionShell:
                                             lines.append("")
                                             lines.append("Description:")
                                             lines.append(desc)
+                                        try:
+                                            _cache_files_search_results([], k)
+                                        except Exception:
+                                            pass
 
                                         result = {
                                             "returncode": 0,

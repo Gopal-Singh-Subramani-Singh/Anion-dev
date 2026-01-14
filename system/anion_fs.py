@@ -23,6 +23,8 @@ FALLBACK_ROOT = os.path.realpath(os.path.expanduser(os.environ.get("ANION_FS_FAL
 FALLBACK_MAX_HITS = 50
 FALLBACK_MAX_FILES_SCANNED = 60_000  # safety cap
 FALLBACK_MAX_SECONDS = 1.2           # keep it snapp
+SNIFF_MAX_BYTES = 2048
+SNIFF_MAX_FILE_BYTES = 2_000_000  # only sniff small-ish files
 
 MAX_OPEN_BYTES = 500_000
 MAX_OPEN_LINES = 400
@@ -248,6 +250,14 @@ def _infer_role_language_from_content(path: str, preview_text: str) -> Dict[str,
 
 
 def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1.5) -> Dict[str, Any]:
+    TOP_DIRS_N = 8
+    top_dirs_counter: Dict[str, int] = {}
+    signals: List[str] = []
+    rel = os.path.relpath(p, dir_path)
+    top = rel.split(os.sep, 1)[0] if rel else ""
+    if top and top not in (".", ""):
+        top_dirs_counter[top] = top_dirs_counter.get(top, 0) + 1
+
     EXCLUDE_DIRS = {".git", ".venv", "__pycache__", ".mypy_cache", ".pytest_cache", "node_modules", "dist", "build"}
     EXCLUDE_EXTS = {".pyc", ".pyo", ".so", ".o", ".a", ".bin"}
     t0 = time.time()
@@ -258,6 +268,12 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
     recent: List[tuple[float, str]] = []
 
     RECENT_N = 12
+    def _exists(name: str) -> bool:
+        return os.path.exists(os.path.join(dir_path, name))
+
+    for sig in ["README.md","README.txt","pyproject.toml","requirements.txt","setup.py","package.json","Cargo.toml","go.mod",".git"]:
+        if _exists(sig):
+            signals.append(sig)
 
     for root, dirs, files in os.walk(dir_path):
         dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
@@ -302,6 +318,7 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
         desc = "Likely a logs/output folder."
     else:
         desc = f"Mixed folder (top role: {top_role}, top language: {top_lang})."
+    top_dirs = [{"name": k, "files": v} for k, v in sorted(top_dirs_counter.items(), key=lambda kv: kv[1], reverse=True)[:TOP_DIRS_N]]
 
     return {
         "path": os.path.realpath(dir_path),
@@ -313,19 +330,13 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
         "recent_activity": [{"mtime": mt, "path": p} for mt, p in recent],
         "description": desc,
         "elapsed_sec": time.time() - t0,
+        "top_dirs": top_dirs,
+        "signals": signals,
         "capped": (file_count >= max_files) or ((time.time() - t0) > max_seconds),
     }
 
 def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[str, Any]:
-    """
-    Read-only file search.
-    Primary: CT-backed file_vecs search via logger (keyword/hybrid).
-    Fallback (when empty): scoped `find ~/anion` name search.
-    v1:
-      - exact filename boost + sorting
-      - semantic metadata (role/language)
-      - folder summary when query is a directory path
-    """
+
     q = (query or "").strip()
     if not q:
         return {"ok": True, "data": {"rows": [], "results": []}}
@@ -379,8 +390,21 @@ def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[
         d = dict(r)
         d["path"] = rp
 
-        # semantic awareness
         meta = _infer_role_language(rp)
+
+        # Optional v1.1: content sniff for unknown/ext-less files
+        if meta.get("language") == "unknown" and meta.get("role") == "other":
+            try:
+                st = os.stat(rp)
+                if st.st_size <= SNIFF_MAX_FILE_BYTES:
+                    with open(rp, "rb") as f:
+                        head = f.read(SNIFF_MAX_BYTES)
+                    # decode safely
+                    preview = head.decode("utf-8", errors="replace")
+                    meta = _infer_role_language_from_content(rp, preview)
+            except Exception:
+                pass
+
         d["role"] = meta["role"]
         d["language"] = meta["language"]
 
