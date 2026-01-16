@@ -1016,11 +1016,46 @@ class EventLogger:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        with contextlib.suppress(Exception):
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
-            conn.execute("PRAGMA foreign_keys=ON;")
+
+        # Reduce lock errors and improve durability
+        conn.execute("PRAGMA busy_timeout=5000;")     # wait up to 5s on locks
+        conn.execute("PRAGMA journal_mode=WAL;")      # good for concurrency + crash safety
+        conn.execute("PRAGMA synchronous=FULL;")      # safer than NORMAL
+        conn.execute("PRAGMA foreign_keys=ON;")
+
+        # Optional: keep WAL from growing forever (tune value)
+        conn.execute("PRAGMA wal_autocheckpoint=1000;")  # pages
         return conn
+    def _db_quick_check(self, conn: sqlite3.Connection) -> bool:
+        try:
+            cur = conn.execute("PRAGMA quick_check;")
+            row = cur.fetchone()
+            return (row and str(row[0]).lower() == "ok")
+        except Exception:
+            return False
+
+    def _quarantine_corrupt_db(self) -> None:
+        ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        bad = self.db_path.with_name(self.db_path.name + f".bad.{ts}")
+        try:
+            if self._conn:
+                with contextlib.suppress(Exception):
+                    self._conn.close()
+        except Exception:
+            pass
+        with contextlib.suppress(Exception):
+            self.db_path.rename(bad)
+    def backup_db(self, dest: Optional[Path] = None) -> Path:
+        dest = dest or self.db_path.with_name(self.db_path.name + ".bak")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+
+        with self._lock:
+            bconn = sqlite3.connect(dest)
+            try:
+                self._conn.backup(bconn)  # sqlite online backup
+            finally:
+                bconn.close()
+        return dest
 
 
     def _init_db(self) -> None:

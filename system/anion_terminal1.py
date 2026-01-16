@@ -93,6 +93,13 @@ def _get_cached_result_path(idx: int) -> str:
     if not isinstance(r, dict):
         return ""
     return (r.get("path") or "").strip()
+from datetime import datetime
+
+def _fmt_mtime(ts):
+    try:
+        return datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return str(ts)
 
 
 def _rewrite_open_result(text: str) -> str | None:
@@ -385,6 +392,42 @@ def _run_tool_string_in_terminal(shell: "AnionShell", tool_call: str) -> Dict[st
     except Exception as e:
         return {"returncode": -1, "stdout": "", "stderr": f"Tool Error: {type(e).__name__}: {e}", "duration": time.time()-t0, "_rendered": True}
 
+def build_grounded_fs_prompt(summary: dict) -> str:
+    import json
+    facts = {
+        "path": summary.get("path"),
+        "file_count": summary.get("file_count"),
+        "top_dirs": summary.get("top_dirs"),
+        "signals": summary.get("signals"),
+        "languages": summary.get("by_language"),
+        "roles": summary.get("by_role"),
+        "recent_activity": summary.get("recent_activity", [])[:5],
+        "heuristic_description": summary.get("description", ""),
+    }
+
+    return f"""
+You are Anion OS. You write grounded descriptions.
+
+STRICT RULES (do not violate):
+- Use ONLY the facts in VERIFIED FILESYSTEM FACTS.
+- Do NOT claim things like "open-source", "operating system", "main entry point", or file locations unless explicitly present in the facts.
+- If a detail is not in the facts, say "unknown" or "not shown in the summary".
+- Do NOT mention any specific filenames unless they appear in recent_activity.
+- Output must be <= 8 bullet points.
+- Do not use headings, markdown titles, or long paragraphs.
+
+VERIFIED FILESYSTEM FACTS (JSON):
+{json.dumps(facts, indent=2)}
+
+Write 5–8 bullets:
+- What this folder/repo appears to contain
+- How it is structured (top_dirs)
+- What is likely important (based on signals + recent_activity)
+- One “next step” suggestion
+"""
+
+
+
 def file_actions_menu(paths: list[str]) -> None:
     if not paths:
         return
@@ -426,6 +469,23 @@ def file_actions_menu(paths: list[str]) -> None:
         except Exception as e:
             _console.print(f"[red]{e}[/red]")
 
+def _dedupe_repeated_blocks(text: str) -> str:
+    """
+    If the model accidentally repeats the entire response,
+    keep only the first occurrence.
+    """
+    t = (text or "").strip()
+    if not t or len(t) < 200:
+        return t
+
+    half = len(t) // 2
+    first = t[:half].strip()
+    second = t[half:].strip()
+
+    if first and first == second:
+        return first
+
+    return t
 
 def _expand_indices(text: str, maxn: int) -> list[int]:
     res = set()
@@ -662,7 +722,14 @@ def _confirm_for_risk(risk: str) -> bool:
         return False
     return ans.strip() == "YES"
 
-
+def run_local_model(prompt: str, model: str | None = None) -> str:
+    """
+    Grounded narrator for FS summaries.
+    Uses the same local Ollama pipeline as the rest of the terminal.
+    Returns text (or an __ERR_AI__ string).
+    """
+    m = model or DEFAULT_MODEL
+    return ollama_generate(prompt, m)
 
 def _print_receipt(goal: str, plan: list[str], risk: str, commands: list[str], result: dict):
     badge = {"SAFE": "🟢", "MODERATE": "🟡", "DANGEROUS": "🔴"}.get(risk, "🟡")
@@ -983,6 +1050,17 @@ def ollama_generate(prompt: str, model: str, images: list = None) -> str:
         return data.get("response", "").strip()
     except Exception as e:
         return f"__ERR_AI__: {e}"
+
+def _dedupe_repeat_blocks(text: str) -> str:
+    t = (text or "").strip()
+    if not t:
+        return t
+    # If response is exactly duplicated, cut it in half
+    mid = len(t) // 2
+    if len(t) > 200 and t[:mid].strip() == t[mid:].strip():
+        return t[:mid].strip()
+    return t
+
 
 def nl_to_command(model: str, nl: str, history_tail: str = "", system_context: str = "", plugin_prompt: str = "") -> str:
     # --- TEXT SYSTEM PROMPT (v10 - Robust) ---
@@ -1524,6 +1602,28 @@ TIME_RE = re.compile(
     \s*$
     """
 )
+def deterministic_nl_files_search(nl: str) -> Optional[str]:
+    """
+    Deterministic NL -> TOOL for file search.
+    Returns a TOOL call string like: files_search("q", 12, "keyword")
+    """
+    t = (nl or "").strip()
+
+    # find file X
+    m = re.match(r'^\s*find\s+file\s+(.+?)\s*$', t, flags=re.IGNORECASE)
+    if m:
+        q = m.group(1).strip().strip('"').strip("'")
+        if q:
+            return f'files_search("{q}", 12, "keyword")'
+
+    # search files for X
+    m = re.match(r'^\s*search\s+files\s+for\s+(.+?)\s*$', t, flags=re.IGNORECASE)
+    if m:
+        q = m.group(1).strip().strip('"').strip("'")
+        if q:
+            return f'files_search("{q}", 12, "hybrid")'
+
+    return None
 
 def deterministic_nl_to_find(nl: str) -> Optional[str]:
     """
@@ -1898,6 +1998,15 @@ class AnionShell:
                                 # -----------------------------
                 # FS v1 deterministic rewrites (terminal-owned)
                 # -----------------------------
+                tool_call = deterministic_nl_files_search(line)
+                if tool_call:
+                    printc(f'↪ [Tool] {tool_call}', "magenta")
+                    result = _run_tool_string_in_terminal(self, tool_call)  # you already have/added this helper
+                    rc = result.get("returncode", 0)
+                    printc(f"⏱  {result.get('duration',0):.2f}s   exit={rc}", "dim")
+                    render_file_listing_or_stdout(result.get("stdout",""), result.get("stderr",""))
+                    continue
+
                 rewritten = None
                 try:
                     rewritten = _rewrite_open_result(line) or _rewrite_open_path(line)
@@ -2495,6 +2604,8 @@ class AnionShell:
                                         newest_mtime = summ.get("newest_mtime", None)
                                         desc = (summ.get("description") or "").strip()
                                         recent = summ.get("recent_activity", []) or []
+                                        top_dirs = summ.get("top_dirs", []) or []
+                                        signals = summ.get("signals", []) or []
 
                                         lines = []
                                         lines.append(f"Folder: {p}")
@@ -2511,16 +2622,31 @@ class AnionShell:
                                             lines.append("Roles:")
                                             for k_, v_ in top_role:
                                                 lines.append(f"  • {k_}: {v_}")
+                                        if top_dirs:
+                                            lines.append("Top folders:")
+                                            for it in top_dirs[:8]:
+                                                name = it.get("name", "")
+                                                cnt = it.get("files", 0)
+                                                lines.append(f"  • {name}: {cnt} files")
+                                        if signals:
+                                            lines.append("Signals:")
+                                            for s in signals[:12]:
+                                                lines.append(f"  • {s}")
 
                                         if newest_path:
                                             lines.append(f"Newest: {newest_path}")
                                         if newest_mtime:
-                                            lines.append(f"Newest mtime: {newest_mtime}")
+                                            lines.append(f"Newest mtime: {_fmt_mtime(newest_mtime)}")
 
                                         if recent:
                                             lines.append("Recent activity:")
                                             for it in recent[:10]:
-                                                lines.append(f"  • {it.get('path','')}  (mtime={it.get('mtime','?')})")
+                                                mt = it.get("mtime")
+                                                if mt:
+                                                    lines.append(f"  • {it.get('path','')}  (mtime={_fmt_mtime(mt)})")
+                                                else:
+                                                    lines.append(f"  • {it.get('path','')}")
+
 
                                         if desc:
                                             lines.append("")
@@ -2530,6 +2656,28 @@ class AnionShell:
                                             _cache_files_search_results([], k)
                                         except Exception:
                                             pass
+                                        import os
+                                        if os.environ.get("ANION_FS_AI_SUMMARY", "1") == "1":
+                                            try:
+                                                prompt = build_grounded_fs_prompt(summ)
+                                                ai_text = run_local_model(prompt)
+                                                ai_text = _dedupe_repeat_blocks(ai_text)
+                                                lines_ai = [ln for ln in ai_text.splitlines() if ln.strip().startswith("-")]
+                                                ai_text = "\n".join(lines_ai[:8])
+
+                                                if ai_text.strip().startswith("__ERR_AI__"):
+                                                    lines.append("")
+                                                    lines.append(f"AI Summary: {ai_text.strip()}")
+                                                else:
+                                                    lines.append("")
+                                                    lines.append("AI Summary (grounded):")
+                                                    for ln in ai_text.strip().splitlines():
+                                                        lines.append(f"  {ln}")
+
+                                            except Exception as e:
+                                                lines.append("")
+                                                lines.append(f"AI Summary: __ERR_AI__: {type(e).__name__}: {e}")
+
 
                                         result = {
                                             "returncode": 0,
@@ -2541,7 +2689,7 @@ class AnionShell:
                                     else:
                                         # Normal files_search list rendering
                                         results = data.get("results") or data.get("rows") or []
-                                                                            # FS v1: cache last search results for "open result N"
+# FS v1: cache last search results for "open result N"
                                         try:
                                             _cache_files_search_results(results, k)
                                         except Exception:

@@ -215,32 +215,44 @@ _LOG_EXT = {
 }
 
 
-def _infer_role_language_from_content(path: str, preview_text: str) -> Dict[str, str]:
-    """
-    Optional enhancement: refine language based on preview (still cheap).
-    Only kicks in when ext is unknown/ambiguous.
-    """
-    base = _infer_role_language(path)
-    if base["role"] != "other":
-        return base
+def _infer_role_language_from_content(path: str, preview: str) -> Dict[str, str]:
+    s = (preview or "").lstrip()
+    sl = s.lower()
+    name = os.path.basename(path).lower()
 
-    t = (preview_text or "").strip()
-    if not t:
-        return base
+    # shebang
+    if s.startswith("#!"):
+        if "python" in sl:
+            return {"role": "code", "language": "python"}
+        return {"role": "code", "language": "shell"}
 
-    # heuristics for common code/config indicators
-    if t.startswith("#!/") or "import " in t or "def " in t:
-        return {"role": "code", "language": "python"}
-    if t.startswith("{") and ("\"" in t or ":" in t):
+    # JSON-ish
+    if s.startswith("{") or s.startswith("["):
         return {"role": "config", "language": "json"}
-    if t.startswith("---") or (":" in t and "\n" in t):
-        return {"role": "config", "language": "yaml"}
-    if "[Unit]" in t or "[Service]" in t:
-        return {"role": "config", "language": "systemd"}
-    if "ERROR" in t or "WARN" in t or "INFO" in t:
-        return {"role": "log", "language": "text"}
 
-    return base
+    # YAML-ish
+    if sl.startswith("---") or "\n" in s and (":" in s.split("\n", 1)[0]):
+        # crude but useful
+        return {"role": "config", "language": "yaml"}
+
+    # INI-ish
+    if s.startswith("[") and "]" in s.split("\n", 1)[0]:
+        return {"role": "config", "language": "ini"}
+
+    # Python hints
+    if "def " in s or "import " in s or "from " in s:
+        return {"role": "code", "language": "python"}
+
+    # mostly printable -> text/doc
+    printable = sum(1 for ch in s[:1000] if ch == "\n" or ch == "\t" or (32 <= ord(ch) <= 126))
+    total = max(1, min(len(s), 1000))
+    if (printable / total) > 0.95:
+        # treat as doc/text unless filename screams config
+        if name.endswith((".env", ".conf", ".cfg")):
+            return {"role": "config", "language": "text"}
+        return {"role": "doc", "language": "text"}
+
+    return {"role": "other", "language": "unknown"}
 
 
 # ----------------------------
@@ -253,11 +265,6 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
     TOP_DIRS_N = 8
     top_dirs_counter: Dict[str, int] = {}
     signals: List[str] = []
-    rel = os.path.relpath(p, dir_path)
-    top = rel.split(os.sep, 1)[0] if rel else ""
-    if top and top not in (".", ""):
-        top_dirs_counter[top] = top_dirs_counter.get(top, 0) + 1
-
     EXCLUDE_DIRS = {".git", ".venv", "__pycache__", ".mypy_cache", ".pytest_cache", "node_modules", "dist", "build"}
     EXCLUDE_EXTS = {".pyc", ".pyo", ".so", ".o", ".a", ".bin"}
     t0 = time.time()
@@ -268,11 +275,12 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
     recent: List[tuple[float, str]] = []
 
     RECENT_N = 12
-    def _exists(name: str) -> bool:
-        return os.path.exists(os.path.join(dir_path, name))
+    def _exists(root: str, name: str) -> bool:
+        return os.path.exists(os.path.join(root, name))
 
-    for sig in ["README.md","README.txt","pyproject.toml","requirements.txt","setup.py","package.json","Cargo.toml","go.mod",".git"]:
-        if _exists(sig):
+
+    for sig in ["README.md","README.txt","DAEMON_API.md","pyproject.toml","requirements.txt","setup.py","package.json","tsconfig.json",".git",".gitignore"]:
+        if _exists(dir_path, sig):
             signals.append(sig)
 
     for root, dirs, files in os.walk(dir_path):
@@ -286,6 +294,19 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
             p = os.path.realpath(os.path.join(root, name))
             if not is_allowed_path(p):
                 continue
+                # v1: top-level folder stats (one level under dir_path)
+            try:
+                rel = os.path.relpath(p, dir_path)
+                top = rel.split(os.sep, 1)[0] if rel else ""
+                if top and top not in (".", ""):
+                    # skip root-level files (e.g. ".gitignore") from "Top folders"
+                    if os.sep not in rel:
+                        continue
+                    top_dirs_counter[top] = top_dirs_counter.get(top, 0) + 1
+
+            except Exception:
+                pass
+
             try:
                 st = os.stat(p)
             except Exception:
@@ -293,6 +314,17 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
 
             file_count += 1
             meta = _infer_role_language(p)
+                        # v1.1: content sniff for unknown/ext-less files (folder summary)
+            if meta.get("language") == "unknown":
+                try:
+                    if st.st_size <= SNIFF_MAX_FILE_BYTES:
+                        with open(p, "rb") as f:
+                            head = f.read(SNIFF_MAX_BYTES)
+                        preview = head.decode("utf-8", errors="replace")
+                        meta = _infer_role_language_from_content(p, preview)
+                except Exception:
+                    pass
+
             by_role[meta["role"]] = by_role.get(meta["role"], 0) + 1
             by_lang[meta["language"]] = by_lang.get(meta["language"], 0) + 1
 
@@ -336,6 +368,8 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
     }
 
 def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[str, Any]:
+    if os.environ.get("ANION_FS_DEBUG") == "1":
+        print("FS allowed roots:", allowed_roots())
 
     q = (query or "").strip()
     if not q:
@@ -362,6 +396,14 @@ def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[
         if is_allowed_path(rp_dir):
             summ = folder_summary(rp_dir)
             return {"ok": True, "data": {"mode": "folder_summary", "summary": summ, "results": [], "rows": []}}
+    # v1: if query is a directory path, return folder summary
+    qp = os.path.realpath(os.path.expanduser(q))
+    if os.path.isdir(qp):
+        if not is_allowed_path(qp):
+            return {"ok": False, "error": f"Path not allowed: {qp}"}
+        summ = folder_summary(qp)
+        return {"ok": True, "data": {"mode": "summary", "summary": summ, "rows": []}}
+
 
     # --- Primary: CT index search ---
     rows: List[Dict[str, Any]] = []
@@ -424,6 +466,7 @@ def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[
     # --- Fallback: scoped find when index is empty ---
     if not out:
         root = os.path.realpath(os.path.expanduser("~/anion"))
+
         if os.path.isdir(root):
             pattern = f"*{q}*"
             cmd = ["find", root, "-type", "f", "-iname", pattern]
@@ -466,25 +509,53 @@ def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[
 def allowed_roots() -> List[str]:
     """
     Allowed roots for reading files.
-    Override with ANION_FS_ROOTS (colon-separated). Default: HOME.
+
+    Priority:
+    1) ANION_FS_ROOTS (colon-separated) if set
+    2) Home directory + XDG user directories
     """
-    env = (os.environ.get("ANION_FS_ROOTS") or "").strip()
     roots: List[str] = []
+
+    # 1) Explicit override via env var
+    env = (os.environ.get("ANION_FS_ROOTS") or "").strip()
     if env:
         for part in env.split(":"):
             p = part.strip()
             if p:
                 roots.append(os.path.realpath(os.path.expanduser(p)))
-    if not roots:
-        roots = [os.path.realpath(os.path.expanduser("~"))]
+    else:
+        # 2) Default: HOME + XDG user dirs
+        home = os.path.realpath(os.path.expanduser("~"))
+        roots.append(home)
 
+        xdg_file = os.path.join(home, ".config", "user-dirs.dirs")
+        if os.path.isfile(xdg_file):
+            try:
+                with open(xdg_file, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line or line.startswith("#"):
+                            continue
+                        if "=" not in line:
+                            continue
+                        _, val = line.split("=", 1)
+                        val = val.strip().strip('"')
+                        val = val.replace("$HOME", home)
+                        if val:
+                            roots.append(os.path.realpath(val))
+            except Exception:
+                pass
+
+    # De-duplicate and normalize
     out: List[str] = []
     seen = set()
     for r in roots:
-        if r not in seen:
+        if r not in seen and os.path.isdir(r):
             seen.add(r)
             out.append(r)
+
     return out
+
 
 def _normalize_files_mode(mode: str) -> str:
     m = (mode or "files_hybrid").strip().lower()
