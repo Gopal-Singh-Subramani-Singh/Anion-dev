@@ -170,6 +170,33 @@ def _rewrite_open_result(text: str) -> str | None:
 
     return None
 
+from datetime import datetime
+
+def _fmt_time(ts):
+    """
+    Returns: 'YYYY-MM-DD HH:MM:SS (X ago)'
+    """
+    try:
+        ts = float(ts)
+        dt = datetime.fromtimestamp(ts)
+        abs_t = dt.strftime("%Y-%m-%d %H:%M:%S")
+
+        now = datetime.now()
+        delta = now - dt
+        sec = int(delta.total_seconds())
+
+        if sec < 60:
+            rel = f"{sec} seconds ago"
+        elif sec < 3600:
+            rel = f"{sec // 60} minutes ago"
+        elif sec < 86400:
+            rel = f"{sec // 3600} hours ago"
+        else:
+            rel = f"{sec // 86400} days ago"
+
+        return f"{abs_t} ({rel})"
+    except Exception:
+        return str(ts)
 
 def _rewrite_open_path(text: str) -> str | None:
     """
@@ -2291,6 +2318,10 @@ class AnionShell:
 
                 # Extract Action
                 action_match = re.search(r"(?m)^ACTION:\s*(SHELL|TOOL|CHAT):\s*(.*)", intent_string) if intent_v1 is None else None
+                # Always define route so we never crash (v0 has no route; v1 provides it)
+                route = ""
+                if intent_v1 is not None:
+                    route = (intent_v1.get("route") or "").strip()
 
                 
                 if intent_v1 is not None:
@@ -2510,19 +2541,18 @@ class AnionShell:
                     # Always define these so we NEVER crash with UnboundLocalError
                     func_name = ""
                     arg_str = ""
-                    args: List[str] = []
+                    args = []
 
                     # Must look like fn(...)
                     if not content or "(" not in content or not content.endswith(")"):
-                        result = {"returncode": -1, "stdout": "", "stderr": f"Bad tool syntax: {content}", "duration": 0.0, "_rendered": True}
+                            result = {"returncode": -1, "stdout": "", "stderr": f"Bad tool syntax: {content}", "duration": 0.0, "_rendered": True}
                     else:
                         try:
                             func_name, arg_str = content.split("(", 1)
                             func_name = (func_name or "").strip()
                             arg_str = (arg_str[:-1] if arg_str.endswith(")") else arg_str).strip()
 
-                            # Simple arg split (good enough for v0); strips quotes/spaces
-                            # Example: files_search("aniond.py", 12, "keyword")
+                                # Simple arg split (good enough for v0); strips quotes/spaces
                             if arg_str:
                                 args = [a.strip().strip("'\"") for a in arg_str.split(",") if a.strip()]
                             else:
@@ -2541,12 +2571,61 @@ class AnionShell:
                                 result = {"returncode": 0, "stdout": summ, "stderr": "", "duration": 0.1, "_rendered": True}
 
                             elif func_name == "memory_search":
-                                if self.logger:
-                                    hits = self.logger.search_hybrid(args[0] if args else "", k=5)
-                                    out_lines = [f"- [{h['timestamp']}] {h['event']}" for h in hits]
-                                    result = {"returncode": 0, "stdout": "\n".join(out_lines), "stderr": "", "duration": 0.1, "_rendered": True}
+                                # v1+: single-pipe CT access — always go through daemon (authoritative).
+                                q = (args[0] if args else "")
+                                q = str(q or "").strip()
+
+                                # small nicety: empty query returns nothing
+                                if not q:
+                                    result = {"returncode": 0, "stdout": "(empty query)", "stderr": "", "duration": 0.0, "_rendered": True}
                                 else:
-                                    result = {"returncode": -1, "stdout": "", "stderr": "Context Engine not connected", "duration": 0.0, "_rendered": True}
+                                    # You can optionally allow k override: memory_search("x", 10)
+                                    try:
+                                        k = int(args[1]) if len(args) >= 2 and str(args[1]).strip() else 5
+                                    except Exception:
+                                        k = 5
+                                    k = max(1, min(k, 50))
+
+                                    try:
+                                        resp = call("search", {"q": q, "k": k, "mode": "hybrid"}, timeout=8.0)
+                                    except Exception as e:
+                                        result = {"returncode": -1, "stdout": "", "stderr": f"daemon search failed: {type(e).__name__}: {e}", "duration": 0.1, "_rendered": True}
+                                    else:
+                                        if not resp.get("ok"):
+                                            result = {"returncode": -1, "stdout": "", "stderr": resp.get("error", "search failed"), "duration": 0.1, "_rendered": True}
+                                        else:
+                                            data = resp.get("data") or {}
+                                            rows = data.get("rows") or data.get("results") or []
+
+                                            if not rows:
+                                                result = {"returncode": 0, "stdout": "(no matches)", "stderr": "", "duration": 0.1, "_rendered": True}
+                                            else:
+                                                import json
+                                                out_lines = []
+                                                for i, r in enumerate(rows[:k], 1):
+                                                    p = (r.get("path") or "").strip()
+                                                    sc = r.get("score", None)
+                                                    prev = (r.get("preview") or r.get("text") or r.get("message") or "").strip()
+
+                                                    head = f"{i}."
+                                                    if p:
+                                                        head += f" {p}"
+                                                    if sc is not None:
+                                                        try:
+                                                            head += f" (score={float(sc):.3f})"
+                                                        except Exception:
+                                                            head += f" (score={sc})"
+
+                                                    if prev:
+                                                        prev = " ".join(prev.split())  # collapse whitespace
+                                                        if len(prev) > 180:
+                                                            prev = prev[:180] + "..."
+                                                        out_lines.append(f"{head}\n   ↳ {prev}")
+                                                    else:
+                                                        out_lines.append(head)
+
+                                                result = {"returncode": 0, "stdout": "\n".join(out_lines), "stderr": "", "duration": 0.1, "_rendered": True}
+
 
                             elif func_name == "events_tail":
                                 n = int(args[0]) if len(args) >= 1 and str(args[0]).strip() else 20
@@ -2571,15 +2650,21 @@ class AnionShell:
                                 query = args[0] if len(args) >= 1 else ""
                                 k = int(args[1]) if len(args) >= 2 and str(args[1]).strip() else 12
                                 mode = args[2] if len(args) >= 3 and str(args[2]).strip() else "hybrid"
-
                                 # normalize mode aliases
                                 ml = (mode or "").strip().lower()
-                                if ml in ("files_keyword", "name", "filename", "path", "paths"):
+
+                                # explicit name-only search
+                                if ml in ("name", "filename", "path", "paths"):
+                                    mode = "name"
+                                # keyword/fts-like search
+                                elif ml in ("keyword", "files_keyword", "fts"):
                                     mode = "keyword"
-                                elif ml in ("files_hybrid", "hybrid", "content", "semantic", "vector"):
+                                # semantic/hybrid search
+                                elif ml in ("hybrid", "files_hybrid", "content", "semantic", "vector"):
                                     mode = "hybrid"
-                                elif ml not in ("keyword", "hybrid"):
+                                else:
                                     mode = "hybrid"
+
 
                                 resp = call(
                                     "files_search",
@@ -2636,14 +2721,19 @@ class AnionShell:
                                         if newest_path:
                                             lines.append(f"Newest: {newest_path}")
                                         if newest_mtime:
-                                            lines.append(f"Newest mtime: {_fmt_mtime(newest_mtime)}")
+                                            lines.append(f"Newest mtime: {_fmt_time(newest_mtime)}")
 
                                         if recent:
                                             lines.append("Recent activity:")
                                             for it in recent[:10]:
                                                 mt = it.get("mtime")
                                                 if mt:
-                                                    lines.append(f"  • {it.get('path','')}  (mtime={_fmt_mtime(mt)})")
+                                                    mt = it.get("mtime")
+                                                    if mt:
+                                                        lines.append(f"  • {it.get('path','')}  ({_fmt_time(mt)})")
+                                                    else:
+                                                        lines.append(f"  • {it.get('path','')}")
+
                                                 else:
                                                     lines.append(f"  • {it.get('path','')}")
 
