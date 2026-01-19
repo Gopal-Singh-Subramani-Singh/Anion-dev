@@ -69,9 +69,24 @@ INDEX_ROOTS = [
 ]
 
 
+INCLUDE_GLOBS = [
+    # text-ish
+    "**/*.txt","**/*.md","**/*.pdf","**/*.py","**/*.ipynb",
+    "**/*.json","**/*.csv","**/*.log",
 
-INCLUDE_GLOBS = ["**/*.txt","**/*.md","**/*.pdf","**/*.py","**/*.ipynb",
-                 "**/*.json","**/*.csv","**/*.log"]
+    # archives / installers
+    "**/*.zip","**/*.tar","**/*.gz","**/*.bz2","**/*.xz",
+    "**/*.7z","**/*.rar","**/*.deb","**/*.rpm","**/*.AppImage",
+
+    # media
+    "**/*.mp4","**/*.mkv","**/*.mov","**/*.webm","**/*.mp3","**/*.wav",
+
+    # common docs/images (metadata-only for images)
+    "**/*.png","**/*.jpg","**/*.jpeg","**/*.gif","**/*.webp",
+    "**/*.docx","**/*.pptx","**/*.xlsx",
+]
+
+
 EXCLUDE_DIRS  = {".git",".svn",".hg","__pycache__","node_modules","venv",".venv",
                  "env",".env","site-packages","dist","build","target","out",
                  ".local",".cache",".mozilla",".config",".idea",".vscode"}
@@ -152,26 +167,50 @@ class EventLogger:
                     print("[rules] reloaded rules.yaml")
         except Exception:
             pass
+
     def search_files_keyword(self, query: str, k: int = 10) -> list[dict]:
         """
-        Keyword search over indexed files (path and text content).
+        Keyword search over:
+          - file_vecs (path + text)
+          - file_meta (path only, for binaries)
         """
         like_query = f"%{query}%"
-        fts_query = query + "*" # For FTS match, if we add it later
-        
+
         with self._lock:
             cur = self._conn.cursor()
-            # Simple LIKE search on path and text
+
+            # 1) text lane
             cur.execute("""
-                SELECT path, mtime, size, text, 1.0 AS score
+                SELECT path, mtime, size, text, 1.0 AS score, 'text' AS lane
                 FROM file_vecs
                 WHERE path LIKE ? OR text LIKE ?
                 ORDER BY mtime DESC
                 LIMIT ?
             """, (like_query, like_query, k))
-            rows = cur.fetchall()
-            
-        return [dict(r) for r in rows]
+            vec_rows = [dict(r) for r in cur.fetchall()]
+
+            # 2) meta lane (binaries)
+            cur.execute("""
+                SELECT path, mtime, size, '' AS text, 0.6 AS score, kind AS lane
+                FROM file_meta
+                WHERE path LIKE ?
+                ORDER BY mtime DESC
+                LIMIT ?
+            """, (like_query, k))
+            meta_rows = [dict(r) for r in cur.fetchall()]
+
+        # Merge + de-dupe (prefer vec row if same path)
+        seen = set()
+        out = []
+        for r in vec_rows + meta_rows:
+            p = (r.get("path") or "").strip()
+            if not p or p in seen:
+                continue
+            seen.add(p)
+            out.append(r)
+            if len(out) >= k:
+                break
+        return out
 
     def search_files_hybrid(self, q: str, k: int = 10, pool: int = 300, embed_model: str = "nomic-embed-text") -> list[dict]:
         """
@@ -781,56 +820,81 @@ class EventLogger:
             print(f"[files-index] indexed total: {count}")
         return count
 
-
     def index_file(self, path: str, embed_model: str = "nomic-embed-text", max_bytes: int = 200_000) -> bool:
         """
-        Index one file into file_vecs.
-        Returns True if indexed (or updated), False if skipped.
+        Two-lane file indexing:
+          - file_meta: always upsert (path/mtime/size/ext/kind)
+          - file_vecs: only for text/pdf kinds (stores text + embedding)
         """
         import os, json, math
 
         if not os.path.isfile(path):
-            print(f"[files-index] skip (not a file): {path}")
             return False
+
+        p = os.path.abspath(path)
 
         try:
-            st = os.stat(path)
+            st = os.stat(p)
             size = int(st.st_size)
             mtime = float(st.st_mtime)
-
-            # Check if file is already indexed and unchanged
-            with self._lock:
-                cur = self._conn.cursor()
-                cur.execute("SELECT mtime, sha256 FROM file_vecs WHERE path = ?", (path,))
-                existing = cur.fetchone()
-            
-            # Read and hash the raw text
-            text, kind = _extract_file_text(path, max_bytes=max_bytes)
-            if kind in ("other", "error", "text/oversize"):
-                return False # Don't index non-text
-            
-            sha256 = self._file_sha256(path) # Use file hash for mtime check
-
-            if existing and existing["mtime"] == mtime and existing["sha256"] == sha256:
-                return False # File is already up-to-date
-
+            ext = (os.path.splitext(p)[1] or "").lower()
         except Exception as e:
-            print(f"[files-index] skip (read error): {path} :: {e}")
+            print(f"[files-index] skip (stat error): {p} :: {e}")
             return False
 
-        # File is new or changed, generate embedding
+        indexed_at = self._now_iso()
+
+        # ---- try to extract text (text/pdf). If it fails, we still index metadata. ----
+        text = ""
+        kind = "binary"
+        try:
+            text, kind = _extract_file_text(p, max_bytes=max_bytes)  # returns (text, kind)
+        except Exception:
+            text, kind = ("", "binary")
+
+        # Normalize kind into buckets we want to store
+        if kind in ("pdf",):
+            meta_kind = "pdf"
+        elif kind in ("text",):
+            meta_kind = "text"
+        else:
+            meta_kind = "binary"
+
+        # Always upsert metadata
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("""
+                INSERT INTO file_meta(path, mtime, size, ext, kind, indexed_at)
+                VALUES (?,?,?,?,?,?)
+                ON CONFLICT(path) DO UPDATE SET
+                  mtime      = excluded.mtime,
+                  size       = excluded.size,
+                  ext        = excluded.ext,
+                  kind       = excluded.kind,
+                  indexed_at = excluded.indexed_at
+            """, (p, mtime, size, ext, meta_kind, indexed_at))
+            self._conn.commit()
+
+        # If not text/pdf, stop here (metadata-only)
+        if meta_kind == "binary":
+            return True
+
+        # ---- text lane: file_vecs ----
+        try:
+            sha256 = self._file_sha256(p)
+        except Exception:
+            sha256 = ""
+
         vec = self._embed_text(text, embed_model)
         if not vec:
-            print(f"[files-index] skip (no embedding) model={embed_model} path={path}")
-            return False
+            print(f"[files-index] meta-only (no embedding) path={p}")
+            return True  # keep metadata, just skip vecs
 
         norm = math.sqrt(sum(x*x for x in vec)) or 1.0
         emb_json = json.dumps(vec)
-        indexed_at = self._now_iso()
 
         with self._lock:
             cur = self._conn.cursor()
-            # Upsert the new/updated file record
             cur.execute("""
                 INSERT INTO file_vecs(path, mtime, size, sha256, text, embedding, norm, indexed_at)
                 VALUES (?,?,?,?,?,?,?,?)
@@ -842,12 +906,10 @@ class EventLogger:
                   embedding  = excluded.embedding,
                   norm       = excluded.norm,
                   indexed_at = excluded.indexed_at
-            """, (path, mtime, size, sha256, text, emb_json, norm, indexed_at))
+            """, (p, mtime, size, sha256, text, emb_json, norm, indexed_at))
             self._conn.commit()
 
-        print(f"[files-index] indexed: {path} (dim={len(vec)})")
         return True
-
 
     def _is_allowed_action(self, cmd: str) -> bool:
         import re
@@ -1132,6 +1194,21 @@ class EventLogger:
                 );
                 """
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS file_meta (
+                  path TEXT PRIMARY KEY,   -- absolute path
+                  mtime REAL NOT NULL,
+                  size  INTEGER NOT NULL,
+                  ext   TEXT NOT NULL,
+                  kind  TEXT NOT NULL,      -- 'text' | 'pdf' | 'binary' | 'other'
+                  indexed_at TEXT NOT NULL
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_file_meta_mtime ON file_meta(mtime);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_file_meta_ext ON file_meta(ext);")
+
             cur.execute("CREATE INDEX IF NOT EXISTS idx_file_vecs_mtime ON file_vecs(mtime);")
             # --- Phase 4.2: nudge_actions table ---
             cur.execute(
@@ -1728,12 +1805,13 @@ def _index_worker(q: "queue.Queue[IndexTask]", logger_instance: "EventLogger"):
             if task.kind == "upsert":
                 logger_instance.index_file(task.path)
             elif task.kind == "delete":
-                # Simple delete: remove from file_vecs table
                 with logger_instance._lock:
                     cur = logger_instance._conn.cursor()
                     cur.execute("DELETE FROM file_vecs WHERE path = ?", (task.path,))
+                    cur.execute("DELETE FROM file_meta WHERE path = ?", (task.path,))
                     logger_instance._conn.commit()
                 print(f"[files-index] deleted: {task.path}")
+
             q.task_done()
         except Exception as e:
             print(f"[index-worker] error: {e}", file=sys.stderr)

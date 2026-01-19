@@ -202,6 +202,34 @@ def intent_v1_plan(text: str) -> dict:
             "confidence": 0.92,
             "route": "DETERMINISTIC",
         }
+    # show lines A-B of FILE
+    m = re.search(
+        r'^\s*show\s+lines?\s+(\d+)\s*[-–]\s*(\d+)\s+of\s+(.+)$',
+        tl
+    )
+    if m:
+        a = int(m.group(1))
+        b = int(m.group(2))
+        path = (m.group(3) or "").strip().strip('"').strip("'")
+
+        if a < 1:
+            a = 1
+        if b < a:
+            a, b = b, a
+
+        n_lines = min(400, b - a + 1)
+
+        return {
+            "goal": f"show lines {a}-{b} of {path}",
+            "plan": ["Open a safe, bounded snippet of the file"],
+            "action": {
+                "type": "TOOL",
+                "content": f'files_open_snippet("{path}", {a}, {n_lines})'
+            },
+            "risk": "SAFE",
+            "confidence": 0.95,
+            "route": "DETERMINISTIC",
+        }
 
     # B) "search repo for X" / "search project for X" / "grep X"
     m = re.search(r'\b(search|grep)\s+(repo|repository|project|codebase|code)\s+(for\s+)?(.+)$', t, flags=re.IGNORECASE)
