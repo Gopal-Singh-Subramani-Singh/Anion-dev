@@ -228,6 +228,61 @@ class ActivityRow:
     event: str = ""
     meta: str = ""
 
+class PinnedModel(QAbstractListModel):
+    PathRole = Qt.UserRole + 1
+    TitleRole = Qt.UserRole + 2
+
+    def __init__(self):
+        super().__init__()
+        self._items = []  # [{"path": "...", "title":"..."}]
+
+    def roleNames(self):
+        return {
+            self.PathRole: b"path",
+            self.TitleRole: b"title",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role):
+        if not index.isValid():
+            return None
+        item = self._items[index.row()]
+        if role == self.PathRole:
+            return item.get("path", "")
+        if role == self.TitleRole:
+            return item.get("title", item.get("path", ""))
+        return None
+
+    def items(self):
+        return list(self._items)
+
+    def add(self, path: str):
+        path = (path or "").strip()
+        if not path:
+            return
+        # de-dupe
+        for it in self._items:
+            if it.get("path") == path:
+                return
+        self.beginInsertRows(QModelIndex(), len(self._items), len(self._items))
+        self._items.append({"path": path, "title": os.path.basename(path) or path})
+        self.endInsertRows()
+
+    def removeAt(self, idx: int):
+        if idx < 0 or idx >= len(self._items):
+            return
+        self.beginRemoveRows(QModelIndex(), idx, idx)
+        self._items.pop(idx)
+        self.endRemoveRows()
+
+    def clear(self):
+        if not self._items:
+            return
+        self.beginResetModel()
+        self._items = []
+        self.endResetModel()
 
 class ActivityModel(QAbstractListModel):
     TimestampRole = Qt.UserRole + 1
@@ -329,6 +384,7 @@ class AnionBackend(QObject):
     intentTextChanged = Signal()
     selectedPathChanged = Signal()
     errorToast = Signal(str)
+    pinnedModelChanged = Signal()
 
 
     def __init__(self, sock_path: str = DEFAULT_SOCK) -> None:
@@ -380,6 +436,8 @@ class AnionBackend(QObject):
         self._sys_timer.setInterval(1000)
         self._sys_timer.timeout.connect(self._update_system_stats)
         self._sys_timer.start()
+        self._pinned_model = PinnedModel()
+        self._max_pins = 5
 
 
     # ---------- properties ----------
@@ -391,6 +449,300 @@ class AnionBackend(QObject):
         if len(t) > 200 and t[:mid].strip() == t[mid:].strip():
             return t[:mid].strip()
         return t
+    def _extract_symbol(self, q: str) -> str:
+        import re
+        q = (q or "").strip()
+        # main(), def main, function main, class Foo, Foo()
+        m = re.search(r"\b(main)\s*\(\s*\)", q, flags=re.I)
+        if m: return "main"
+        m = re.search(r"\bdef\s+([A-Za-z_][A-Za-z0-9_]*)\b", q)
+        if m: return m.group(1)
+        m = re.search(r"\bclass\s+([A-Za-z_][A-Za-z0-9_]*)\b", q)
+        if m: return m.group(1)
+        m = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", q)
+        # weak fallback: only if query contains "function" or "class"
+        if m and re.search(r"\b(function|method|class)\b", q, flags=re.I):
+            return m.group(1)
+        return ""
+    def _extract_symbol_from_question(self, q: str) -> str:
+        """
+        Extract a likely python symbol the user is asking about.
+        Supports: `foo`, foo(), "foo", function foo, class Foo, _private_name.
+        """
+        import re
+        q = (q or "").strip()
+
+        # backticks: `symbol`
+        m = re.search(r"`([A-Za-z_][A-Za-z0-9_]*)`", q)
+        if m:
+            return m.group(1)
+
+        # quotes: "symbol" / 'symbol'
+        m = re.search(r"['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]", q)
+        if m:
+            return m.group(1)
+
+        # symbol(...)
+        m = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", q)
+        if m:
+            return m.group(1)
+
+        # "function foo" / "method foo" / "class Foo"
+        m = re.search(r"\b(function|method|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b", q, flags=re.I)
+        if m:
+            return m.group(2)
+
+        # private-ish: _maybe_handle_remove_intent
+        m = re.search(r"\b(_[A-Za-z_][A-Za-z0-9_]*)\b", q)
+        if m:
+            return m.group(1)
+
+        return ""
+    def _find_def_line(self, path: str, name: str, max_scan: int = 4500, chunk: int = 450) -> int:
+        import re
+        pat = re.compile(rf"^\s*def\s+{re.escape(name)}\s*\(", re.M)
+        start = 1
+        while start <= max_scan:
+            r = self._call("files_open_snippet", {"path": path, "start_line": start, "n_lines": chunk}, timeout=6.0)
+            if not r.get("ok"):
+                return -1
+            d = r.get("data") or {}
+            txt = d.get("text") or ""
+            if not txt:
+                return -1
+            m = pat.search(txt)
+            if m:
+                # compute absolute line number
+                rel = txt[:m.start()].count("\n")
+                return start + rel
+            start += chunk
+        return -1
+
+    def _fetch_anchor(self, path: str, center_line: int, before: int = 120, n_lines: int = 260) -> str:
+        start = max(1, int(center_line) - int(before))
+        r = self._call("files_open_snippet", {"path": path, "start_line": start, "n_lines": n_lines}, timeout=6.0)
+        if not r.get("ok"):
+            return ""
+        d = r.get("data") or {}
+        return f"{d.get('path', path)} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n{d.get('text','')}"
+
+    def _find_symbol_block_in_file(self, path: str, symbol: str,
+                                   *, max_scan_lines: int = 5000,
+                                   chunk_lines: int = 420,
+                                   context_before: int = 40,
+                                   context_after: int = 260) -> dict:
+        """
+        Deterministically find a python def/class block for `symbol` by scanning the file in chunks.
+        Returns dict with:
+          { "found": bool, "path": str, "start_line": int, "end_line": int, "text": str, "kind": "def"/"class"/"" }
+        """
+        import re
+        path = (path or "").strip()
+        symbol = (symbol or "").strip()
+        if not path or not symbol:
+            return {"found": False, "path": path, "start_line": 0, "end_line": 0, "text": "", "kind": ""}
+
+        # Regex: def symbol(... or class Symbol(...
+        pat = re.compile(rf"^\s*(def|class)\s+{re.escape(symbol)}\b")
+
+        # Scan chunks starting at 1, 1+chunk, ...
+        start = 1
+        while start <= max_scan_lines:
+            r = self._call("files_open_snippet",
+                           {"path": path, "start_line": start, "n_lines": chunk_lines},
+                           timeout=6.0)
+            if not r.get("ok"):
+                break
+
+            d = r.get("data") or {}
+            txt = d.get("text") or ""
+            if not txt:
+                break
+
+            lines = txt.splitlines()
+            hit_rel = -1
+            hit_kind = ""
+            for i, ln in enumerate(lines):
+                m = pat.match(ln)
+                if m:
+                    hit_rel = i  # 0-based within chunk
+                    hit_kind = m.group(1)
+                    break
+
+            if hit_rel != -1:
+                abs_line = int(d.get("start_line", start)) + hit_rel
+
+                # Open a nicer bounded context around the def/class line
+                open_start = max(1, abs_line - context_before)
+                open_n = context_before + context_after
+
+                r2 = self._call("files_open_snippet",
+                                {"path": path, "start_line": open_start, "n_lines": open_n},
+                                timeout=7.0)
+                if not r2.get("ok"):
+                    return {"found": True, "path": path, "start_line": abs_line, "end_line": abs_line,
+                            "text": f"{path} (found {hit_kind} {symbol} at line {abs_line}, but snippet open failed)",
+                            "kind": hit_kind}
+
+                d2 = r2.get("data") or {}
+                return {
+                    "found": True,
+                    "path": d2.get("path") or path,
+                    "start_line": int(d2.get("start_line", open_start)),
+                    "end_line": int(d2.get("end_line", open_start + open_n - 1)),
+                    "text": d2.get("text") or "",
+                    "kind": hit_kind
+                }
+
+            # next chunk
+            start += chunk_lines
+
+        return {"found": False, "path": path, "start_line": 0, "end_line": 0, "text": "", "kind": ""}
+    def _expand_symbol_from_pins(self, user_q: str) -> dict:
+        """
+        Try to expand a symbol definition from pinned files.
+        Returns the same dict as _find_symbol_block_in_file.
+        """
+        symbol = self._extract_symbol_from_question(user_q)
+        if not symbol:
+            return {"found": False, "path": "", "start_line": 0, "end_line": 0, "text": "", "kind": ""}
+
+        items = []
+        try:
+            if hasattr(self, "_pinned_model"):
+                items = self._pinned_model.items()
+            elif hasattr(self, "pinnedModel") and hasattr(self.pinnedModel, "items"):
+                items = self.pinnedModel.items()
+        except Exception:
+            items = []
+
+        for it in (items or [])[:5]:
+            p = (it.get("path") or "").strip()
+            if not p:
+                continue
+            block = self._find_symbol_block_in_file(p, symbol)
+            if block.get("found"):
+                # attach symbol for convenience
+                block["symbol"] = symbol
+                return block
+
+        return {"found": False, "path": "", "start_line": 0, "end_line": 0, "text": "", "kind": "", "symbol": symbol}
+    def _find_def_line(self, path: str, name: str, max_scan: int = 20000, chunk: int = 400) -> int:
+        import re
+        start = 1
+        pat = re.compile(rf"^\s*(def|class)\s+{re.escape(name)}\b", re.M)
+        while start <= max_scan:
+            r = self._call("files_open_snippet", {"path": path, "start_line": start, "n_lines": chunk}, timeout=6.0)
+            if not r.get("ok"):
+                return -1
+            txt = (r.get("data") or {}).get("text") or ""
+            if not txt:
+                return -1
+            m = pat.search(txt)
+            if m:
+                # compute absolute line: count newlines before match plus start
+                rel_line = txt[:m.start()].count("\n")
+                return start + rel_line
+            start += chunk
+        return -1
+
+    def _find_def_line(self, text: str, symbol: str) -> int:
+        if not text or not symbol:
+            return -1
+        import re
+        lines = text.splitlines()
+        pat = re.compile(rf"^\s*(def|class)\s+{re.escape(symbol)}\b")
+        for i, ln in enumerate(lines, start=1):
+            if pat.search(ln):
+                return i
+        return -1
+    def _get_pinned_context_smart(self, user_q: str) -> str:
+        items = self._pinned_model.items() if hasattr(self, "_pinned_model") else []
+        if not items:
+            return ""
+        blocks = []
+        for it in items[:5]:
+            p = (it.get("path") or "").strip()
+            if not p:
+                continue
+            blocks.append(self._smart_file_context(p, user_q))
+        return "\n\n---\n\n".join([b for b in blocks if b]).strip()
+
+    def _smart_file_context(self, path: str, user_q: str) -> str:
+        path = (path or "").strip()
+        if not path:
+            return ""
+
+        # binaries: metadata only
+        ext = (os.path.splitext(path)[1] or "").lower()
+        if ext in BINARY_EXTS:
+            try:
+                st = os.stat(path)
+                mtype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+                return (
+                    f"{path} (binary)\n"
+                    f"Type: {mtype}\n"
+                    f"Size: {_human_size(int(st.st_size))}\n"
+                )
+            except Exception:
+                return f"{path} (binary)\n"
+
+        # 1) top snippet (docstring/imports/overview)
+        top = self._call("files_open_snippet", {"path": path, "start_line": 1, "n_lines": 260}, timeout=5.0)
+        if not top.get("ok"):
+            return f"{path}\n(snippet failed)\n"
+        dtop = top.get("data") or {}
+        top_text = dtop.get("text") or ""
+
+        # 2) outline (lightweight)
+        outline = []
+        for ln in top_text.splitlines():
+            s = ln.strip()
+            if s.startswith("def ") or s.startswith("class "):
+                outline.append(s.split(":")[0].strip())
+        outline_txt = "\n".join(outline[:40])
+
+        # 3) symbol-targeted snippet if needed
+        symbol = self._extract_symbol(user_q)
+        extra_block = ""
+        if symbol:
+            # try locate symbol within top snippet first
+            rel = self._find_def_line(top_text, symbol)
+            if rel != -1:
+                # convert to absolute line
+                abs_line = int(dtop.get("start_line", 1)) + rel - 1
+            else:
+                # fallback: keyword search for symbol in file index, then open around first hit
+                # (cheap: search in file database)
+                sr = self._call("files_search", {"query": f"{symbol}", "k": 8, "mode": "keyword"}, timeout=4.0)
+                abs_line = -1
+                if sr.get("ok"):
+                    rows = (sr.get("data") or {}).get("rows") or []
+                    for r in rows:
+                        if (r.get("path") or "") == path:
+                            # we don't get line numbers from search, so just open later chunk
+                            abs_line = 300
+                            break
+
+            if abs_line != -1:
+                start = max(1, abs_line - 80)
+                ex = self._call("files_open_snippet", {"path": path, "start_line": start, "n_lines": 260}, timeout=5.0)
+                if ex.get("ok"):
+                    dex = ex.get("data") or {}
+                    extra_block = (
+                        f"\n\n[Targeted snippet for '{symbol}']\n"
+                        f"{dex.get('path','')} (lines {dex.get('start_line','?')}-{dex.get('end_line','?')})\n"
+                        f"{dex.get('text','')}"
+                    )
+
+        return (
+            f"{dtop.get('path', path)} (lines {dtop.get('start_line','?')}-{dtop.get('end_line','?')})\n"
+            f"{top_text}\n"
+            f"\n[Outline]\n{outline_txt if outline_txt else '(no defs/classes found in top snippet)'}"
+            f"{extra_block}"
+        ).strip()
+
+
     def _update_system_stats(self):
         # CPU
         cpu = psutil.cpu_percent(interval=None)
@@ -450,6 +802,51 @@ class AnionBackend(QObject):
             - What is likely important (based on signals + recent_activity)
             - One “next step” suggestion
             """
+    def _extract_symbol(self, q: str) -> str:
+        import re
+        q = (q or "").strip()
+        m = re.search(r"\b_?[A-Za-z_][A-Za-z0-9_]*\b", q)
+        return m.group(0) if m else ""
+    def _find_symbol_in_pinned(self, symbol: str) -> str:
+        if not symbol:
+            return ""
+
+        items = self._pinned_model.items()
+        for it in items:
+            path = it.get("path")
+            if not path:
+                continue
+
+            # search for symbol in file
+            sr = self._call(
+                "files_search",
+                {"query": symbol, "k": 5, "mode": "keyword"},
+                timeout=4.0,
+            )
+            if not sr.get("ok"):
+                continue
+
+            rows = (sr.get("data") or {}).get("rows") or []
+            for r in rows:
+                if r.get("path") != path:
+                    continue
+
+                # open around match
+                osn = self._call(
+                    "files_open_snippet",
+                    {"path": path, "start_line": 1, "n_lines": 500},
+                    timeout=5.0,
+                )
+                if osn.get("ok"):
+                    d = osn.get("data") or {}
+                    text = d.get("text") or ""
+                    if symbol in text:
+                        return (
+                            f"{d.get('path')} (lines {d.get('start_line')}-{d.get('end_line')})\n"
+                            + text
+                        )
+        return ""
+
 
     def _ollama_keepalive(self, model: str, keep_alive: int, prompt: str = "ok") -> None:
         """
@@ -474,10 +871,10 @@ class AnionBackend(QObject):
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
 
         # best-effort: don't crash switch if this fails
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with urllib.request.urlopen(req, timeout=600) as r:
             r.read()
 
-    def _ollama_generate_text(self, prompt: str, model: str, num_predict: int = 300) -> str:
+    def _ollama_generate_text(self, prompt: str, model: str, num_predict: int = 500) -> str:
         """Normal text generation (for AI summary / chat)."""
         import json, urllib.request, urllib.error
 
@@ -497,7 +894,7 @@ class AnionBackend(QObject):
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
 
         try:
-            with urllib.request.urlopen(req, timeout=180) as r:
+            with urllib.request.urlopen(req, timeout=600) as r:
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
             return (data.get("response") or "").strip()
         except urllib.error.HTTPError as e:
@@ -535,7 +932,7 @@ class AnionBackend(QObject):
 
         # best-effort; ignore errors here (switch still can proceed)
         try:
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with urllib.request.urlopen(req, timeout=600) as r:
                 r.read()
         except Exception:
             pass
@@ -559,7 +956,7 @@ class AnionBackend(QObject):
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with urllib.request.urlopen(req, timeout=600) as r:
                 data = json.loads(r.read().decode("utf-8"))
             return (data.get("response") or "").strip()
         except Exception as e:
@@ -685,6 +1082,42 @@ class AnionBackend(QObject):
             if os.path.isdir(p):
                 return p
         return ""
+    def _get_pinned_context(self, max_lines_per_file: int = 200) -> str:
+        items = self.pinnedModel.items()
+        if not items:
+            return ""
+
+        blocks = []
+        for it in items[: self._max_pins]:
+            path = (it.get("path") or "").strip()
+            if not path:
+                continue
+
+            ext = (os.path.splitext(path)[1] or "").lower()
+            if ext in BINARY_EXTS:
+                try:
+                    st = os.stat(path)
+                    mtype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+                    blocks.append(
+                        f"{path} (binary)\n"
+                        f"Type: {mtype}\n"
+                        f"Size: {_human_size(int(st.st_size))}\n"
+                    )
+                except Exception:
+                    blocks.append(f"{path} (binary)\n")
+                continue
+
+            r = self._call("files_open_snippet", {"path": path, "start_line": 1, "n_lines": max_lines_per_file}, timeout=4.5)
+            if not r.get("ok"):
+                blocks.append(f"{path}\n(snippet failed)\n")
+                continue
+            d = r.get("data") or {}
+            blocks.append(
+                f"{d.get('path','')} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n"
+                f"{d.get('text','')}"
+            )
+
+        return "\n\n---\n\n".join(blocks).strip()
 
     def _build_ai_context(self, user_q: str) -> str:
         parts = []
@@ -766,7 +1199,7 @@ class AnionBackend(QObject):
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
 
         try:
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with urllib.request.urlopen(req, timeout=600) as r:
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
             return (data.get("response") or "").strip()
 
@@ -781,6 +1214,185 @@ class AnionBackend(QObject):
         except Exception as e:
             return f"__ERR_AI__: {type(e).__name__}: {e}"
 
+    # ----- backend.py (inside AnionBackend) -----
+    def _wants_file_overview(self, q: str) -> bool:
+        ql = (q or "").strip().lower()
+        triggers = [
+            "what does this file do",
+            "what does the file do",
+            "what does this module do",
+            "explain this file",
+            "file overview",
+            "summarize this file",
+            "responsibility of this file",
+            "what is this file responsible for",
+            "what does aniond.py do",
+        ]
+        return any(t in ql for t in triggers)
+
+    def _fetch_file_header(self, path: str, n_lines: int = 260) -> dict:
+        r = self._call("files_open_snippet", {"path": path, "start_line": 1, "n_lines": n_lines}, timeout=6.0)
+        if not r.get("ok"):
+            return {"ok": False, "error": r.get("error") or "files_open_snippet failed"}
+        return {"ok": True, "data": r.get("data") or {}}
+
+    def _build_file_outline(self, path: str, max_scan_lines: int = 2200, chunk_lines: int = 420) -> dict:
+        import re
+        classes = []
+        funcs = []
+        seen_c = set()
+        seen_f = set()
+
+        start = 1
+        while start <= max_scan_lines:
+            r = self._call("files_open_snippet", {"path": path, "start_line": start, "n_lines": chunk_lines}, timeout=6.0)
+            if not r.get("ok"):
+                break
+            d = r.get("data") or {}
+            txt = d.get("text") or ""
+            if not txt:
+                break
+
+            for ln in txt.splitlines():
+                m = re.match(r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)\b", ln)
+                if m:
+                    name = m.group(1)
+                    if name not in seen_c:
+                        seen_c.add(name)
+                        classes.append(name)
+                        continue
+
+                m = re.match(r"^\s*def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", ln)
+                if m:
+                    name = m.group(1)
+                    if name not in seen_f:
+                        seen_f.add(name)
+                        funcs.append(name)
+
+            # stop early if we have enough
+            if len(classes) >= 14 and len(funcs) >= 18:
+                break
+
+            start += chunk_lines
+
+        return {"classes": classes[:14], "functions": funcs[:18], "scanned": min(max_scan_lines, start + chunk_lines)}
+
+    def _infer_file_signals(self, header_text: str) -> list[str]:
+        t = (header_text or "").lower()
+        signals = []
+        checks = [
+            ("daemon", ["daemon", "service", "systemctl"]),
+            ("ipc/socket", ["socket", "unix", "sock_path"]),
+            ("rpc/ops", ["op", "dispatch", "handler", "rpc"]),
+            ("policy/safety", ["policy", "deny", "allow", "risk"]),
+            ("context/ct", ["context", "events", "summaries", "sqlite"]),
+            ("filesystem/fs", ["files_search", "files_open_snippet", "index_roots"]),
+            ("ui integration", ["qml", "pyside", "qt", "tkinter"]),
+            ("ollama/llm", ["ollama", "11434", "llm", "model"]),
+        ]
+        for label, words in checks:
+            if any(w in t for w in words):
+                signals.append(label)
+        return signals[:8]
+
+    def _render_file_summary(self, path: str, meta: dict, outline: dict, signals: list[str], header_block: str) -> str:
+        import os, mimetypes
+        try:
+            st = os.stat(path)
+            size = st.st_size
+        except Exception:
+            size = None
+        is_large = size is not None and size > 20_000  # ~20KB threshold
+        mtype = mimetypes.guess_type(path)[0] or "unknown"
+        lines = []
+        lines.append(f"File summary for: {path}")
+        lines.append("")
+        lines.append(f"Type: {mtype}")
+        if size is not None:
+            lines.append(f"Size: {size} bytes")
+        if signals:
+            lines.append(f"Signals: {', '.join(signals)}")
+        lines.append("")
+
+        cls = outline.get("classes") or []
+        fn = outline.get("functions") or []
+        lines.append("Outline:")
+        lines.append(f"  Classes ({len(cls)}): " + (", ".join(cls) if cls else "(none found)"))
+        lines.append(f"  Functions ({len(fn)}): " + (", ".join(fn) if fn else "(none found)"))
+        lines.append("")
+        lines.append("Header (bounded snippet):")
+        lines.append(header_block if header_block else "(no header snippet)")
+        return "\n".join(lines)
+
+
+    def _search_symbol_locations(self, symbol: str, k: int = 12) -> list[dict]:
+        """
+        Deterministic search for files likely defining the symbol.
+        Uses files_search keyword first (fast).
+        Returns list of hit dicts (path, score, lane, text maybe empty).
+        """
+        symbol = (symbol or "").strip()
+        if not symbol:
+            return []
+
+        # 1) try keyword looking for "def symbol" and name occurrences
+        qlist = [f"def {symbol}", f"class {symbol}", symbol]
+        seen = {}
+        out = []
+
+        for q in qlist:
+            try:
+                resp = self._call("files_search", {"query": q, "k": k, "mode": "keyword"}, timeout=4.0)
+            except Exception:
+                continue
+            if not resp.get("ok"):
+                continue
+            rows = (resp.get("data") or {}).get("rows") or (resp.get("data") or {}).get("results") or []
+            for r in rows:
+                p = (r.get("path") or "").strip()
+                if not p or p in seen:
+                    continue
+                seen[p] = True
+                out.append(r)
+                if len(out) >= k:
+                    return out
+        return out
+
+
+    def _present_symbol_search_results(self, symbol: str, hits: list[dict]) -> None:
+        """
+        Populate UI with search results for a symbol and a short deterministic preview message
+        suggesting the user pin/open one of them. This is used when symbol not found in pinned files.
+        """
+        # populate results list (so user can click a file)
+        self.resultsModel.set_items(hits or [])
+        self._set_status(f"Search hits: {len(hits)}")
+
+        if hits:
+            # build deterministic preview text giving first few candidates
+            lines = [f"Symbol '{symbol}' not found in pinned files. Possible locations (click to preview / pin):"]
+            for i, h in enumerate(hits[:8]):
+                p = h.get("path") or "<unknown>"
+                lane = h.get("lane") or ""
+                score = float(h.get("score") or 0.0)
+                lines.append(f"{i+1}. {p}  [{lane}]  score={score:.2f}")
+            lines.append("\nTip: Select a result and press 'Pin Selected' or click Open to view snippet.")
+            self._set_preview("\n".join(lines))
+            # auto-select first result for convenience (but don't open snippet yet)
+            first_path = (hits[0].get("path") or "").strip()
+            if first_path:
+                self._set_selected_path(first_path)
+        else:
+            # deterministic fallback message
+            self._set_preview(
+                f"Symbol '{symbol}' was not found in pinned files or by a quick search.\n\n"
+                "Try:\n"
+                "- Expand search roots (Settings)\n"
+                "- Pin the file you believe defines this symbol\n"
+                "- Ask: 'where is <symbol> defined?' to run a broader search"
+            )
+            self._set_selected_path("")
+            self._set_status("Ready")
 
     def _set_status(self, s: str) -> None:
         if s != self._status:
@@ -857,11 +1469,14 @@ class AnionBackend(QObject):
     @Property(bool, notify=systemStatsChanged)
     def hasBattery(self):
         return self._has_battery
+    @Property(QObject, notify=pinnedModelChanged)
+    def pinnedModel(self):
+        return self._pinned_model
 
 
     # ---------- daemon calls ----------
     def _call(self, op: str, payload: Dict[str, Any], timeout: float = 3.0) -> Dict[str, Any]:
-        return daemon_call(op, payload, sock_path=self.sock_path, timeout=timeout)
+        return daemon_call(op, payload, sock_path=self.sock_path, timeout=600)
 
     def _ping_and_start(self) -> None:
         def fn():
@@ -916,6 +1531,26 @@ class AnionBackend(QObject):
             return
         folder = p if os.path.isdir(p) else (os.path.dirname(p) or ".")
         self._xdg_open(folder)
+    @Slot()
+    def pinSelected(self):
+        p = (self._selected_path or "").strip()
+        if not p:
+            self.errorToast.emit("No file selected to pin")
+            return
+        if self._pinned_model.rowCount() >= self._max_pins:
+            self.errorToast.emit(f"Pin limit: {self._max_pins}")
+            return
+        self._pinned_model.add(p)
+        self.errorToast.emit(f"Pinned: {os.path.basename(p) or p}")
+
+    @Slot(int)
+    def unpinAt(self, idx: int):
+        self._pinned_model.removeAt(idx)
+
+    @Slot()
+    def clearPins(self):
+        self._pinned_model.clear()
+
 
     @Slot(str)
     def searchFiles(self, query: str) -> None:
@@ -1004,6 +1639,38 @@ class AnionBackend(QObject):
 
         self._start_worker(fn, done, err)
 
+    @Slot(int)
+    def openPinnedAt(self, index: int) -> None:
+        items = self.pinnedModel.items()
+        if index < 0 or index >= len(items):
+            return
+        path = (items[index].get("path") or "").strip()
+        if not path:
+            return
+
+        # show snippet in Preview panel (read-only)
+        self._set_selected_path(path)
+        self._set_status("Opening snippet…")
+
+        def fn():
+            return self._call("files_open_snippet", {"path": path, "start_line": 1, "n_lines": 220}, timeout=4.0)
+
+        def done(resp):
+            if not resp.get("ok"):
+                self.errorToast.emit(resp.get("error") or "open snippet failed")
+                self._set_status("Ready")
+                return
+            d = resp.get("data") or {}
+            header = f"{d.get('path','')}  (lines {d.get('start_line','?')}-{d.get('end_line','?')})"
+            txt = d.get("text") or ""
+            self._set_preview(header + "\n\n" + txt)
+            self._set_status("Ready")
+
+        def err(msg):
+            self.errorToast.emit(msg)
+            self._set_status("Ready")
+
+        self._start_worker(fn, done, err)
 
     @Slot(int)
     def openResultAt(self, index: int) -> None:
@@ -1094,6 +1761,182 @@ class AnionBackend(QObject):
         if not t:
             return
 
+        import os
+        import re
+        from typing import Dict, Any, List, Tuple
+
+        # ----------------------------
+        # Import-question detector
+        # ----------------------------
+        def _extract_import_module(q: str) -> str:
+            if not q:
+                return ""
+            q = q.strip()
+
+            patterns = [
+                r"\bwhich\s+file\s+imports?\s+([A-Za-z0-9_\.]+)\b",
+                r"\bwhere\s+is\s+([A-Za-z0-9_\.]+)\s+imported\b",
+                r"\bfind\s+imports?\s+of\s+([A-Za-z0-9_\.]+)\b",
+                r"\bimports?\s+([A-Za-z0-9_\.]+)\b",
+            ]
+            for pat in patterns:
+                m = re.search(pat, q, flags=re.I)
+                if m:
+                    return (m.group(1) or "").strip()
+
+            # fallback: single token like "watchdog"
+            if re.fullmatch(r"[A-Za-z0-9_\.]+", q):
+                return q.strip()
+            return ""
+
+        def _find_import_lines(snippet_text: str, mod: str) -> List[Tuple[int, str]]:
+            """
+            Return list of (line_index_1based_in_snippet, line_text) where import appears.
+            We scan for:
+              - import mod
+              - from mod import
+            """
+            out = []
+            if not snippet_text:
+                return out
+            # simple containment checks; robust enough for MVP
+            pat1 = re.compile(rf"^\s*import\s+{re.escape(mod)}(\s|$|,)", re.I)
+            pat2 = re.compile(rf"^\s*from\s+{re.escape(mod)}\s+import\s+", re.I)
+            for i, ln in enumerate(snippet_text.splitlines(), start=1):
+                if pat1.search(ln) or pat2.search(ln):
+                    out.append((i, ln.strip()))
+            return out
+
+        mod = _extract_import_module(t)
+
+        # ----------------------------
+        # NEW: deterministic handler for import queries
+        # ----------------------------
+        if mod:
+            self._set_status(f"Searching imports of {mod}…")
+
+            # Prefer exact import patterns; then fallback to module token
+            queries = [
+                f"import {mod}",
+                f"from {mod} import",
+                mod,
+            ]
+
+            def fn_import():
+                # Step 1: get candidate files
+                hits = []
+                for qx in queries:
+                    r = self._call("files_search", {"query": qx, "k": 60, "mode": "keyword"}, timeout=6.0)
+                    if r.get("ok"):
+                        rows = (r.get("data") or {}).get("rows") or (r.get("data") or {}).get("results") or []
+                        if rows:
+                            hits = rows
+                            break
+
+                # Step 2: if still nothing, try hybrid
+                if not hits:
+                    r2 = self._call("files_search", {"query": mod, "k": 60, "mode": "hybrid"}, timeout=8.0)
+                    if r2.get("ok"):
+                        hits = (r2.get("data") or {}).get("rows") or (r2.get("data") or {}).get("results") or []
+
+                # Step 3: open snippets for top N and locate import lines
+                locations = []  # list of dicts: {path, matches:[(abs_line, text)]}
+                # Limit to avoid UI freeze; keep safe + fast
+                top = hits[:12]
+
+                for row in top:
+                    path = (row.get("path") or "").strip()
+                    if not path:
+                        continue
+                    # open first 260 lines (imports are usually near top)
+                    osn = self._call(
+                        "files_open_snippet",
+                        {"path": path, "start_line": 1, "n_lines": 260},
+                        timeout=4.5
+                    )
+                    if not osn.get("ok"):
+                        continue
+                    d = osn.get("data") or {}
+                    txt = d.get("text") or ""
+                    start_line = int(d.get("start_line") or 1)
+
+                    matches = _find_import_lines(txt, mod)
+                    if matches:
+                        abs_matches = [(start_line + (i - 1), line) for (i, line) in matches]
+                        locations.append({"path": path, "matches": abs_matches})
+
+                return {"hits": hits, "locations": locations}
+
+            def done_import(res: Dict[str, Any]):
+                hits = res.get("hits") or []
+                locations = res.get("locations") or []
+
+                # Always populate list if we have candidates
+                self.resultsModel.set_items(hits or [])
+                self._set_status(f"Results: {len(hits)}")
+
+                # If we found actual import matches, show a grounded answer in Preview
+                if locations:
+                    lines = [f"Import locations for: {mod}", ""]
+                    for loc in locations[:10]:
+                        p = loc.get("path") or ""
+                        ms = loc.get("matches") or []
+                        for (lnum, ltxt) in ms[:5]:
+                            lines.append(f"- {p}:{lnum}  {ltxt}")
+                    if len(locations) > 10:
+                        lines.append(f"\n(+ {len(locations) - 10} more files)")
+
+                    self._set_preview("\n".join(lines))
+
+                    # Also auto-select/open the first matched file
+                    first_path = (locations[0].get("path") or "").strip()
+                    if first_path:
+                        self._set_selected_path(first_path)
+                        # find index in hits list to open preview
+                        idx = 0
+                        for i, r in enumerate(hits):
+                            if (r.get("path") or "").strip() == first_path:
+                                idx = i
+                                break
+                        self.openResultAt(idx)
+                    self._set_status("Ready")
+                    return
+
+                # No exact import matches found inside snippets
+                if hits:
+                    # still open top file so user can inspect
+                    p0 = (hits[0].get("path") or "").strip()
+                    if p0:
+                        self._set_selected_path(p0)
+                        self.openResultAt(0)
+                    self._set_preview(
+                        f"No direct import statement for '{mod}' found in the top results.\n"
+                        f"I listed the most relevant files; open them to inspect.\n\n"
+                        f"Tip: try searching exact text: `import {mod}` or `from {mod} import`."
+                    )
+                    self._set_status("Ready")
+                    return
+
+                # Nothing at all
+                self._set_preview(
+                    f"No files found mentioning '{mod}'.\n\n"
+                    "Try:\n"
+                    f"- Ensure the folder is indexed (INDEX_ROOTS)\n"
+                    f"- Search again with a smaller token (e.g. '{mod.split('.')[0]}')\n"
+                    "- Use semantic search (Ctrl+Enter)"
+                )
+                self._set_status("Ready")
+
+            def err_import(msg: str):
+                self.errorToast.emit(msg)
+                self._set_status("Ready")
+
+            self._start_worker(fn_import, done_import, err_import)
+            return
+
+        # ----------------------------
+        # Existing intent_v1 pipeline (unchanged)
+        # ----------------------------
         self._set_status("intent_v1…")
 
         def fn():
@@ -1131,16 +1974,15 @@ class AnionBackend(QObject):
             if atype == "TOOL":
                 c = str(acontent).strip()
                 name, args = _parse_tool_call(c)
-
                 if name == "files_search":
-                    q = args[0] if len(args) >= 1 and args[0] else t
+                    qx = args[0] if len(args) >= 1 and args[0] else t
                     k = int(args[1]) if len(args) >= 2 and str(args[1]).isdigit() else 30
                     mode = args[2].strip() if len(args) >= 3 else "hybrid"
 
                     self._set_status("Searching files…")
 
                     def fn2():
-                        return self._call("files_search", {"query": q, "k": k, "mode": mode}, timeout=6.0)
+                        return self._call("files_search", {"query": qx, "k": k, "mode": mode}, timeout=6.0)
 
                     def done2(resp2: Dict[str, Any]):
                         if not resp2.get("ok"):
@@ -1152,71 +1994,88 @@ class AnionBackend(QObject):
                         summ = data2.get("summary") or {}
                         hits2 = data2.get("results") or data2.get("rows") or []
 
-                        # Always populate list if provided
+                        # Populate results list (even if empty)
                         self.resultsModel.set_items(hits2 or [])
 
-                        # --- Folder summary path (terminal-like + AI summary) ---
+                        # Folder summary path (terminal-like + AI summary)
                         if summ:
                             base = self._render_folder_summary(summ)
                             self._set_preview(base)
                             self._set_selected_path((summ.get("path") or "").strip())
                             self._set_status("Ready")
 
-                            # Optional grounded AI summary (same behavior as terminal1)
                             if os.environ.get("ANION_FS_AI_SUMMARY", "1") == "1":
                                 self._set_status("AI summary…")
-                                model = self._current_model or os.environ.get("ANION_LLM_MODEL", "")
-                            
+                                # Choose model (prefer UI-selected, fallback to env)
+                                model = (self._current_model or "").strip() or os.environ.get("ANION_LLM_MODEL", "")
 
                                 def fn_ai():
-                                    model = (self._current_model or "").strip()
-
-                                    # 🚫 BLOCK embedding-only models (e.g. nomic-embed-text)
-                                    if model in getattr(self, "_embed_models", []):
-                                        raise RuntimeError(
-                                            "Current model is embedding-only (e.g. nomic-embed-text). "
-                                            "Select a language model to generate AI summaries."
-                                        )
+                                    model2 = (self._current_model or "").strip() or os.environ.get("ANION_LLM_MODEL", "")
+                                    if model2 in getattr(self, "_embed_models", []):
+                                        # Embedding-only: raise so err_ai handles it gracefully
+                                        raise RuntimeError("Current model is embedding-only. Select an LLM for AI summaries.")
 
                                     prompt = self._build_grounded_fs_prompt(summ)
-                                    ai_text = self._ollama_generate_text(prompt, model)
-                                    ai_text = self._dedupe_repeat_blocks(ai_text)
 
-                                    # keep only bullet lines like terminal
+                                    # Decide short vs long form based on user's query intent (t from outer scope)
+                                    user_q = (t or "").strip().lower()
+                                    long_form = any(k in user_q for k in [
+                                        "explain", "describe", "break down", "walk me through",
+                                        "what does", "how does", "why does", "tell me about"
+                                    ])
+
+                                    # Generate text (same generator; we will format differently)
+                                    ai_text = self._ollama_generate_text(prompt, model2)
                                     ai_text = self._dedupe_repeat_blocks(ai_text or "")
+
+                                    if long_form:
+                                        # Return raw long-form (no bullet filtering)
+                                        return ai_text.strip()
+
+                                    # Default: short bullet summary — try to extract bullets
                                     bullets = [ln.strip() for ln in ai_text.splitlines() if ln.strip().startswith("-")]
-
                                     if not bullets:
-                                        # Fallback: take first non-empty lines and bulletize them
                                         raw = [ln.strip() for ln in ai_text.splitlines() if ln.strip()]
-                                        raw = raw[:8]
+                                        raw = raw[:12]
                                         bullets = [f"- {ln.lstrip('-').strip()}" for ln in raw]
-
-                                    return "\n".join(bullets[:8]).strip()
-
-
+                                    return "\n".join(bullets[:12]).strip()
 
                                 def done_ai(ai_text: str):
                                     if not ai_text:
                                         ai_text = "(no AI summary)"
-                                    if ai_text.startswith("__ERR_AI__"):
+
+                                    # Inspect user intent again to format nicely
+                                    user_q = (t or "").strip().lower()
+                                    long_form = any(k in user_q for k in [
+                                        "explain", "describe", "break down", "walk me through",
+                                        "what does", "how does", "why does", "tell me about"
+                                    ])
+
+                                    if isinstance(ai_text, str) and ai_text.startswith("__ERR_AI__"):
                                         merged = base + "\n\nAI Summary: " + ai_text
                                     else:
-                                        merged = base + "\n\nAI Summary (grounded):\n" + "\n".join(
-                                            [f"  {ln}" for ln in ai_text.splitlines()]
-                                        )
+                                        if long_form:
+                                            # Show as a full grounded answer (preserve paragraphs)
+                                            merged = base + "\n\nAI Answer (grounded):\n\n" + (ai_text or "").strip()
+                                        else:
+                                            # Show as bullets (indent for readability)
+                                            merged = base + "\n\nAI Summary (grounded):\n" + "\n".join(
+                                                [f"  {ln}" for ln in (ai_text or "").splitlines()]
+                                            )
                                     self._set_preview(merged)
                                     self._set_status("Ready")
 
                                 def err_ai(msg: str):
+                                    # If embedding-only or other error, show it inline
                                     self._set_preview(base + f"\n\nAI Summary: __ERR_AI__: {msg}")
                                     self._set_status("Ready")
 
+                                # start AI worker
                                 self._start_worker(fn_ai, done_ai, err_ai)
 
                             return
 
-                        # --- Normal file results path ---
+                        # Normal file results path
                         self._set_status(f"Results: {len(hits2)}")
                         if hits2:
                             p0 = (hits2[0].get("path") or "").strip()
@@ -1277,34 +2136,332 @@ class AnionBackend(QObject):
                 self._set_status("Thinking…")
                 user_q = t
                 model = self._current_model or os.environ.get("ANION_LLM_MODEL", "")
-
                 def fn_chat():
-                    # If filename is mentioned, force a snippet for grounding
+                    import re
+
+                    # --- helpers (local, minimal) ---
+                    def _extract_symbol(q: str) -> str:
+                        """
+                        Try to extract a specific symbol the user is asking about.
+                        Examples: _maybe_handle_remove_intent, main, handleIntent, FooBar
+                        """
+                        q = (q or "").strip()
+
+                        # Prefer explicit mentions: backticks, quotes, or parentheses call style
+                        m = re.search(r"`([A-Za-z_][A-Za-z0-9_]*)`", q)
+                        if m:
+                            return m.group(1)
+                        m = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", q)  # symbol(...)
+                        if m:
+                            return m.group(1)
+
+                        # If question contains "function/method/class" take the next identifier
+                        m = re.search(r"\b(function|method|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b", q, flags=re.I)
+                        if m:
+                            return m.group(2)
+
+                        # Last resort: if it contains a "private" style name, grab it
+                        m = re.search(r"\b(_[A-Za-z_][A-Za-z0-9_]*)\b", q)
+                        if m:
+                            return m.group(1)
+
+                        return ""
+
+                    def _find_symbol_snippet_in_pins(symbol: str) -> str:
+                        """
+                        Best-effort: for each pinned file, try to find a good snippet
+                        containing the symbol (definition or usage). Keeps read-only.
+                        """
+                        if not symbol:
+                            return ""
+
+                        # Prefer real pinned list if you have it; else fall back to smart pinned ctx only.
+                        items = []
+                        try:
+                            if hasattr(self, "_pinned_model"):
+                                items = self._pinned_model.items()
+                            elif hasattr(self, "pinnedModel") and hasattr(self.pinnedModel, "items"):
+                                items = self.pinnedModel.items()
+                        except Exception:
+                            items = []
+
+                        # If we can't enumerate pins, just return nothing and rely on pinned context.
+                        if not items:
+                            return ""
+
+                        for it in items[:5]:
+                            path = (it.get("path") or "").strip()
+                            if not path:
+                                continue
+
+                            # 1) try top snippet first (cheap)
+                            top = self._call("files_open_snippet", {"path": path, "start_line": 1, "n_lines": 420}, timeout=5.0)
+                            if top.get("ok"):
+                                d = top.get("data") or {}
+                                txt = d.get("text") or ""
+                                if symbol in txt:
+                                    return (
+                                        f"{d.get('path', path)} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n"
+                                        f"{txt}"
+                                    )
+
+                            # 2) keyword search by symbol, but constrain to this file by filtering rows
+                            sr = self._call("files_search", {"query": symbol, "k": 60, "mode": "keyword"}, timeout=5.5)
+                            if not sr.get("ok"):
+                                continue
+                            rows = (sr.get("data") or {}).get("rows") or (sr.get("data") or {}).get("results") or []
+                            rows = [r for r in rows if (r.get("path") or "").strip() == path]
+
+                            if rows:
+                                # No line numbers available, so open a later chunk as well (often defs aren't at top)
+                                for start_line in (1, 250, 500, 800, 1200):
+                                    osn = self._call("files_open_snippet", {"path": path, "start_line": start_line, "n_lines": 420}, timeout=5.0)
+                                    if osn.get("ok"):
+                                        d = osn.get("data") or {}
+                                        txt = d.get("text") or ""
+                                        if symbol in txt:
+                                            return (
+                                                f"{d.get('path', path)} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n"
+                                                f"{txt}"
+                                            )
+
+                        return ""
+
+                    # --- 0) filename mention support (your existing behavior) ---
                     fname = self._extract_filename(user_q)
                     file_snip = ""
                     if fname:
-                        sr = self._call("files_search", {"query": fname, "k": 1, "mode": "name"}, timeout=3.5)
+                        sr = self._call("files_search", {"query": fname, "k": 1, "mode": "name"}, timeout=4.0)
                         if sr.get("ok"):
                             rows = (sr.get("data") or {}).get("rows") or (sr.get("data") or {}).get("results") or []
                             if rows:
-                                path = (rows[0].get("path") or "").strip()
-                                osn = self._call("files_open_snippet", {"path": path, "start_line": 1, "n_lines": 200}, timeout=3.5)
+                                path0 = (rows[0].get("path") or "").strip()
+                                osn = self._call("files_open_snippet", {"path": path0, "start_line": 1, "n_lines": 260}, timeout=5.0)
                                 if osn.get("ok"):
                                     d = osn.get("data") or {}
-                                    file_snip = f"{d.get('path','')} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n{d.get('text','')}"
+                                    file_snip = (
+                                        f"{d.get('path','')} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n"
+                                        f"{d.get('text','')}"
+                                    )
+                   
+                    # --- 1) pinned context (primary) ---
+                    pinned = self._get_pinned_context_smart(user_q)
+
+                    # NEW: Automatic symbol expansion (function/class)
+                    sym = self._expand_symbol_from_pins(user_q)
+                    symbol_name = sym.get("symbol")
+
+                    if symbol_name and not sym.get("found"):
+                        # Automatic "where is this defined?" expansion (deterministic)
+                        try:
+                            hits = self._search_symbol_locations(symbol_name, k=20)
+                        except Exception as e:
+                            hits = []
+                        # present results to UI
+                        self._present_symbol_search_results(symbol_name, hits)
+                        # do NOT call the LLM. Exit early to enforce no-guess rule.
+                        return
+
+
+
+                    symbol_ctx = ""
+                    if sym.get("found"):
+                        symbol_ctx = (
+                            f"{sym.get('path')} (lines {sym.get('start_line')}-{sym.get('end_line')})\n"
+                            f"{sym.get('text')}"
+                        )
+                    else:
+                        # keep this small; we don't want to spam
+                        sname = sym.get("symbol") or self._extract_symbol_from_question(user_q)
+                        if sname:
+                            symbol_ctx = f"(symbol '{sname}' not found in pinned files)"
+                    uq = (user_q or "").lower()
+                    wants_file_overview = any(s in uq for s in [
+                        "what does this file do", "what does the file do", "explain this file",
+                        "what is this file", "responsibility of this file", "what is this module",
+                        "what does aniond.py do"
+                    ])
+                    overview = ""
+                    pin_items = []
+                    try:
+                        if hasattr(self, "_pinned_model"):
+                            pin_items = self._pinned_model.items()
+                    except Exception:
+                        pin_items = []
+
+                    if wants_file_overview and pin_items:
+                        p0 = (pin_items[0].get("path") or "").strip()
+                        if p0:
+                            r = self._call("files_open_snippet", {"path": p0, "start_line": 1, "n_lines": 260}, timeout=6.0)
+                            if r.get("ok"):
+                                d = r.get("data") or {}
+                                overview = f"{d.get('path')} (lines {d.get('start_line')}-{d.get('end_line')})\n{d.get('text')}"
+                    if wants_file_overview and not overview:
+                        return "No pinned file content was available to answer. Pin the file first, then ask again."
+                    # 0) If user asks file overview: deterministic file summary first
+
+                    context_parts = []
+
+                    # 1) Symbol expansion (highest priority)
+                    if symbol_ctx:
+                        context_parts.append(
+                            "=== SYMBOL CONTEXT ===\n" + symbol_ctx
+                        )
+
+                    # 2) Pinned context (smart / structured)
+                    if pinned:
+                        context_parts.append(
+                            "=== PINNED CONTEXT ===\n" + pinned
+                        )
+
+                    # 3) Filename snippet (secondary)
+                    if file_snip:
+                        context_parts.append(
+                            "=== FILENAME SNIPPET ===\n" + file_snip
+                        )
+                    if overview:
+                        context_parts.append(
+                            "=== OVERVIEW ===\n" + overview
+                        )
+                    # Final verified context string
+                    context = "\n\n---\n\n".join(context_parts).strip()
+                    if not context:
+                        return (
+                            "No verified context is available to answer this question.\n\n"
+                            "Pin a file, ask about a specific symbol, or run a search (Ctrl+Enter)."
+                        )
+                    if self._wants_file_overview(user_q):
+                        
+                        pin_items = []
+                        try:
+                            if hasattr(self, "_pinned_model"):
+                                pin_items = self._pinned_model.items()
+                        except Exception:
+                            pin_items = []
+
+                        if not pin_items:
+                            return "No pinned file. Pin a file first, then ask again."
+
+                        p0 = (pin_items[0].get("path") or "").strip()
+                        if not p0:
+                            return "Pinned file path is empty. Re-pin the file."
+
+                        hdr = self._fetch_file_header(p0, n_lines=260)
+                        if not hdr.get("ok"):
+                            return f"Failed to read pinned file header: {hdr.get('error')}"
+
+
+
+                        anchors = ""
+                        # If the file is large, try to add anchor snippets
+                        try:
+                            size = os.path.getsize(p0)
+                        except Exception:
+                            size = 0
+
+                        if size > 20_000:  # ~20KB threshold for "large file"
+                            # Anchor 1: handle_request
+                            ln = self._find_def_line(p0, "handle_request")
+                            if ln > 0:
+                                anchors += "\n[handle_request]\n" + self._fetch_anchor(p0, ln)
+
+                            # Anchor 2: main / serve_forever
+                            ln = self._find_def_line(p0, "main")
+                            if ln > 0:
+                                anchors += "\n[main]\n" + self._fetch_anchor(p0, ln)
+                        outline = self._build_file_outline(p0, max_scan_lines=2200, chunk_lines=420)
+                        header_text = d.get("text") or ""
+                        signals = self._infer_file_signals(header_text)
+                        d = hdr.get("data") or {}
+                        
+                        header_block = f"{d.get('path', p0)} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n{header_text}"
+                        signals_txt = ", ".join(signals) if signals else "(none)"
+
+                        outline_txt = (
+                            f"Classes: {', '.join(outline.get('classes') or [])}\n"
+                            f"Functions: {', '.join(outline.get('functions') or [])}"
+                        )
+                        base = self._render_file_summary(p0, {}, outline, signals, header_block)
+                        # show deterministic summary immediately
+
+
+                        self._set_preview(base)
+
+                        # Optional: grounded AI explanation (only from base)
+                        model2 = (self._current_model or "").strip() or os.environ.get("ANION_LLM_MODEL", "")
+                        if model2 in getattr(self, "_embed_models", []):
+                            return base + "\n\nAI Summary (grounded):\n  (current model is embedding-only; select an LLM)"
+                        anchor_handle_request = ""
+                        ln = self._find_def_line(p0, "handle_request")
+                        if ln > 0:
+                            anchor_handle_request = self._fetch_anchor(p0, ln, before=120, n_lines=260)
+
+                        anchor_main = ""
+                        ln = self._find_def_line(p0, "main")
+                        if ln > 0:
+                            anchor_main = self._fetch_anchor(p0, ln, before=120, n_lines=260)
+
+                        anchor_serve_forever = ""
+                        ln = self._find_def_line(p0, "serve_forever")
+                        if ln > 0:
+                            anchor_serve_forever = self._fetch_anchor(p0, ln, before=120, n_lines=260)
+
+                        prompt = (
+                            "You are ANION, an AI OS assistant.\n\n"
+                            "TASK:\n"
+                            "Summarize what this file is responsible for using ONLY the evidence blocks below.\n\n"
+                            "STRICT RULES:\n"
+                            "- Do NOT guess.\n"
+                            "- Do NOT infer responsibilities not shown in evidence.\n"
+                            "- Each bullet MUST include the evidence tag(s) used and the line range if citing an anchor.\n"
+                            "- If something cannot be concluded, respond: \"Not determined from available evidence (need: <what to include>)\".\n"
+                            "- Output 6–10 bullets maximum.\n\n"
+                            "EVIDENCE:\n"
+                            "=== [Signals] ===\n"
+                            f"{signals_txt}\n\n"
+                            "=== [Outline] ===\n"
+                            f"{outline_txt}\n\n"
+                            "=== [Header] ===\n"
+                            f"{header_block}\n\n"
+                            "=== [Anchor:handle_request] ===\n"
+                            f"{anchor_handle_request or '(missing)'}\n\n"
+                            "=== [Anchor:main] ===\n"
+                            f"{anchor_main or '(missing)'}\n\n"
+                            "=== [Anchor:serve_forever] ===\n"
+                            f"{anchor_serve_forever or '(missing)'}\n\n"
+                            "RESPONSE FORMAT:\n"
+                            "- <responsibility>  [evidence: Header | Outline | Signals | Anchor:handle_request (lines a-b) | Anchor:main (lines c-d) | Anchor:serve_forever (lines e-f)]\n"
+                        )
+
+
+                        ai = self._ollama_chat(prompt, model2)
+                        if not ai:
+                            ai = "(no AI summary)"
+                        ai = (ai or "").replace("•", "-").strip()
+                        ai = ai.rstrip("\\").strip()
+
+                        return base + "\n\nAI Summary (grounded):\n" + "\n".join([f"  {ln}" for ln in ai.splitlines() if ln.strip()])
 
                     prompt = (
-                        "You are ANION, an AI OS assistant.\n"
-                        "RULES:\n"
-                        "- Use ONLY the context provided below.\n"
-                        "- Do NOT guess.\n"
-                        "- If context is insufficient, say exactly what you need.\n\n"
-                        "=== FILE CONTEXT (PRIMARY SOURCE) ===\n"
-                        f"{file_snip if file_snip else 'No file snippet available.'}\n\n"
+                        "You are ANION, an AI OS assistant.\n\n"
+                        "TASK:\n"
+                        "Answer the user's question using ONLY the verified context provided below.\n\n"
+                        "STRICT RULES:\n"
+                        "- Use ONLY the context below.\n"
+                        "- Do NOT guess or invent information.\n"
+                        "- If the answer is not present in the context, say exactly what file, symbol, or section is missing.\n"
+                        "- Do NOT ask the user to open or pin files if the information is already present.\n"
+                        "- Be concise and technical.\n\n"
+                        "=== CONTEXT (PRIMARY) ===\n"
+                        f"{context if context else '(no verified context available)'}\n\n"
                         "=== USER QUESTION ===\n"
                         f"{user_q}\n"
                     )
+
+
                     return self._ollama_chat(prompt, model)
+
+
 
                 def done_chat(text_out: str):
                     self._set_preview(text_out or "(no response from model)")
@@ -1317,7 +2474,6 @@ class AnionBackend(QObject):
                 self._start_worker(fn_chat, done_chat, err_chat)
                 return
 
-            # Default: show the action content
             self._set_preview(str(acontent))
             self._set_status("Ready")
 
@@ -1326,6 +2482,28 @@ class AnionBackend(QObject):
             self._set_status("intent error")
 
         self._start_worker(fn, done, err)
+
+    @Slot(int)
+    def pinResultAt(self, index: int) -> None:
+        # Pin from results list selection (more reliable than selectedPath)
+        if index < 0 or index >= self.resultsModel.rowCount():
+            self.errorToast.emit("No result selected to pin")
+            return
+
+        mi = self.resultsModel.index(index, 0)
+        path = self.resultsModel.data(mi, FileResultsModel.PathRole) or ""
+        path = str(path).strip()
+
+        if not path:
+            self.errorToast.emit("Selected result has no path")
+            return
+
+        if self._pinned_model.rowCount() >= getattr(self, "_max_pins", 5):
+            self.errorToast.emit(f"Pin limit: {getattr(self, '_max_pins', 5)}")
+            return
+
+        self._pinned_model.add(path)
+        self.errorToast.emit(f"Pinned: {os.path.basename(path) or path}")
 
     @Slot()
     def refreshActivity(self) -> None:
@@ -1394,7 +2572,7 @@ class AnionBackend(QObject):
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
 
         try:
-            with urllib.request.urlopen(req, timeout=180) as r:
+            with urllib.request.urlopen(req, timeout=600) as r:
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
             return (data.get("response") or "").strip()
 
@@ -1409,6 +2587,37 @@ class AnionBackend(QObject):
         except Exception as e:
             return f"__ERR_AI__: {type(e).__name__}: {e}"
 
+    def _ollama_generate_explain(self, prompt: str, model: str) -> str:
+        import json, urllib.request, urllib.error
+
+        model = (model or "").strip()
+        if not model:
+            return "__ERR_AI__: model not selected"
+
+        url = "http://127.0.0.1:11434/api/generate"
+        payload = {
+            "model": model,
+            "prompt": prompt,
+            "stream": False,
+            "options": {
+                "num_predict": 900,   # 👈 MUCH higher for explanations
+                "temperature": 0.2,
+            },
+        }
+
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+
+        try:
+            with urllib.request.urlopen(req, timeout=600) as r:
+                data = json.loads(r.read().decode("utf-8", errors="replace"))
+            return (data.get("response") or "").strip()
+        except urllib.error.HTTPError as e:
+            try:
+                detail = e.read().decode("utf-8", errors="replace")
+            except Exception:
+                detail = ""
+            return f"__ERR_AI__: HTTP {e.code}: {detail or str(e)}"
 
 
     def _write_systemd_llm_conf(self, model: str):

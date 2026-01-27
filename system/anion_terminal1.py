@@ -1470,7 +1470,7 @@ class PluginManager:
     # ---------- execution ----------
     def _make_ctx(self, name: str):
         # safe helpers routed through ANION shell
-        def sh_cmd(cmd, timeout=120):
+        def sh_cmd(cmd, timeout=500):
             return sh(cmd, timeout=timeout)
 
         return {
@@ -1524,7 +1524,7 @@ class PluginManager:
             lines.append(f"- `plugin_{name}({arg_str})`: {desc}")
             
         return "\n".join(lines)
-    def call(self, name: str, args: list[str], timeout=180):
+    def call(self, name: str, args: list[str], timeout=500):
         if name not in self.reg:
             return False, f"no such plugin: {name}"
         if not self.enabled.get(name, True):

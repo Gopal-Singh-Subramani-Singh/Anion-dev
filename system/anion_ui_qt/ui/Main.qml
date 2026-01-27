@@ -22,6 +22,16 @@ Window {
             q.forceActiveFocus()
         }
     }
+    Shortcut {
+    sequence: "Ctrl+P"
+    onActivated: backend.pinSelected()
+}
+
+Shortcut {
+    sequence: "Ctrl+Shift+P"
+    onActivated: backend.clearPins()
+}
+
 
     // Ctrl+L focuses Spotlight input
 //    Keys.onPressed: function(ev) {
@@ -312,6 +322,33 @@ Window {
             Layout.fillWidth: true
             Layout.preferredWidth: 620
             spacing: 14
+            // Small Suggestion banner inside Preview card (put above the TextArea or inside RowLayout)
+            Rectangle {
+                id: symbolHint
+                visible: backend.preview.indexOf("Symbol '") === 0 || resultsModel.count > 0
+                color: "transparent"
+                height: visible ? 36 : 0
+                anchors.left: parent.left
+                anchors.right: parent.right
+                Row {
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    spacing: 8
+                    Text {
+                        text: backend.preview.indexOf("Symbol '") === 0
+                              ? "Symbol not found — suggested locations listed below."
+                              : (resultsModel.count > 0 ? "Search hits shown — click an item and 'Pin Selected' to use as context." : "")
+                        color: "#9aa4b2"
+                        font.pixelSize: 12
+                    }
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        text: "Pin Selected"
+                        enabled: backend.selectedPath.length > 0
+                        onClicked: backend.pinSelected()
+                    }
+                }
+            }
 
             // Results card
             Rectangle {
@@ -535,6 +572,114 @@ Window {
                     }
                 }
             }
+// Put this INSIDE the same ColumnLayout (right side), between Preview card and Intent card
+
+Rectangle {
+    id: pinnedCard
+    Layout.fillWidth: true
+    Layout.preferredHeight: 220
+    radius: 18
+    color: "#0f1420"
+    border.color: "#232d3d"
+
+    property int maxVisible: 6
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 14
+        spacing: 10
+
+        RowLayout {
+            Layout.fillWidth: true
+            Text { text: "📌 Pinned Context"; color: "#d7dde8"; font.pixelSize: 14 }
+            Item { Layout.fillWidth: true }
+
+            Button { text: "Pin Selected"; onClicked: backend.pinSelected() }
+            Button { text: "Clear"; onClicked: backend.clearPins() }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Text {
+                text: pinnedList.count + " pinned"
+                color: "#7c8aa6"
+                font.pixelSize: 11
+            }
+            Item { Layout.fillWidth: true }
+            Text {
+                text: "Ctrl+P pin • Ctrl+Shift+P clear"
+                color: "#7c8aa6"
+                font.pixelSize: 11
+            }
+        }
+
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            Text {
+                anchors.centerIn: parent
+                visible: pinnedList.count === 0
+                text: "No files pinned yet"
+                color: "#7c8aa6"
+                font.pixelSize: 12
+            }
+
+            ListView {
+                id: pinnedList
+                anchors.fill: parent
+                clip: true
+                model: backend.pinnedModel
+                spacing: 6
+
+                delegate: Rectangle {
+                    width: pinnedList.width
+                    height: 44
+                    radius: 12
+                    color: "#121723"
+                    border.color: "#232d3d"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 10
+
+                        Text { text: "📌"; color: "#cfd7e8"; font.pixelSize: 14 }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            Text {
+                                text: title    // ✅ role access (NOT model.title)
+                                color: "#e7ecf5"
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                text: path     // ✅ role access (NOT model.path)
+                                color: "#7c8aa6"
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Button { text: "Unpin"; onClicked: backend.unpinAt(index) }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            // Optional: set selection to pinned file and open preview
+                            backend.openPathSnippet(path)   // (only if you have this slot)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 
             // Intent card
             Rectangle {
