@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Callable
 import psutil
 from collections import deque
-
+import time
 from PySide6.QtCore import (
     QObject,
     Signal,
@@ -385,6 +385,10 @@ class AnionBackend(QObject):
     selectedPathChanged = Signal()
     errorToast = Signal(str)
     pinnedModelChanged = Signal()
+    previewModeChanged = Signal()
+    perfChanged = Signal()
+    contextInfoChanged = Signal()
+    suggestionsChanged = Signal()
 
 
     def __init__(self, sock_path: str = DEFAULT_SOCK) -> None:
@@ -438,6 +442,13 @@ class AnionBackend(QObject):
         self._sys_timer.start()
         self._pinned_model = PinnedModel()
         self._max_pins = 5
+        self._preview_mode = "READY"   # READY | FILE | FOLDER | AI | ERROR | SYMBOL
+        self._perf = {"lastOp": "", "ms": 0, "ctxLines": 0, "ctxChars": 0}
+        self._ctx = {"pinned": 0, "model": (self._current_model or ""), "mode": self._preview_mode}
+        self._suggestions = []  # list[str]
+
+        # optional: timeline uses existing activityModel (events_tail)
+        self._timeline_enabled = False
 
 
     # ---------- properties ----------
@@ -517,7 +528,24 @@ class AnionBackend(QObject):
                 return start + rel
             start += chunk
         return -1
-
+    def _refresh_suggestions_from_text(self, seed: str):
+        s = (seed or "").strip()
+        items = []
+        if self._selected_path:
+            items += [
+                "Explain selected file (Ask AI)",
+                "List imports of selected file",
+                "Go to definition: main",
+                "Where used: handle_request",
+            ]
+        if s:
+            items += [
+                f"Go to definition: {s}",
+                f"Where used: {s}",
+                f"Search files for: {s}",
+            ]
+        items += ["Toggle Timeline", "Refresh Models", "Clear Pins"]
+        self._set_suggestions(items)
     def _fetch_anchor(self, path: str, center_line: int, before: int = 120, n_lines: int = 260) -> str:
         start = max(1, int(center_line) - int(before))
         r = self._call("files_open_snippet", {"path": path, "start_line": start, "n_lines": n_lines}, timeout=6.0)
@@ -627,7 +655,7 @@ class AnionBackend(QObject):
                 return block
 
         return {"found": False, "path": "", "start_line": 0, "end_line": 0, "text": "", "kind": "", "symbol": symbol}
-    def _find_def_line(self, path: str, name: str, max_scan: int = 20000, chunk: int = 400) -> int:
+    def _find_def_line_in_file(self, path: str, name: str, max_scan: int = 20000, chunk: int = 400) -> int:
         import re
         start = 1
         pat = re.compile(rf"^\s*(def|class)\s+{re.escape(name)}\b", re.M)
@@ -646,7 +674,7 @@ class AnionBackend(QObject):
             start += chunk
         return -1
 
-    def _find_def_line(self, text: str, symbol: str) -> int:
+    def _find_def_line_in_text(self, text: str, symbol: str) -> int:
         if not text or not symbol:
             return -1
         import re
@@ -707,7 +735,7 @@ class AnionBackend(QObject):
         extra_block = ""
         if symbol:
             # try locate symbol within top snippet first
-            rel = self._find_def_line(top_text, symbol)
+            rel = self._find_def_line_in_text(top_text, symbol)
             if rel != -1:
                 # convert to absolute line
                 abs_line = int(dtop.get("start_line", 1)) + rel - 1
@@ -1472,9 +1500,52 @@ class AnionBackend(QObject):
     @Property(QObject, notify=pinnedModelChanged)
     def pinnedModel(self):
         return self._pinned_model
+    @Property(str, notify=previewModeChanged)
+    def previewMode(self):
+        return self._preview_mode
+
+    @Property("QVariantMap", notify=perfChanged)
+    def perf(self):
+        return self._perf
+
+    @Property("QVariantMap", notify=contextInfoChanged)
+    def contextInfo(self):
+        # pinnedModel should exist; count via rowCount() if QAbstractListModel
+        try:
+            pinned = int(self.pinnedModel.rowCount())
+        except Exception:
+            pinned = 0
+        self._ctx = {
+            "pinned": pinned,
+            "model": (self._current_model or ""),
+            "mode": self._preview_mode
+        }
+        return self._ctx
+
+    @Property("QVariantList", notify=suggestionsChanged)
+    def suggestions(self):
+        return self._suggestions
 
 
     # ---------- daemon calls ----------
+    def _set_mode(self, m: str):
+        m = (m or "READY").strip()
+        if m != self._preview_mode:
+            self._preview_mode = m
+            self.previewModeChanged.emit()
+            self.contextInfoChanged.emit()
+
+    def _set_perf(self, lastOp: str, t0: float, ctx_text: str = ""):
+        ms = int((time.time() - t0) * 1000)
+        ctx_lines = ctx_text.count("\n") + (1 if ctx_text else 0)
+        ctx_chars = len(ctx_text or "")
+        self._perf = {"lastOp": lastOp, "ms": ms, "ctxLines": ctx_lines, "ctxChars": ctx_chars}
+        self.perfChanged.emit()
+
+    def _set_suggestions(self, items: list[str]):
+        items = [x.strip() for x in (items or []) if x and x.strip()]
+        self._suggestions = items[:8]
+        self.suggestionsChanged.emit()
     def _call(self, op: str, payload: Dict[str, Any], timeout: float = 3.0) -> Dict[str, Any]:
         return daemon_call(op, payload, sock_path=self.sock_path, timeout=600)
 
@@ -1551,7 +1622,149 @@ class AnionBackend(QObject):
     def clearPins(self):
         self._pinned_model.clear()
 
+    @Slot(str)
+    def askAI(self, question: str):
+        q = (question or "").strip()
+        if not q:
+            self.errorToast.emit("Ask AI: empty question")
+            return
 
+        self._set_mode("AI")
+        self._set_status("AI…")
+        t0 = time.time()
+
+        def fn():
+            # build grounded context: pinned + selected file snippet
+            pinned = self._get_pinned_context_smart(q)  # you already have this concept
+            selected = (self._selected_path or "").strip()
+
+            selected_snip = ""
+            if selected:
+                osn = self._call("files_open_snippet", {"path": selected, "start_line": 1, "n_lines": 220}, timeout=6.0)
+                if osn.get("ok"):
+                    d = osn.get("data") or {}
+                    selected_snip = f"{d.get('path','')} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n{d.get('text','')}"
+
+            ctx = (
+                "=== SELECTED FILE (if any) ===\n" + (selected_snip or "(none)") + "\n\n"
+                "=== PINNED CONTEXT ===\n" + (pinned or "(none)") + "\n"
+            )
+
+            model = (self._current_model or "").strip() or os.environ.get("ANION_LLM_MODEL", "")
+            prompt = (
+                "You are ANION.\n"
+                "Answer using ONLY the CONTEXT below.\n"
+                "Rules:\n"
+                "- No outside knowledge.\n"
+                "- If answer is missing, reply: NOT IN CONTEXT. Need: <file> <symbol> or <line range>.\n\n"
+                f"{ctx}\n"
+                "=== QUESTION ===\n"
+                f"{q}\n"
+            )
+            out = self._ollama_chat(prompt, model)
+            return {"out": (out or "").strip(), "ctx": ctx}
+
+        def done(res):
+            out = (res or {}).get("out") or "(no response)"
+            ctx = (res or {}).get("ctx") or ""
+            self._set_perf("askAI", t0, ctx)
+            self._set_preview(out)
+            self._set_status("Ready")
+            self._set_mode("AI")
+            self._refresh_suggestions_from_text(q)
+
+        def err(msg):
+            self._set_preview(f"AI error: {msg}")
+            self._set_status("Ready")
+            self._set_mode("ERROR")
+
+        self._start_worker(fn, done, err)
+    @Slot(bool)
+    def setTimelineEnabled(self, on: bool):
+        self._timeline_enabled = bool(on)
+        if self._timeline_enabled:
+            self._activity_timer.setInterval(800)
+            self.refreshActivity()
+        else:
+            self._activity_timer.setInterval(1200)
+            self.refreshActivity()
+    @Slot(str)
+    def goToDefinition(self, symbol: str):
+        sym = (symbol or "").strip()
+        if not sym:
+            self.errorToast.emit("No symbol")
+            return
+        self._set_status("Go to definition…")
+        self._set_mode("SYMBOL")
+        t0 = time.time()
+
+        def fn():
+            # fast keyword search across code
+            pat = f"def {sym}"  # also support class
+            r = self._call("files_search", {"query": pat, "k": 30, "mode": "keyword"}, timeout=6.0)
+            if not r.get("ok"):
+                return {"rows": []}
+            rows = (r.get("data") or {}).get("rows") or (r.get("data") or {}).get("results") or []
+            return {"rows": rows}
+
+        def done(res):
+            rows = (res or {}).get("rows") or []
+            self.resultsModel.set_items(rows)
+            self._set_perf("goToDefinition", t0, "\n".join([x.get("path","") for x in rows[:10]]))
+            self._set_status(f"Results: {len(rows)}")
+            if rows:
+                self._set_selected_path((rows[0].get("path") or "").strip())
+                self.openResultAt(0)
+            else:
+                self._set_preview(f"No definition found for: {sym}")
+                self._set_mode("ERROR")
+            self._refresh_suggestions_from_text(sym)
+
+        def err(msg):
+            self._set_preview(f"GoToDefinition error: {msg}")
+            self._set_mode("ERROR")
+            self._set_status("Ready")
+
+        self._start_worker(fn, done, err)
+
+
+    @Slot(str)
+    def whereUsed(self, symbol: str):
+        sym = (symbol or "").strip()
+        if not sym:
+            self.errorToast.emit("No symbol")
+            return
+        self._set_status("Where used…")
+        self._set_mode("SYMBOL")
+        t0 = time.time()
+
+        def fn():
+            # broad keyword use
+            r = self._call("files_search", {"query": sym, "k": 60, "mode": "keyword"}, timeout=7.0)
+            if not r.get("ok"):
+                return {"rows": []}
+            rows = (r.get("data") or {}).get("rows") or (r.get("data") or {}).get("results") or []
+            return {"rows": rows}
+
+        def done(res):
+            rows = (res or {}).get("rows") or []
+            self.resultsModel.set_items(rows)
+            self._set_perf("whereUsed", t0, "\n".join([x.get("path","") for x in rows[:10]]))
+            self._set_status(f"Results: {len(rows)}")
+            if rows:
+                self._set_selected_path((rows[0].get("path") or "").strip())
+                self.openResultAt(0)
+            else:
+                self._set_preview(f"No references found for: {sym}")
+                self._set_mode("ERROR")
+            self._refresh_suggestions_from_text(sym)
+
+        def err(msg):
+            self._set_preview(f"WhereUsed error: {msg}")
+            self._set_mode("ERROR")
+            self._set_status("Ready")
+
+        self._start_worker(fn, done, err)
     @Slot(str)
     def searchFiles(self, query: str) -> None:
         q = (query or "").strip()
@@ -2361,18 +2574,19 @@ class AnionBackend(QObject):
 
                         if size > 20_000:  # ~20KB threshold for "large file"
                             # Anchor 1: handle_request
-                            ln = self._find_def_line(p0, "handle_request")
+                            ln = self._find_def_line_in_file(p0, "handle_request")
                             if ln > 0:
                                 anchors += "\n[handle_request]\n" + self._fetch_anchor(p0, ln)
 
                             # Anchor 2: main / serve_forever
-                            ln = self._find_def_line(p0, "main")
+                            ln = self._find_def_line_in_file(p0, "main")
                             if ln > 0:
                                 anchors += "\n[main]\n" + self._fetch_anchor(p0, ln)
                         outline = self._build_file_outline(p0, max_scan_lines=2200, chunk_lines=420)
+                        d = hdr.get("data") or {}
                         header_text = d.get("text") or ""
                         signals = self._infer_file_signals(header_text)
-                        d = hdr.get("data") or {}
+                        
                         
                         header_block = f"{d.get('path', p0)} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n{header_text}"
                         signals_txt = ", ".join(signals) if signals else "(none)"
@@ -2392,17 +2606,17 @@ class AnionBackend(QObject):
                         if model2 in getattr(self, "_embed_models", []):
                             return base + "\n\nAI Summary (grounded):\n  (current model is embedding-only; select an LLM)"
                         anchor_handle_request = ""
-                        ln = self._find_def_line(p0, "handle_request")
+                        ln = self._find_def_line_in_file(p0, "handle_request")
                         if ln > 0:
                             anchor_handle_request = self._fetch_anchor(p0, ln, before=120, n_lines=260)
 
                         anchor_main = ""
-                        ln = self._find_def_line(p0, "main")
+                        ln = self._find_def_line_in_file(p0, "main")
                         if ln > 0:
                             anchor_main = self._fetch_anchor(p0, ln, before=120, n_lines=260)
 
                         anchor_serve_forever = ""
-                        ln = self._find_def_line(p0, "serve_forever")
+                        ln = self._find_def_line_in_file(p0, "serve_forever")
                         if ln > 0:
                             anchor_serve_forever = self._fetch_anchor(p0, ln, before=120, n_lines=260)
 
@@ -2443,28 +2657,30 @@ class AnionBackend(QObject):
                         return base + "\n\nAI Summary (grounded):\n" + "\n".join([f"  {ln}" for ln in ai.splitlines() if ln.strip()])
 
                     prompt = (
-                        "You are ANION, an AI OS assistant.\n\n"
-                        "TASK:\n"
-                        "Answer the user's question using ONLY the verified context provided below.\n\n"
+                        "You are ANION.\n"
+                        "Answer the question using ONLY the evidence in CONTEXT.\n\n"
                         "STRICT RULES:\n"
-                        "- Use ONLY the context below.\n"
-                        "- Do NOT guess or invent information.\n"
-                        "- If the answer is not present in the context, say exactly what file, symbol, or section is missing.\n"
-                        "- Do NOT ask the user to open or pin files if the information is already present.\n"
-                        "- Be concise and technical.\n\n"
-                        "=== CONTEXT (PRIMARY) ===\n"
-                        f"{context if context else '(no verified context available)'}\n\n"
-                        "=== USER QUESTION ===\n"
+                        "- Use ONLY CONTEXT. No outside knowledge.\n"
+                        "- Quote or point to an exact snippet when possible.\n"
+                        "- If the answer is not present, reply exactly:\n"
+                        "  NOT IN CONTEXT. Need: <file> <function/class name> or <line range>.\n"
+                        "- Do NOT give generic explanations.\n\n"
+                        "=== CONTEXT ===\n"
+                        f"{context if context else '(empty)'}\n\n"
+                        "=== QUESTION ===\n"
                         f"{user_q}\n"
                     )
 
 
                     return self._ollama_chat(prompt, model)
 
-
-
-                def done_chat(text_out: str):
-                    self._set_preview(text_out or "(no response from model)")
+                def done_chat(res):
+                    if isinstance(res, dict) and res.get("kind") == "symbol_hits":
+                        self._present_symbol_search_results(res["symbol"], res.get("hits") or [])
+                        self._set_status("Ready")
+                        return
+                    text_out = res.get("text") if isinstance(res, dict) else str(res)
+                    self._set_preview(text_out or "(no response)")
                     self._set_status("Ready")
 
                 def err_chat(msg: str):

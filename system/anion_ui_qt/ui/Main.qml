@@ -522,145 +522,155 @@ Shortcut {
         }
 
         // RIGHT: preview + intent + undo
+// RIGHT: v1 stack (context + perf + pinned + ask-ai + preview + intent + timeline + undo + diagnostics)
+ColumnLayout {
+    id: rightStack
+    Layout.preferredWidth: 470
+    Layout.fillHeight: true
+    spacing: 12
+
+    // ----------------------------
+    // Context Awareness Bar (High Impact)
+    // ----------------------------
+    Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 78
+        radius: 16
+        color: "#0f1420"
+        border.color: "#232d3d"
+
         ColumnLayout {
-            Layout.preferredWidth: 470
-            Layout.fillHeight: true
-            spacing: 14
+            anchors.fill: parent
+            anchors.margins: 12
+            spacing: 6
 
-            // Preview card
-            Rectangle {
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.fillHeight: true
-                radius: 18
-                color: "#0f1420"
-                border.color: "#232d3d"
+                spacing: 10
 
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 10
+                Text {
+                    text: backend.status
+                    color: "#d7dde8"
+                    font.pixelSize: 12
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Text { text: "Preview"; color: "#d7dde8"; font.pixelSize: 14 }
-                        Item { Layout.fillWidth: true }
+                // quick refresh
+                Button { text: "↻"; onClicked: backend.refreshActivity() }
+                Button { text: "↻ Undo"; onClicked: backend.refreshUndo() }
+            }
 
-                        Button {
-                            text: "Reveal"
-                            enabled: backend.selectedPath.length > 0
-                            onClicked: backend.revealSelectedFile()
-                        }
-                        Button {
-                            text: "Open"
-                            enabled: backend.selectedPath.length > 0
-                            onClicked: backend.openSelectedFile()
-                        }
-                    }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
 
-                    ScrollView {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
+                // Selected path
+                Text {
+                    text: backend.selectedPath.length > 0 ? ("Selected: " + backend.selectedPath.split("/").slice(-1)[0]) : "Selected: (none)"
+                    color: "#9aa4b2"
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
 
-                        TextArea {
-                            text: backend.preview
-                            readOnly: true
-                            wrapMode: TextArea.Wrap
-                            color: "#e7ecf5"
-                            background: Rectangle { color: "#0f1420" }
-                            selectByMouse: true
-                        }
-                    }
+                // Pinned count
+                Text {
+                    text: "Pinned: " + (backend.pinnedModel ? backend.pinnedModel.rowCount() : 0)
+                    color: "#9aa4b2"
+                    font.pixelSize: 11
+                }
+
+                // Model
+                Text {
+                    text: backend.currentModel && backend.currentModel.length > 0 ? ("Model: " + backend.currentModel) : "Model: (none)"
+                    color: "#7c8aa6"
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
                 }
             }
-// Put this INSIDE the same ColumnLayout (right side), between Preview card and Intent card
-
-Rectangle {
-    id: pinnedCard
-    Layout.fillWidth: true
-    Layout.preferredHeight: 220
-    radius: 18
-    color: "#0f1420"
-    border.color: "#232d3d"
-
-    property int maxVisible: 6
-
-    ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: 14
-        spacing: 10
-
-        RowLayout {
-            Layout.fillWidth: true
-            Text { text: "📌 Pinned Context"; color: "#d7dde8"; font.pixelSize: 14 }
-            Item { Layout.fillWidth: true }
-
-            Button { text: "Pin Selected"; onClicked: backend.pinSelected() }
-            Button { text: "Clear"; onClicked: backend.clearPins() }
         }
+    }
+    // ----------------------------
+    // Pinned Context (Terminal Pin Feature)
+    // ----------------------------
+    Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 170
+        radius: 16
+        color: "#0f1420"
+        border.color: "#232d3d"
 
-        RowLayout {
-            Layout.fillWidth: true
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 12
+            spacing: 8
+
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "📌 Pinned Context"; color: "#d7dde8"; font.pixelSize: 13 }
+                Item { Layout.fillWidth: true }
+
+                Button {
+                    text: "Pin Selected"
+                    onClicked: backend.pinSelected()
+                    enabled: backend.selectedPath.length > 0
+                }
+
+                Button {
+                    text: "Pin Result"
+                    // pins current selection in results list (more reliable)
+                    onClicked: {
+                        if (results && results.currentIndex >= 0) backend.pinResultAt(results.currentIndex)
+                        else backend.pinSelected()
+                    }
+                }
+
+                Button { text: "Clear"; onClicked: backend.clearPins() }
+            }
+
             Text {
-                text: pinnedList.count + " pinned"
+                Layout.fillWidth: true
+                text: "Pinned files are read-only and always fed as context to Ask AI."
                 color: "#7c8aa6"
                 font.pixelSize: 11
-            }
-            Item { Layout.fillWidth: true }
-            Text {
-                text: "Ctrl+P pin • Ctrl+Shift+P clear"
-                color: "#7c8aa6"
-                font.pixelSize: 11
-            }
-        }
-
-        Item {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-
-            Text {
-                anchors.centerIn: parent
-                visible: pinnedList.count === 0
-                text: "No files pinned yet"
-                color: "#7c8aa6"
-                font.pixelSize: 12
+                elide: Text.ElideRight
             }
 
             ListView {
                 id: pinnedList
-                anchors.fill: parent
+                Layout.fillWidth: true
+                Layout.fillHeight: true
                 clip: true
                 model: backend.pinnedModel
                 spacing: 6
 
                 delegate: Rectangle {
                     width: pinnedList.width
-                    height: 44
+                    height: 36
                     radius: 12
                     color: "#121723"
                     border.color: "#232d3d"
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.margins: 10
-                        spacing: 10
+                        anchors.margins: 8
+                        spacing: 8
 
-                        Text { text: "📌"; color: "#cfd7e8"; font.pixelSize: 14 }
-
-                        ColumnLayout {
+                        Text { text: "📌"; color: "#cfd7e8"; font.pixelSize: 12 }
+                        Text {
                             Layout.fillWidth: true
-                            spacing: 2
+                            text: (path || "").split("/").slice(-1)[0]
+                            color: "#cfd7e8"
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                        }
 
-                            Text {
-                                text: title    // ✅ role access (NOT model.title)
-                                color: "#e7ecf5"
-                                font.pixelSize: 12
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                text: path     // ✅ role access (NOT model.path)
-                                color: "#7c8aa6"
-                                font.pixelSize: 10
-                                elide: Text.ElideRight
+                        Button {
+                            text: "Open"
+                            onClicked: {
+                                // just open in OS; preview will still show current backend.preview
+                                backend.revealSelectedFile()
                             }
                         }
 
@@ -670,113 +680,266 @@ Rectangle {
                     MouseArea {
                         anchors.fill: parent
                         onClicked: {
-                            // Optional: set selection to pinned file and open preview
-                            backend.openPathSnippet(path)   // (only if you have this slot)
+                            // set selection by opening snippet through search->openResultAt flow is not possible here
+                            // but we can at least show path in status by selecting it via pinSelected workflow
+                            // (backend currently exposes selectedPath as read-only, so we keep click as UX-only)
+                        }
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Hotkeys: Ctrl+P pin result/selected • Ctrl+Shift+P clear"
+                color: "#7c8aa6"
+                font.pixelSize: 10
+                elide: Text.ElideRight
+            }
+        }
+    }
+
+    // ----------------------------
+    // Ask AI (Premium UX: manual button, not auto-AI)
+    // ----------------------------
+    Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 86
+        radius: 16
+        color: "#0f1420"
+        border.color: "#232d3d"
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 12
+            spacing: 8
+
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "Ask AI"; color: "#d7dde8"; font.pixelSize: 13 }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "Ask (Pinned Context)"
+                    enabled: q && q.text && q.text.trim().length > 0
+                    onClicked: backend.runIntent(q.text) // runIntent routes to CHAT when needed
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Tip: Pin files first, then ask questions about symbols, imports, behavior, or responsibility."
+                color: "#7c8aa6"
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+        }
+    }
+
+    // ----------------------------
+    // Preview
+    // ----------------------------
+    Rectangle {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        radius: 18
+        color: "#0f1420"
+        border.color: "#232d3d"
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 14
+            spacing: 10
+
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "Preview"; color: "#d7dde8"; font.pixelSize: 14 }
+                Item { Layout.fillWidth: true }
+
+                Button {
+                    text: "Reveal"
+                    enabled: backend.selectedPath.length > 0
+                    onClicked: backend.revealSelectedFile()
+                }
+                Button {
+                    text: "Open"
+                    enabled: backend.selectedPath.length > 0
+                    onClicked: backend.openSelectedFile()
+                }
+            }
+
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                TextArea {
+                    text: backend.preview
+                    readOnly: true
+                    wrapMode: TextArea.Wrap
+                    color: "#e7ecf5"
+                    background: Rectangle { color: "#0f1420" }
+                    selectByMouse: true
+                }
+            }
+        }
+    }
+
+    // ----------------------------
+    // Intent
+    // ----------------------------
+    Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 160
+        radius: 18
+        color: "#0f1420"
+        border.color: "#232d3d"
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 14
+            spacing: 8
+
+            Text { text: "Intent (intent_v1)"; color: "#d7dde8"; font.pixelSize: 14 }
+
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                TextArea {
+                    text: backend.intentText
+                    readOnly: true
+                    wrapMode: TextArea.Wrap
+                    color: "#cfd7e8"
+                    background: Rectangle { color: "#0f1420" }
+                    selectByMouse: true
+                }
+            }
+        }
+    }
+
+    // ----------------------------
+    // Timeline Mode (Huge Differentiator)
+    // ----------------------------
+    Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 170
+        radius: 18
+        color: "#0f1420"
+        border.color: "#232d3d"
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 14
+            spacing: 8
+
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "Timeline"; color: "#d7dde8"; font.pixelSize: 14 }
+                Item { Layout.fillWidth: true }
+                Button { text: "Refresh"; onClicked: backend.refreshActivity() }
+            }
+
+            ListView {
+                id: timelineList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: activityModel
+                spacing: 6
+
+                delegate: Rectangle {
+                    width: timelineList.width
+                    height: 44
+                    radius: 12
+                    color: "#121723"
+                    border.color: "#232d3d"
+
+                    Column {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 2
+
+                        Text {
+                            text: timestamp + "  •  " + source
+                            color: "#9aa4b2"
+                            font.pixelSize: 10
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            text: event
+                            color: "#cfd7e8"
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
                         }
                     }
                 }
             }
         }
     }
-}
 
+    // ----------------------------
+    // Undo
+    // ----------------------------
+    Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 140
+        radius: 18
+        color: "#0f1420"
+        border.color: "#232d3d"
 
-            // Intent card
-            Rectangle {
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 14
+            spacing: 10
+
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 165
-                radius: 18
-                color: "#0f1420"
-                border.color: "#232d3d"
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 8
-
-                    Text { text: "Intent (intent_v1)"; color: "#d7dde8"; font.pixelSize: 14 }
-
-                    ScrollView {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        TextArea {
-                            text: backend.intentText
-                            readOnly: true
-                            wrapMode: TextArea.Wrap
-                            color: "#cfd7e8"
-                            background: Rectangle { color: "#0f1420" }
-                            selectByMouse: true
-                        }
-                    }
-                }
+                Text { text: "Undo (copy only)"; color: "#d7dde8"; font.pixelSize: 14 }
+                Item { Layout.fillWidth: true }
+                Button { text: "Refresh"; onClicked: backend.refreshUndo() }
             }
 
-            // Undo card
-            Rectangle {
+            Item {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 140
-                radius: 18
-                color: "#0f1420"
-                border.color: "#232d3d"
+                Layout.fillHeight: true
 
-                ColumnLayout {
+                Text {
+                    anchors.centerIn: parent
+                    visible: undoList.count === 0
+                    text: "No undo hints yet"
+                    color: "#7c8aa6"
+                    font.pixelSize: 12
+                }
+
+                ListView {
+                    id: undoList
                     anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 10
+                    clip: true
+                    model: undoModel
+                    spacing: 4
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Text { text: "Undo (copy only)"; color: "#d7dde8"; font.pixelSize: 14 }
-                        Item { Layout.fillWidth: true }
-                        Button { text: "Refresh"; onClicked: backend.refreshUndo() }
-                    }
+                    delegate: Rectangle {
+                        width: undoList.width
+                        radius: 12
+                        color: "#121723"
+                        border.color: "#232d3d"
+                        height: 40
 
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-
-                        Text {
-                            anchors.centerIn: parent
-                            visible: undoList.count === 0
-                            text: "No undo hints yet"
-                            color: "#7c8aa6"
-                            font.pixelSize: 12
-                        }
-
-                        ListView {
-                            id: undoList
+                        RowLayout {
                             anchors.fill: parent
-                            clip: true
-                            model: undoModel
-                            spacing: 4
+                            anchors.margins: 10
+                            spacing: 10
 
-                            delegate: Rectangle {
-                                width: undoList.width
-                                radius: 12
-                                color: "#121723"
-                                border.color: "#232d3d"
-                                height: 40
+                            Text {
+                                Layout.fillWidth: true
+                                text: command
+                                color: "#cfd7e8"
+                                elide: Text.ElideRight
+                                font.pixelSize: 10
+                            }
 
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.margins: 10
-                                    spacing: 10
-
-                                    Text {
-                                        Layout.fillWidth: true
-                                        text: command
-                                        color: "#cfd7e8"
-                                        elide: Text.ElideRight
-                                        font.pixelSize: 10
-                                    }
-
-                                    Button {
-                                        text: "Copy"
-                                        onClicked: {
-                                            Qt.application.clipboard.setText(command)
-                                            toast.show("Copied undo command")
-                                        }
-                                    }
+                            Button {
+                                text: "Copy"
+                                onClicked: {
+                                    Qt.application.clipboard.setText(command)
+                                    toast.show("Copied undo command")
                                 }
                             }
                         }
@@ -785,4 +948,41 @@ Rectangle {
             }
         }
     }
+
+    // ----------------------------
+    // Diagnostics Panel (simple but valuable)
+    // ----------------------------
+    Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 92
+        radius: 18
+        color: "#0f1420"
+        border.color: "#232d3d"
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 14
+            spacing: 6
+
+            Text { text: "Diagnostics"; color: "#d7dde8"; font.pixelSize: 14 }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Daemon: " + backend.status
+                color: "#9aa4b2"
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: "Pinned files: " + (backend.pinnedModel ? backend.pinnedModel.rowCount() : 0)
+                color: "#9aa4b2"
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+        }
+    }
+}
+}
 }
