@@ -584,12 +584,273 @@ class EventLogger:
                 print("[rules] error in", getattr(fn, "__name__", str(fn)), e, file=sys.stderr)
         return emitted
 
+    # -------------------------------------------------------------------------
+    # Phase 5: Memory Layer — Goals
+    # -------------------------------------------------------------------------
 
+    def goal_add(self, title: str, description: str = "", priority: int = 5) -> dict:
+        """
+        Create a new agent goal.
+        Returns the full row as a dict.
+        """
+        now = _iso_now()
+        priority = max(1, min(int(priority), 10))
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO goals(title, description, priority, notes, created_at, updated_at)
+                VALUES (?, ?, ?, '', ?, ?)
+                """,
+                (title.strip(), (description or "").strip(), priority, now, now),
+            )
+            gid = cur.lastrowid
+            self._conn.commit()
+            cur.execute("SELECT * FROM goals WHERE id = ?", (gid,))
+            row = dict(cur.fetchone())
+        return row
 
+    def goal_update(
+        self,
+        goal_id: int,
+        status: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> bool:
+        """
+        Update a goal's status and/or notes.
+        Automatically sets completed_at when status → done/cancelled.
+        Returns True if a row was actually changed.
+        """
+        valid_statuses = {"active", "paused", "done", "cancelled"}
+        now = _iso_now()
+        sets = ["updated_at = ?"]
+        params: list = [now]
 
+        if status is not None:
+            if status not in valid_statuses:
+                raise ValueError(f"Invalid goal status: {status!r}")
+            sets.append("status = ?")
+            params.append(status)
+            if status in ("done", "cancelled"):
+                sets.append("completed_at = ?")
+                params.append(now)
+
+        if notes is not None:
+            sets.append("notes = ?")
+            params.append(str(notes))
+
+        if len(sets) == 1:
+            return False  # nothing to update
+
+        params.append(int(goal_id))
+        sql = f"UPDATE goals SET {', '.join(sets)} WHERE id = ?"
+
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(sql, params)
+            changed = cur.rowcount > 0
+            self._conn.commit()
+        return changed
+
+    def goals_list(self, status: Optional[str] = None, limit: int = 50) -> list:
+        """
+        Return goals ordered by priority ASC, created_at DESC.
+        Optionally filter by status ('active', 'paused', 'done', 'cancelled').
+        """
+        limit = max(1, min(int(limit or 50), 200))
+        with self._lock:
+            cur = self._conn.cursor()
+            if status:
+                cur.execute(
+                    "SELECT * FROM goals WHERE status = ? ORDER BY priority ASC, created_at DESC LIMIT ?",
+                    (status, limit),
+                )
+            else:
+                cur.execute(
+                    "SELECT * FROM goals ORDER BY priority ASC, created_at DESC LIMIT ?",
+                    (limit,),
+                )
+            return [dict(r) for r in cur.fetchall()]
+
+    # -------------------------------------------------------------------------
+    # Phase 5: Memory Layer — Key-Value Memory
+    # -------------------------------------------------------------------------
+
+    def memory_write(self, key: str, value: str, category: str = "general") -> dict:
+        """
+        Upsert a memory key. Last write always wins.
+        Returns the stored row as a dict.
+        """
+        key = (key or "").strip()
+        if not key:
+            raise ValueError("memory_write: key must not be empty")
+        now = _iso_now()
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO memory_log(key, value, category, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                  value      = excluded.value,
+                  category   = excluded.category,
+                  updated_at = excluded.updated_at
+                """,
+                (key, str(value), (category or "general").strip(), now, now),
+            )
+            self._conn.commit()
+            cur.execute("SELECT * FROM memory_log WHERE key = ?", (key,))
+            row = dict(cur.fetchone())
+        return row
+
+    def memory_recall(
+        self,
+        key: Optional[str] = None,
+        category: Optional[str] = None,
+        limit: int = 50,
+    ) -> list:
+        """
+        Read memory entries.
+        - key: exact match (returns 0 or 1 row)
+        - category: filter by category
+        - limit: max rows (ignored for exact key lookup)
+        """
+        limit = max(1, min(int(limit or 50), 200))
+        with self._lock:
+            cur = self._conn.cursor()
+            if key:
+                cur.execute(
+                    "SELECT * FROM memory_log WHERE key = ?",
+                    ((key or "").strip(),),
+                )
+            elif category:
+                cur.execute(
+                    "SELECT * FROM memory_log WHERE category = ? ORDER BY updated_at DESC LIMIT ?",
+                    ((category or "").strip(), limit),
+                )
+            else:
+                cur.execute(
+                    "SELECT * FROM memory_log ORDER BY updated_at DESC LIMIT ?",
+                    (limit,),
+                )
+            return [dict(r) for r in cur.fetchall()]
+
+    def memory_delete(self, key: str) -> bool:
+        """
+        Delete a memory key. Returns True if the key existed and was deleted.
+        """
+        key = (key or "").strip()
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("DELETE FROM memory_log WHERE key = ?", (key,))
+            deleted = cur.rowcount > 0
+            self._conn.commit()
+        return deleted
+
+    # -------------------------------------------------------------------------
+    # Phase 6: Planner Layer — Goal Steps
+    # -------------------------------------------------------------------------
+
+    def goal_steps_add(self, goal_id: int, steps: list) -> list:
+        """
+        Bulk-insert a list of step dicts for a goal (idempotent on step_index).
+        Each dict must have: intent, action_type, action_content, expected_outcome.
+        Optional: risk, status.
+        Returns the full inserted rows as dicts.
+        """
+        now = _iso_now()
+        rows_out = []
+        valid_types = {"SHELL", "TOOL", "CHAT"}
+        valid_risks = {"SAFE", "MODERATE", "DANGEROUS"}
+        with self._lock:
+            cur = self._conn.cursor()
+            for i, s in enumerate(steps):
+                if not isinstance(s, dict):
+                    continue
+                action_type = (s.get("action_type") or "CHAT").upper()
+                if action_type not in valid_types:
+                    action_type = "CHAT"
+                risk = (s.get("risk") or "SAFE").upper()
+                if risk not in valid_risks:
+                    risk = "SAFE"
+                # honour an explicit step_index if provided (from decompose_goal)
+                step_index = int(s.get("step_index", i))
+                cur.execute(
+                    """
+                    INSERT OR IGNORE INTO goal_steps(
+                        goal_id, step_index, intent, action_type, action_content,
+                        expected_outcome, status, result, created_at, updated_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        int(goal_id),
+                        step_index,
+                        (s.get("intent") or f"Step {step_index}")[:120],
+                        action_type,
+                        (s.get("action_content") or "")[:500],
+                        (s.get("expected_outcome") or "")[:120],
+                        "pending",
+                        "",
+                        now,
+                        now,
+                    ),
+                )
+            self._conn.commit()
+            cur.execute(
+                "SELECT * FROM goal_steps WHERE goal_id = ? ORDER BY step_index",
+                (int(goal_id),),
+            )
+            rows_out = [dict(r) for r in cur.fetchall()]
+        return rows_out
+
+    def goal_step_update(
+        self,
+        step_id: int,
+        status: str,
+        result: str = "",
+    ) -> bool:
+        """
+        Update the status and result of a single step.
+        Also touches the parent goal's updated_at so staleness tracking stays accurate.
+        Returns True if the step was found and updated.
+        """
+        valid_statuses = {"pending", "running", "done", "failed", "skipped"}
+        if status not in valid_statuses:
+            raise ValueError(f"Invalid step status: {status!r}")
+        now = _iso_now()
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "UPDATE goal_steps SET status = ?, result = ?, updated_at = ? WHERE id = ?",
+                (status, str(result or ""), now, int(step_id)),
+            )
+            changed = cur.rowcount > 0
+            if changed:
+                # propagate to parent goal so it doesn't appear stale
+                cur.execute(
+                    "UPDATE goals SET updated_at = ? WHERE id = "
+                    "(SELECT goal_id FROM goal_steps WHERE id = ?)",
+                    (now, int(step_id)),
+                )
+            self._conn.commit()
+        return changed
+
+    def goal_steps_list(self, goal_id: int) -> list:
+        """
+        Return all steps for a goal, ordered by step_index ASC.
+        """
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "SELECT * FROM goal_steps WHERE goal_id = ? ORDER BY step_index",
+                (int(goal_id),),
+            )
+            return [dict(r) for r in cur.fetchall()]
 
 
     def backfill_summary_embeddings(self, limit: int = 200, embed_model: str = "nomic-embed-text") -> int:
+
+
         emb = Embedder(embed_model)
         done = 0
         with self._lock:
@@ -911,6 +1172,59 @@ class EventLogger:
 
         return True
 
+    def backfill_file_summaries(self, model: str = "llama3.2:3b", max_files: int = 50) -> int:
+        """Phase 4 semantic FS: Generate AI summaries for indexed files missing them."""
+        import urllib.request
+        _OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
+        
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT path, text FROM file_vecs WHERE summary = '' LIMIT ?", (max_files,))
+            rows = set(cur.fetchall())
+            
+        if not rows:
+            return 0
+            
+        updated = 0
+        system_prompt = "You are a senior developer. Summarize the purpose of this file in 1 short sentence based on its content. Do not describe the code line-by-line. Focus on intent."
+        
+        for row in rows:
+            path, text = row[0], row[1]
+            if len(text) > 4000:
+                text = text[:4000] + "\n... [truncated]"
+                
+            prompt = f"File Path: {path}\n\nContent:\n{text}\n\nWrite a 1-sentence summary of what this file does:"
+            summary = "Summary generation failed."
+            
+            try:
+                body = json.dumps({
+                    "model": model,
+                    "system": system_prompt,
+                    "prompt": prompt,
+                    "stream": False,
+                    "options": {"temperature": 0.1, "num_predict": 50},
+                }).encode("utf-8")
+                req = urllib.request.Request(_OLLAMA_URL, data=body, headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if "response" in raw:
+                    summary = raw["response"].strip()
+                    # Clean up common LLM prefixes
+                    if summary.lower().startswith("this file "):
+                        summary = summary[10].upper() + summary[11:]
+            except Exception as e:
+                print(f"[backfill] Failed for {path}: {e}")
+                continue
+                
+            # Update DB
+            with self._lock:
+                cur = self._conn.cursor()
+                cur.execute("UPDATE file_vecs SET summary = ? WHERE path = ?", (summary, path))
+                self._conn.commit()
+            updated += 1
+            
+        return updated
+
     def _is_allowed_action(self, cmd: str) -> bool:
         import re
         for pat in self._ACTION_ALLOWLIST if hasattr(self, "_ACTION_ALLOWLIST") else _ACTION_ALLOWLIST:
@@ -1123,6 +1437,8 @@ class EventLogger:
     def _init_db(self) -> None:
         with self._lock:
             cur = self._conn.cursor()
+            # Enable FK enforcement (SQLite doesn't do this by default)
+            cur.execute("PRAGMA foreign_keys = ON;")
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS events (
@@ -1188,12 +1504,19 @@ class EventLogger:
                   size  INTEGER NOT NULL,        -- bytes
                   sha256 TEXT NOT NULL,          -- content hash (of truncated text)
                   text  TEXT NOT NULL,           -- truncated, normalized text
+                  summary TEXT NOT NULL DEFAULT '', -- AI semantic summary (Phase 4)
                   embedding TEXT NOT NULL,       -- JSON list[float]
                   norm REAL NOT NULL,
                   indexed_at TEXT NOT NULL
                 );
                 """
             )
+            # Phase 4 migration: add summary column if it doesn't exist
+            try:
+                cur.execute("ALTER TABLE file_vecs ADD COLUMN summary TEXT NOT NULL DEFAULT '';")
+            except Exception:
+                pass # Already exists
+
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS file_meta (
@@ -1257,7 +1580,69 @@ class EventLogger:
                 """
             )
             cur.execute("CREATE INDEX IF NOT EXISTS idx_summaries_ts ON summaries(ts_range_end);")
+
+            # --- Phase 5 (Memory Layer): goals table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS goals (
+                  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                  title        TEXT    NOT NULL,
+                  description  TEXT    NOT NULL DEFAULT '',
+                  status       TEXT    NOT NULL DEFAULT 'active'
+                               CHECK(status IN ('active','paused','done','cancelled')),
+                  priority     INTEGER NOT NULL DEFAULT 5,
+                  notes        TEXT    NOT NULL DEFAULT '',
+                  created_at   TEXT    NOT NULL,
+                  updated_at   TEXT    NOT NULL,
+                  completed_at TEXT
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_goals_priority ON goals(priority);")
+
+            # --- Phase 5 (Memory Layer): memory_log table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS memory_log (
+                  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                  key         TEXT    NOT NULL UNIQUE,
+                  value       TEXT    NOT NULL,
+                  category    TEXT    NOT NULL DEFAULT 'general',
+                  created_at  TEXT    NOT NULL,
+                  updated_at  TEXT    NOT NULL
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_log_key ON memory_log(key);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_log_category ON memory_log(category);")
+
+            # --- Phase 6 (Planner Layer): goal_steps table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS goal_steps (
+                  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                  goal_id          INTEGER NOT NULL,
+                  step_index       INTEGER NOT NULL,
+                  intent           TEXT    NOT NULL,
+                  action_type      TEXT    NOT NULL DEFAULT 'CHAT',
+                  action_content   TEXT    NOT NULL DEFAULT '',
+                  expected_outcome TEXT    NOT NULL DEFAULT '',
+                  status           TEXT    NOT NULL DEFAULT 'pending'
+                                   CHECK(status IN ('pending','running','done','failed','skipped')),
+                  result           TEXT    NOT NULL DEFAULT '',
+                  created_at       TEXT    NOT NULL,
+                  updated_at       TEXT    NOT NULL,
+                  FOREIGN KEY(goal_id) REFERENCES goals(id) ON DELETE CASCADE
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_goal_steps_goal ON goal_steps(goal_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_goal_steps_status ON goal_steps(status);")
+            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_goal_steps_order ON goal_steps(goal_id, step_index);")
+
             self._conn.commit()
+
 
     # ————— Metrics helpers —————
     def _system_metrics(self) -> Tuple[Optional[float], Optional[float], Optional[int], Optional[int]]:

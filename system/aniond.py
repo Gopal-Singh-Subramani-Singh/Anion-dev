@@ -12,6 +12,8 @@ from typing import Any, Dict, Optional
 import anion_fs as fs
 # Import your context engine
 from anion_ct import EventLogger
+# Import planner layer (Phase 3)
+from anion_planner import intent_v1_plan, decompose_goal, plan_to_dict
 try:
     # file feed (watchdog-based)
     from anion_ct import start_file_watcher
@@ -124,313 +126,10 @@ def intent_v0_plan(text: str) -> str:
     return out("route to AI model", ["No deterministic intent matched"], "CHAT",
                "I’m not sure deterministically. Falling back to AI planner.")
 
-def intent_v1_plan(text: str) -> dict:
-    t = (text or "").strip()
-    tl = t.lower()
+# intent_v1_plan is now defined in anion_planner.py and imported above.
+# The function is intentionally not redefined here to keep aniond.py thin.
+# aniond.py still owns intent_v0_plan (legacy single-string output).
 
-    # Explicit tool passthrough
-    m = re.match(r'^\s*(memory_search|files_find|logs_summarize)\s*\((.*)\)\s*$', t, re.I)
-    if m:
-        return {
-            "goal": "run tool",
-            "plan": ["User explicitly invoked a tool"],
-            "action": {"type": "TOOL", "content": f"{m.group(1)}({m.group(2).strip()})"},
-            "risk": "SAFE",
-            "confidence": 1.0,
-            "route": "DETERMINISTIC",
-        }
-
-    if re.search(r"\b(list|show)\s+(files|dir|directory)\b", tl):
-        return {
-            "goal": "list files",
-            "plan": ["Run ls -la"],
-            "action": {"type": "SHELL", "content": "ls -la"},
-            "risk": "SAFE",
-            "confidence": 0.95,
-            "route": "DETERMINISTIC",
-        }
-
-    if re.search(r"\bdisk usage|free space|\bdf\b", tl):
-        return {
-            "goal": "check disk usage",
-            "plan": ["Run df -h"],
-            "action": {"type": "SHELL", "content": "df -h"},
-            "risk": "SAFE",
-            "confidence": 0.95,
-            "route": "DETERMINISTIC",
-        }
-
-    m = re.search(r"\bcreate\s+(a\s+)?file\s+called\s+([^\s]+)\b", tl)
-    if m:
-        name = m.group(2).strip().strip("'\"")
-        return {
-            "goal": f"create file {name}",
-            "plan": ["Create file using touch"],
-            "action": {"type": "SHELL", "content": f"touch ~/{name}"},
-            "risk": "MODERATE",
-            "confidence": 0.9,
-            "route": "DETERMINISTIC",
-        }
-
-    m = re.search(r"\brename\s+([^\s]+)\s+to\s+([^\s]+)\b", tl)
-    if m:
-        a, b = m.group(1), m.group(2)
-        return {
-            "goal": f"rename {a} to {b}",
-            "plan": ["Rename file using mv"],
-            "action": {"type": "SHELL", "content": f"mv ~/{a} ~/{b}"},
-            "risk": "MODERATE",
-            "confidence": 0.9,
-            "route": "DETERMINISTIC",
-        }
-
-    # ----------------------------
-    # Practical deterministic rules
-    # ----------------------------
-
-    # A) "find python files importing X"
-    m = re.search(r'\bfind\s+python\s+files\s+(?:that\s+)?import(?:ing)?\s+([a-zA-Z0-9_\.]+)\b', tl)
-    if m:
-        mod = m.group(1).strip()
-        pat = rf'^\s*(from\s+{re.escape(mod)}\b|import\s+{re.escape(mod)}\b)'
-        cmd = f"rg -n -S --glob '*.py' \"{pat}\" ."
-        return {
-            "goal": f"find python files importing {mod}",
-            "plan": ["Search for import statements using ripgrep in *.py files"],
-            "action": {"type": "SHELL", "content": cmd},
-            "risk": "SAFE",
-            "confidence": 0.92,
-            "route": "DETERMINISTIC",
-        }
-    # show lines A-B of FILE
-    m = re.search(
-        r'^\s*show\s+lines?\s+(\d+)\s*[-–]\s*(\d+)\s+of\s+(.+)$',
-        tl
-    )
-    if m:
-        a = int(m.group(1))
-        b = int(m.group(2))
-        path = (m.group(3) or "").strip().strip('"').strip("'")
-
-        if a < 1:
-            a = 1
-        if b < a:
-            a, b = b, a
-
-        n_lines = min(400, b - a + 1)
-
-        return {
-            "goal": f"show lines {a}-{b} of {path}",
-            "plan": ["Open a safe, bounded snippet of the file"],
-            "action": {
-                "type": "TOOL",
-                "content": f'files_open_snippet("{path}", {a}, {n_lines})'
-            },
-            "risk": "SAFE",
-            "confidence": 0.95,
-            "route": "DETERMINISTIC",
-        }
-
-    # B) "search repo for X" / "search project for X" / "grep X"
-    m = re.search(r'\b(search|grep)\s+(repo|repository|project|codebase|code)\s+(for\s+)?(.+)$', t, flags=re.IGNORECASE)
-    if m:
-        q = (m.group(4) or "").strip().strip('"\'')
-
-        if q:
-            cmd = f"rg -n -S --hidden --glob '!.git/*' \"{q}\" ."
-            return {
-                "goal": f"search repo for {q}",
-                "plan": ["Search across the repo using ripgrep"],
-                "action": {"type": "SHELL", "content": cmd},
-                "risk": "SAFE",
-                "confidence": 0.9,
-                "route": "DETERMINISTIC",
-            }
-
-    # Also catch "search for X"
-    m = re.search(r'^\s*search\s+for\s+(.+)$', t, flags=re.IGNORECASE)
-    if m:
-        q = (m.group(1) or "").strip().strip('"\'')
-
-        if q:
-            cmd = f"rg -n -S --hidden --glob '!.git/*' \"{q}\" ."
-            return {
-                "goal": f"search repo for {q}",
-                "plan": ["Search across the repo using ripgrep"],
-                "action": {"type": "SHELL", "content": cmd},
-                "risk": "SAFE",
-                "confidence": 0.82,
-                "route": "DETERMINISTIC",
-            }
-
-    # C) "show last N lines of FILE" / "tail N FILE"
-    m = re.search(r'\b(show\s+)?last\s+(\d+)\s+lines\s+of\s+(.+)$', t, flags=re.IGNORECASE)
-    if m:
-        n = int(m.group(2))
-        path = (m.group(3) or "").strip().strip('"\'')
-
-        n = max(1, min(n, 5000))
-
-        if not re.search(r'[;&|`$<>]', path):
-            cmd = f"tail -n {n} -- {path}"
-            return {
-                "goal": f"show last {n} lines of {path}",
-                "plan": ["Use tail to display the last lines"],
-                "action": {"type": "SHELL", "content": cmd},
-                "risk": "SAFE",
-                "confidence": 0.9,
-                "route": "DETERMINISTIC",
-            }
-
-    m = re.search(r'^\s*tail\s+(\d+)\s+(.+)$', t, flags=re.IGNORECASE)
-    if m:
-        n = int(m.group(1))
-        path = (m.group(2) or "").strip().strip('"\'')
-
-        n = max(1, min(n, 5000))
-
-        if not re.search(r'[;&|`$<>]', path):
-            cmd = f"tail -n {n} -- {path}"
-            return {
-                "goal": f"tail {path}",
-                "plan": ["Use tail to display the last lines"],
-                "action": {"type": "SHELL", "content": cmd},
-                "risk": "SAFE",
-                "confidence": 0.9,
-                "route": "DETERMINISTIC",
-            }
-    # D) "show recent activity / history / recent events"
-    m = re.search(r'\b(show|list|what(’|\'|)s|what is)?\s*(my\s+)?(recent|latest)\s+(activity|actions|events|history)\b', tl)
-    if m:
-        return {
-            "goal": "show recent activity",
-            "plan": ["Fetch latest events from daemon history"],
-            "action": {"type": "TOOL", "content": "events_tail(20)"},
-            "risk": "SAFE",
-            "confidence": 0.9,
-            "route": "DETERMINISTIC",
-        }
-
-    # E) "last N commands" / "recent commands"
-    m = re.search(r'\b(last|recent)\s+(\d+)?\s*(commands|cmds)\b', tl)
-    if m:
-        n = int(m.group(2) or 20)
-        n = max(1, min(n, 200))
-        return {
-            "goal": f"show last {n} commands",
-            "plan": ["Fetch latest terminal events"],
-            # args: (n, source, contains)
-            "action": {"type": "TOOL", "content": f"events_tail({n},\"terminal\",\"\")"},
-            "risk": "SAFE",
-            "confidence": 0.9,
-            "route": "DETERMINISTIC",
-        }
-
-    # F) "why was that blocked" / "show blocked"
-    if re.search(r'\b(why\s+was\s+that\s+blocked|show\s+blocked|blocked\s+commands)\b', tl):
-        return {
-            "goal": "show blocked commands",
-            "plan": ["Fetch recent events mentioning BLOCKED"],
-            "action": {"type": "TOOL", "content": "events_tail(30,\"\",\"BLOCKED\")"},
-            "risk": "SAFE",
-            "confidence": 0.85,
-            "route": "DETERMINISTIC",
-        }
-
-    # G) "undo that" / "undo last"
-    if re.match(r'^\s*undo(\s+that|\s+last)?\s*$', t, flags=re.IGNORECASE):
-        return {
-            "goal": "undo last action",
-            "plan": ["Get the most recent undo hint from history"],
-            "action": {"type": "TOOL", "content": "undo_apply()"},
-            "risk": "SAFE",
-            "confidence": 0.88,
-            "route": "DETERMINISTIC",
-        }
-    m = re.match(r"^\s*find\s+file\s+(.+)$", text, re.IGNORECASE)
-    if m:
-        q = m.group(1).strip().strip('"')
-        return {
-            "goal": f"find file {q}",
-            "plan": ["Search indexed files by name"],
-            "action": {"type": "TOOL", "content": f'files_search("{q}", 12, "keyword")'},
-            "risk": "SAFE",
-            "confidence": 0.9,
-            "route": "DETERMINISTIC",
-        }
-    m = re.match(r"^\s*search\s+files\s+for\s+(.+)$", text, re.IGNORECASE)
-    if m:
-        q = m.group(1).strip().strip('"')
-        return {
-            "goal": f"search files for {q}",
-            "plan": ["Search file contents"],
-            "action": {"type": "TOOL", "content": f'files_search("{q}", 12, "keyword")'},
-            "risk": "SAFE",
-            "confidence": 0.9,
-            "route": "DETERMINISTIC",
-        }
-        # ----------------------------
-    # FS v1: Folder summaries (read-only)
-    # ----------------------------
-    # "summarize this project <path>" / "summarize project <path>"
-    m = re.search(r'^\s*(summarize)\s+(this\s+)?(project|repo|repository|folder|directory)\s+(.+)$', t, flags=re.IGNORECASE)
-    if m:
-        path = (m.group(4) or "").strip().strip('"\'')
-        # call files_search with the directory path; anion_fs.py will detect dir and return data.summary
-        return {
-            "goal": f"summarize {path}",
-            "plan": ["Summarize folder structure using filesystem intelligence"],
-            "action": {"type": "TOOL", "content": f'files_search("{path}", 1, "keyword")'},
-            "risk": "SAFE",
-            "confidence": 0.92,
-            "route": "DETERMINISTIC",
-        }
-
-    # "what is this folder <path>" / "what is this directory <path>"
-    m = re.search(r'^\s*what\s+is\s+this\s+(folder|dir|directory)\s+(.+)$', t, flags=re.IGNORECASE)
-    if m:
-        path = (m.group(2) or "").strip().strip('"\'')
-        return {
-            "goal": f"describe folder {path}",
-            "plan": ["Summarize folder structure using filesystem intelligence"],
-            "action": {"type": "TOOL", "content": f'files_search("{path}", 1, "keyword")'},
-            "risk": "SAFE",
-            "confidence": 0.92,
-            "route": "DETERMINISTIC",
-        }
-
-    m = re.match(r"^\s*open\s+file\s+(.+)$", text, re.IGNORECASE)
-    if m:
-        path = m.group(1).strip().strip('"')
-        return {
-            "goal": f"open file {path}",
-            "plan": ["Open a snippet of the file"],
-            "action": {"type": "TOOL", "content": f'files_open_snippet("{path}", 1, 120)'},
-            "risk": "SAFE",
-            "confidence": 0.9,
-            "route": "DETERMINISTIC",
-        }
-    m = re.match(r"^\s*open\s+file\s+(.+)$", text, re.IGNORECASE)
-    if m:
-        path = m.group(1).strip().strip('"')
-        return {
-            "goal": f"open file {path}",
-            "plan": ["Open a snippet of the file"],
-            "action": {"type": "TOOL", "content": f'files_open_snippet("{path}", 1, 120)'},
-            "risk": "SAFE",
-            "confidence": 0.9,
-            "route": "DETERMINISTIC",
-        }
-
-    # Fallback → AI model
-    return {
-        "goal": "route to AI model",
-        "plan": ["No deterministic match"],
-        "action": {"type": "CHAT", "content": "Fallback to AI planner"},
-        "risk": "SAFE",
-        "confidence": 0.3,
-        "route": "LOCAL_PLANNER",
-    }
 DEFAULT_POLICY_PATH = os.path.expanduser("~/.anion/policy.json")
 
 def load_policy_config(path: str = DEFAULT_POLICY_PATH) -> dict:
@@ -940,8 +639,161 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             logger.log_event("terminal", nl, meta)
             return {"ok": True, "data": {"logged": True}}
 
+        # --- Memory Layer: Goals ---
+
+        elif op == "goal_add":
+            title = (payload.get("title") or "").strip()
+            if not title:
+                return {"ok": False, "error": "goal_add: title is required"}
+            description = (payload.get("description") or "").strip()
+            priority = int(payload.get("priority") or 5)
+            goal = logger.goal_add(title=title, description=description, priority=priority)
+            return {"ok": True, "data": {"goal": goal}}
+
+        elif op == "goal_update":
+            goal_id = payload.get("goal_id")
+            if goal_id is None:
+                return {"ok": False, "error": "goal_update: goal_id is required"}
+            status = payload.get("status") or None
+            notes = payload.get("notes")
+            updated = logger.goal_update(goal_id=int(goal_id), status=status, notes=notes)
+            return {"ok": True, "data": {"updated": updated}}
+
+        elif op == "goals_list":
+            status_filter = payload.get("status") or None
+            limit = int(payload.get("limit") or 50)
+            goals = logger.goals_list(status=status_filter, limit=limit)
+            return {"ok": True, "data": {"goals": goals}}
+
+        # --- Memory Layer: Key-Value Memory ---
+
+        elif op == "memory_write":
+            key = (payload.get("key") or "").strip()
+            if not key:
+                return {"ok": False, "error": "memory_write: key is required"}
+            value = str(payload.get("value") or "")
+            category = (payload.get("category") or "general").strip()
+            mem = logger.memory_write(key=key, value=value, category=category)
+            return {"ok": True, "data": {"memory": mem}}
+
+        elif op == "memory_recall":
+            key = (payload.get("key") or "").strip() or None
+            category = (payload.get("category") or "").strip() or None
+            limit = int(payload.get("limit") or 50)
+            rows = logger.memory_recall(key=key, category=category, limit=limit)
+            return {"ok": True, "data": {"rows": rows}}
+
+        elif op == "memory_delete":
+            key = (payload.get("key") or "").strip()
+            if not key:
+                return {"ok": False, "error": "memory_delete: key is required"}
+            deleted = logger.memory_delete(key=key)
+            return {"ok": True, "data": {"deleted": deleted}}
+
+        # --- Planner Layer ---
+
+        elif op == "plan_goal":
+            # Decompose a goal string into steps and store them under a goal_id.
+            # payload: {goal_id, goal_text, context?, model?}
+            goal_id = payload.get("goal_id")
+            goal_text = (payload.get("goal_text") or "").strip()
+            if not goal_text:
+                return {"ok": False, "error": "plan_goal: goal_text is required"}
+            context = (payload.get("context") or "").strip()
+            model = (payload.get("model") or "llama3.2:3b").strip()
+
+            steps = decompose_goal(goal_text, context=context, model=model)
+            step_dicts = plan_to_dict(steps)
+
+            stored: list = []
+            if goal_id is not None:
+                try:
+                    stored = logger.goal_steps_add(int(goal_id), step_dicts)
+                except Exception as e:
+                    return {"ok": False, "error": f"plan_goal: storing steps failed: {e}"}
+
+            return {"ok": True, "data": {"steps": stored or step_dicts}}
+
+        elif op == "plan_next_step":
+            # Return the next pending step for a goal (lowest step_index with status=pending).
+            # payload: {goal_id}
+            goal_id = payload.get("goal_id")
+            if goal_id is None:
+                return {"ok": False, "error": "plan_next_step: goal_id is required"}
+            all_steps = logger.goal_steps_list(int(goal_id))
+            next_step = next(
+                (s for s in all_steps if s.get("status") == "pending"),
+                None,
+            )
+            return {"ok": True, "data": {"step": next_step}}
+
+        elif op == "goal_steps_list":
+            # payload: {goal_id}
+            goal_id = payload.get("goal_id")
+            if goal_id is None:
+                return {"ok": False, "error": "goal_steps_list: goal_id is required"}
+            steps = logger.goal_steps_list(int(goal_id))
+            return {"ok": True, "data": {"steps": steps}}
+
+        elif op == "plan_step_update":
+            # Mark a step done/failed and record the result.
+            # payload: {step_id, status, result?}
+            step_id = payload.get("step_id")
+            if step_id is None:
+                return {"ok": False, "error": "plan_step_update: step_id is required"}
+            status = (payload.get("status") or "").strip()
+            if status not in {"pending", "running", "done", "failed", "skipped"}:
+                return {"ok": False, "error": f"plan_step_update: invalid status {status!r}"}
+            result = str(payload.get("result") or "")
+            updated = logger.goal_step_update(int(step_id), status=status, result=result)
+            return {"ok": True, "data": {"updated": updated}}
+
+        elif op == "files_snapshot":
+            # Phase 4 semantic FS: create a backup of a file
+            # payload: {"path": "/absolute/path/to/file"}
+            from anion_fs import create_snapshot
+            path = payload.get("path")
+            if not path:
+                return {"ok": False, "error": "files_snapshot requests require 'path'"}
+            
+            try:
+                res = create_snapshot(path)
+                return res
+            except Exception as e:
+                return {"ok": False, "error": f"Snapshot failed: {e}"}
+
+        elif op == "files_diff":
+            # Phase 4 semantic FS: generate a diff and Ollama summary
+            # payload: {"old_path": "...", "new_path": "...", "model": "..."}
+            from anion_fs import semantic_diff
+            op_path = payload.get("old_path")
+            np_path = payload.get("new_path")
+            model = payload.get("model") or "llama3.2:3b"
+            
+            if not op_path or not np_path:
+                return {"ok": False, "error": "files_diff requests require 'old_path' and 'new_path'"}
+                
+            try:
+                res = semantic_diff(old_path=op_path, new_path=np_path, model=model)
+                return res
+            except Exception as e:
+                return {"ok": False, "error": f"Diff failed: {e}"}
+
+        elif op == "fs_backfill_summaries":
+            # Phase 4 semantic FS: trigger a background backfill
+            # payload: {"model": "...", "max_files": N}
+            model = payload.get("model") or "llama3.2:3b"
+            max_files = int(payload.get("max_files") or 50)
+            
+            try:
+                updated = logger.backfill_file_summaries(model=model, max_files=max_files)
+                return {"ok": True, "data": {"updated": updated}}
+            except Exception as e:
+                return {"ok": False, "error": f"Backfill failed: {e}"}
+
         else:
             return {"ok": False, "error": f"Unknown op: {op}"}
+
 
     except Exception as e:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}

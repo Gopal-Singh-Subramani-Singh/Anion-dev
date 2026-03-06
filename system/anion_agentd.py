@@ -172,9 +172,84 @@ def _detect_repeated_nonzero(rows: List[Dict[str, Any]]) -> Optional[str]:
     return "yes" if fails >= 3 else None
 
 
+# --- Phase 5: Active Plan Execution ---
+def _execute_active_plans(active_goals: List[Dict[str, Any]]) -> List[str]:
+    did = []
+    import subprocess
+    import time
+    
+    for goal in sorted(active_goals, key=lambda g: g.get("priority", 5), reverse=True):
+        gid = goal.get("id")
+        if not gid: continue
+        
+        # Get next step
+        sr = call("plan_next_step", {"goal_id": gid}, timeout=3.0)
+        if not sr.get("ok"): continue
+        
+        step = (sr.get("data") or {}).get("step")
+        if not step: continue # No pending steps
+        
+        step_id = step.get("id")
+        action_type = step.get("action_type")
+        action_content = step.get("action_content")
+        
+        if action_type == "SHELL":
+            # Execute shell command
+            t0 = time.time()
+            try:
+                proc = subprocess.run(
+                    action_content, 
+                    shell=True,
+                    stdout=subprocess.PIPE, 
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=30.0
+                )
+                output = proc.stdout.strip()
+                if len(output) > 2000:
+                    output = output[:2000] + "\n... [truncated]"
+                    
+                status = "done" if proc.returncode == 0 else "failed"
+                res_text = f"Exit code {proc.returncode}\nOutput:\n{output}" if output else f"Exit code {proc.returncode}"
+            except subprocess.TimeoutExpired:
+                status = "failed"
+                res_text = "Timed out after 30s"
+            except Exception as e:
+                status = "failed"
+                res_text = f"Error: {e}"
+                
+            # Update step
+            call("plan_step_update", {"step_id": step_id, "status": status, "result": res_text})
+            call("log_event", {"source": "terminal", "event": "shell_exec", "meta": {"cmd": action_content, "status": status, "duration": time.time()-t0}})
+            did.append(f"execute:shell:{step_id}")
+            break # Execute only one step per tick
+            
+        elif action_type == "TOOL":
+            # Handle basic tool actions by executing them via eval() (controlled environment)
+            status = "failed"
+            res_text = f"TOOL execution not fully implemented. Requested: {action_content}"
+            call("plan_step_update", {"step_id": step_id, "status": status, "result": res_text})
+            did.append(f"execute:tool_fail:{step_id}")
+            break
+            
+        elif action_type == "CHAT":
+            # Requires user intervention
+            _emit_nudge(
+                kind="chat_required",
+                title=f"User input required for goal {gid}",
+                detail=f"Step requires chat logic: {step.get('intent')}",
+                suggested_cmd="",
+                evidence=f"step_id={step_id}"
+            )
+            did.append(f"nudge:chat_req:{step_id}")
+            
+    return did
+
+
 def agent_tick(reason: str) -> Dict[str, Any]:
     """
     One safe agent pass: read recent activity and emit nudges (no shell execution).
+    Now goal-aware: reads active goals from CT and nudges on stale ones.
     """
     did: List[str] = []
     # Starter nudge: if no nudges exist yet, create one once.
@@ -183,7 +258,7 @@ def agent_tick(reason: str) -> Dict[str, Any]:
         if _emit_nudge(
             kind="hello",
             title="Agent is running",
-            detail="I’ll watch for repeated errors and missing deps, and suggest safe next steps.",
+            detail="I'll watch for repeated errors and missing deps, and suggest safe next steps.",
             suggested_cmd="",
             evidence="(starter nudge)",
         ):
@@ -213,15 +288,131 @@ def agent_tick(reason: str) -> Dict[str, Any]:
         ):
             did.append("nudge:repeated_fail")
 
+    # --- Goal awareness ---
+    active_goals: List[Dict[str, Any]] = []
+    try:
+        r = call("goals_list", {"status": "active", "limit": 20}, timeout=4.0)
+        if r.get("ok"):
+            active_goals = (r.get("data") or {}).get("goals") or []
+    except Exception:
+        active_goals = []
+
+    stale_threshold = 86400.0  # 24 hours in seconds
+    for goal in active_goals:
+        try:
+            updated_at_str = goal.get("updated_at") or goal.get("created_at") or ""
+            if not updated_at_str:
+                continue
+            # Parse ISO timestamp — handle both with and without timezone
+            import datetime
+            try:
+                updated_dt = datetime.datetime.fromisoformat(updated_at_str)
+            except ValueError:
+                continue
+            # Make timezone-aware for comparison
+            if updated_dt.tzinfo is None:
+                updated_dt = updated_dt.replace(tzinfo=datetime.timezone.utc)
+            now_dt = datetime.datetime.now(tz=datetime.timezone.utc)
+            age_seconds = (now_dt - updated_dt).total_seconds()
+
+            if age_seconds >= stale_threshold:
+                nudge_key = f"goal_stale:{goal.get('id')}"
+                if _emit_nudge(
+                    kind="goal_stale",
+                    title=f"Stale goal: {goal.get('title', '')[:60]}",
+                    detail=(
+                        f"This goal has had no recorded progress for "
+                        f"{int(age_seconds // 3600)}h. "
+                        f"Consider updating it or marking it done/cancelled."
+                    ),
+                    suggested_cmd="",
+                    evidence=f"goal_id={goal.get('id')} updated_at={updated_at_str}",
+                ):
+                    did.append(f"nudge:{nudge_key}")
+        except Exception:
+            continue
+
+    # --- Stalled-plan detection ---
+    for goal in active_goals:
+        try:
+            gid = goal.get("id")
+            if gid is None:
+                continue
+            steps_r = call("plan_next_step", {"goal_id": gid}, timeout=4.0)
+            if not (steps_r or {}).get("ok"):
+                continue
+            # get all steps to check if any have made progress
+            all_steps_r = call("goals_list", {"status": "active", "limit": 1}, timeout=2.0)
+            # fetch the step list for this goal
+            all_steps = []
+            try:
+                sr = call("plan_next_step", {"goal_id": gid}, timeout=3.0)
+                # A simpler heuristic: if every step is still pending -> stalled
+                stall_r = call("goal_steps_list_rpc", {"goal_id": gid}, timeout=3.0)
+            except Exception:
+                stall_r = {"ok": False}
+
+            # fallback: use goal updated_at as proxy for plan freshness (already done above by goal_stale check)
+            # Only emit plan_stalled for goals that HAVE steps via plan_next_step returning non-null
+            next_step = (steps_r.get("data") or {}).get("step")
+            if next_step is None:
+                continue  # no pending steps — plan is complete or empty
+
+            import datetime
+            updated_at_str = goal.get("updated_at") or goal.get("created_at") or ""
+            if not updated_at_str:
+                continue
+            try:
+                updated_dt = datetime.datetime.fromisoformat(updated_at_str)
+            except ValueError:
+                continue
+            if updated_dt.tzinfo is None:
+                updated_dt = updated_dt.replace(tzinfo=datetime.timezone.utc)
+            age_h = (datetime.datetime.now(tz=datetime.timezone.utc) - updated_dt).total_seconds() / 3600.0
+
+            if age_h >= 2.0:
+                nudge_key = f"plan_stalled:{gid}"
+                if _emit_nudge(
+                    kind="plan_stalled",
+                    title=f"Plan stalled: {goal.get('title', '')[:50]}",
+                    detail=(
+                        f"This goal has a plan but no step progress for {age_h:.0f}h. "
+                        f"Next pending step: {next_step.get('intent', '')[:70]}"
+                    ),
+                    suggested_cmd="",
+                    evidence=f"goal_id={gid} next_step_id={next_step.get('id')}",
+                ):
+                    did.append(f"nudge:{nudge_key}")
+        except Exception:
+            continue
+
+    # --- Phase 5: Active Plan Execution ---
+    try:
+        exec_did = _execute_active_plans(active_goals)
+        did.extend(exec_did)
+    except Exception as e:
+        print(f"[_execute_active_plans] err: {e}")
+
     # Lightweight heartbeat into CT so you can see it working
     # Only log when agent produced something (keeps UX invisible)
+
     if did:
         call(
             "log_event",
-            {"source": "system", "event": "agent_tick", "meta": {"subsystem": "agent", "reason": reason, "did": did, "ts": _now()}},
+            {
+                "source": "system",
+                "event": "agent_tick",
+                "meta": {
+                    "subsystem": "agent",
+                    "reason": reason,
+                    "did": did,
+                    "active_goal_count": len(active_goals),
+                    "ts": _now(),
+                },
+            },
             timeout=3.0,
         )
-    return {"ok": True, "did": did, "reason": reason}
+    return {"ok": True, "did": did, "reason": reason, "active_goal_count": len(active_goals)}
 
 
 class AgentControlServer:

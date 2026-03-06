@@ -350,7 +350,48 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
         desc = "Likely a logs/output folder."
     else:
         desc = f"Mixed folder (top role: {top_role}, top language: {top_lang})."
+    
     top_dirs = [{"name": k, "files": v} for k, v in sorted(top_dirs_counter.items(), key=lambda kv: kv[1], reverse=True)[:TOP_DIRS_N]]
+
+    # Phase 4 semantic FS: Quick dependency graph extraction for Python
+    dep_graph: Dict[str, List[str]] = {}
+    import re
+    # Match `import X`, `import X, Y`, `from X import Y`
+    re_import = re.compile(r"^(?:from\s+([a-zA-Z0-9_.]+)\s+import|import\s+([a-zA-Z0-9_., ]+))")
+    
+    # We only scan the most recent/important files for the graph if under caps
+    MAX_GRAPH_HITS = 100
+    graph_hits = 0
+    t_start_graph = time.time()
+    
+    for _, p in recent:
+        if graph_hits >= MAX_GRAPH_HITS or (time.time() - t_start_graph) > 0.5:
+            break
+        if p.endswith(".py") and os.path.isfile(p):
+            try:
+                deps = set()
+                with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                    # just read top 100 lines
+                    for _ in range(100):
+                        line = f.readline()
+                        if not line: break
+                        line = line.strip()
+                        m = re_import.match(line)
+                        if m:
+                            pkg = m.group(1) or m.group(2)
+                            if pkg:
+                                # clean up `import A, B`
+                                for part in pkg.split(","):
+                                    clean = part.strip().split(" ")[0].split(".")[0]
+                                    if clean and clean not in ("import", "from"):
+                                        deps.add(clean)
+                if deps:
+                    rel_p = os.path.relpath(p, dir_path)
+                    dep_graph[rel_p] = sorted(list(deps))
+                    graph_hits += 1
+            except Exception:
+                pass
+
 
     return {
         "path": os.path.realpath(dir_path),
@@ -364,6 +405,7 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
         "elapsed_sec": time.time() - t0,
         "top_dirs": top_dirs,
         "signals": signals,
+        "dependency_graph": dep_graph,
         "capped": (file_count >= max_files) or ((time.time() - t0) > max_seconds),
     }
 
@@ -639,3 +681,101 @@ def open_snippet(path: str, start_line: int = 1, n_lines: int = 120) -> Dict[str
             "text": "\n".join(snippet_lines),
         },
     }
+
+# ---------------------------------------------------------------------------
+# Phase 4: AI File System Layer (Snapshots & Semantic Diffing)
+# ---------------------------------------------------------------------------
+
+import shutil
+import datetime
+
+SNAPSHOT_DIR = os.path.expanduser("~/.anion/snapshots")
+
+def create_snapshot(path: str) -> Dict[str, Any]:
+    """
+    Safely copy a file to the snapshots directory.
+    Returns: {"ok": True, "data": {"snapshot_path": "..."}}
+    """
+    rp = os.path.realpath(os.path.expanduser(path or ""))
+    if not is_allowed_path(rp):
+        return {"ok": False, "error": "PATH_DENIED"}
+    if not os.path.isfile(rp):
+        return {"ok": False, "error": "NOT_FOUND_OR_NOT_FILE"}
+
+    os.makedirs(SNAPSHOT_DIR, exist_ok=True)
+    basename = os.path.basename(rp)
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    snap_name = f"{basename}_{timestamp}.bak"
+    snap_path = os.path.join(SNAPSHOT_DIR, snap_name)
+
+    try:
+        shutil.copy2(rp, snap_path)
+        return {"ok": True, "data": {"snapshot_path": snap_path, "original_path": rp}}
+    except Exception as e:
+        return {"ok": False, "error": f"Failed to create snapshot: {e}"}
+
+import urllib.request
+import json
+import difflib
+
+_OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
+
+def semantic_diff(old_path: str, new_path: str, model: str = "llama3.2:3b") -> Dict[str, Any]:
+    """
+    Create a unified diff between two files, then optionally summarize it using Ollama.
+    Returns the raw diff and the AI summary.
+    """
+    op = os.path.realpath(os.path.expanduser(old_path))
+    np = os.path.realpath(os.path.expanduser(new_path))
+
+    # Allow old_path to be in the snapshot dir even if not strictly an allowed root
+    if not is_allowed_path(op) and not op.startswith(SNAPSHOT_DIR):
+         return {"ok": False, "error": f"Old path denied: {op}"}
+    if not is_allowed_path(np):
+         return {"ok": False, "error": f"New path denied: {np}"}
+
+    try:
+        with open(op, "r", encoding="utf-8", errors="replace") as f1:
+            old_lines = f1.readlines()
+        with open(np, "r", encoding="utf-8", errors="replace") as f2:
+            new_lines = f2.readlines()
+    except Exception as e:
+        return {"ok": False, "error": f"Failed to read files: {e}"}
+
+    diff_gen = difflib.unified_diff(
+        old_lines, new_lines,
+        fromfile=os.path.basename(op),
+        tofile=os.path.basename(np),
+        n=3
+    )
+    diff_text = "".join(diff_gen)
+
+    if not diff_text.strip():
+        return {"ok": True, "data": {"diff": "", "summary": "No changes detected."}}
+
+    # If diff is massive, truncate it before sending to LLM
+    prompt_diff = diff_text
+    if len(prompt_diff) > 4000:
+        prompt_diff = prompt_diff[:4000] + "\n... [diff truncated] ..."
+
+    system_prompt = "You are an expert coder. Summarize these code changes concisely in 1-2 sentences. Focus on intent."
+    user_prompt = f"Changes:\n```diff\n{prompt_diff}\n```\nSummarize the purpose of this change."
+
+    summary = "Diff generated (Ollama unavailable)."
+    try:
+        body = json.dumps({
+            "model": model,
+            "system": system_prompt,
+            "prompt": user_prompt,
+            "stream": False,
+            "options": {"temperature": 0.1, "num_predict": 100},
+        }).encode("utf-8")
+        req = urllib.request.Request(_OLLAMA_URL, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if "response" in raw:
+            summary = raw["response"].strip()
+    except Exception:
+        pass # fallback to basic string
+
+    return {"ok": True, "data": {"diff": diff_text[:10000], "summary": summary}}

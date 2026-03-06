@@ -181,3 +181,69 @@ class AnionDLoggerAdapter:
             return call("log_event", payload={"source": "terminal", "event": command, "meta": meta}, sock_path=self.sock_path, timeout=4.0)
         except Exception:
             return None
+
+
+# ---------------------------------------------------------------------------
+# Convenience methods added in Memory Layer (Phase 5)
+# ---------------------------------------------------------------------------
+
+class MemoryClient:
+    """
+    Thin wrapper for the memory-layer RPC ops.
+    Can be used standalone or mixed into AnionDClient.
+    """
+
+    def __init__(self, sock_path: str = DEFAULT_SOCK, timeout: float = 4.0):
+        self.sock_path = sock_path
+        self.timeout = timeout
+
+    def _call(self, op: str, payload: dict) -> dict:
+        return call(op, payload, sock_path=self.sock_path, timeout=self.timeout)
+
+    # ---- Goals ----
+
+    def goal_add(self, title: str, description: str = "", priority: int = 5) -> Optional[dict]:
+        """Create a new goal. Returns the goal dict or None on failure."""
+        r = self._call("goal_add", {"title": title, "description": description, "priority": priority})
+        return (r.get("data") or {}).get("goal") if r.get("ok") else None
+
+    def goal_update(self, goal_id: int, status: Optional[str] = None, notes: Optional[str] = None) -> bool:
+        """Update a goal. Returns True if updated."""
+        payload: dict = {"goal_id": goal_id}
+        if status is not None:
+            payload["status"] = status
+        if notes is not None:
+            payload["notes"] = notes
+        r = self._call("goal_update", payload)
+        return bool((r.get("data") or {}).get("updated")) if r.get("ok") else False
+
+    def goals_list(self, status: Optional[str] = None, limit: int = 50) -> List[dict]:
+        """List goals, optionally filtered by status."""
+        payload: dict = {"limit": limit}
+        if status:
+            payload["status"] = status
+        r = self._call("goals_list", payload)
+        return (r.get("data") or {}).get("goals", []) if r.get("ok") else []
+
+    # ---- Key-Value Memory ----
+
+    def memory_write(self, key: str, value: str, category: str = "general") -> Optional[dict]:
+        """Write (upsert) a memory key. Returns the stored row or None on failure."""
+        r = self._call("memory_write", {"key": key, "value": value, "category": category})
+        return (r.get("data") or {}).get("memory") if r.get("ok") else None
+
+    def memory_recall(self, key: Optional[str] = None, category: Optional[str] = None, limit: int = 50) -> List[dict]:
+        """Recall memory entries. Filter by exact key or category."""
+        payload: dict = {"limit": limit}
+        if key:
+            payload["key"] = key
+        if category:
+            payload["category"] = category
+        r = self._call("memory_recall", payload)
+        return (r.get("data") or {}).get("rows", []) if r.get("ok") else []
+
+    def memory_delete(self, key: str) -> bool:
+        """Delete a memory key. Returns True if it existed."""
+        r = self._call("memory_delete", {"key": key})
+        return bool((r.get("data") or {}).get("deleted")) if r.get("ok") else False
+

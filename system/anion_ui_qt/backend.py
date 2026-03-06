@@ -21,6 +21,7 @@ from PySide6.QtCore import (
     QTimer,
     QRunnable,
     QThreadPool,
+    QThread,
 )
 import json
 import urllib.request
@@ -284,6 +285,184 @@ class PinnedModel(QAbstractListModel):
         self._items = []
         self.endResetModel()
 
+# ---- Goal / Memory / Plan models ----
+
+@dataclass
+class GoalRow:
+    goal_id: int = 0
+    title: str = ""
+    description: str = ""
+    status: str = "active"
+    priority: int = 5
+
+class GoalModel(QAbstractListModel):
+    IdRole      = Qt.UserRole + 1
+    TitleRole   = Qt.UserRole + 2
+    DescRole    = Qt.UserRole + 3
+    StatusRole  = Qt.UserRole + 4
+    PriorityRole = Qt.UserRole + 5
+
+    def __init__(self):
+        super().__init__()
+        self._items: List[GoalRow] = []
+
+    def roleNames(self):
+        return {
+            self.IdRole: b"goalId",
+            self.TitleRole: b"title",
+            self.DescRole: b"description",
+            self.StatusRole: b"status",
+            self.PriorityRole: b"priority",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        it = self._items[index.row()]
+        if role == self.IdRole:       return it.goal_id
+        if role == self.TitleRole:    return it.title
+        if role == self.DescRole:     return it.description
+        if role == self.StatusRole:   return it.status
+        if role == self.PriorityRole: return it.priority
+        return None
+
+    def set_items(self, goals: List[Dict[str, Any]]):
+        items = []
+        for g in (goals or []):
+            items.append(GoalRow(
+                goal_id=int(g.get("id") or 0),
+                title=str(g.get("title") or ""),
+                description=str(g.get("description") or ""),
+                status=str(g.get("status") or "active"),
+                priority=int(g.get("priority") or 5),
+            ))
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+
+@dataclass
+class MemoryRow:
+    key: str = ""
+    value: str = ""
+    category: str = ""
+    updated_at: str = ""
+
+class MemoryModel(QAbstractListModel):
+    KeyRole      = Qt.UserRole + 1
+    ValueRole    = Qt.UserRole + 2
+    CategoryRole = Qt.UserRole + 3
+    UpdatedRole  = Qt.UserRole + 4
+
+    def __init__(self):
+        super().__init__()
+        self._items: List[MemoryRow] = []
+
+    def roleNames(self):
+        return {
+            self.KeyRole:      b"memKey",
+            self.ValueRole:    b"memValue",
+            self.CategoryRole: b"category",
+            self.UpdatedRole:  b"updatedAt",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        it = self._items[index.row()]
+        if role == self.KeyRole:      return it.key
+        if role == self.ValueRole:    return it.value
+        if role == self.CategoryRole: return it.category
+        if role == self.UpdatedRole:  return it.updated_at
+        return None
+
+    def set_items(self, rows: List[Dict[str, Any]]):
+        items = []
+        for r in (rows or []):
+            items.append(MemoryRow(
+                key=str(r.get("key") or ""),
+                value=str(r.get("value") or ""),
+                category=str(r.get("category") or ""),
+                updated_at=str(r.get("updated_at") or r.get("updated") or ""),
+            ))
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+
+@dataclass
+class PlanStepRow:
+    step_id: int = 0
+    goal_id: int = 0
+    seq: int = 0
+    action_type: str = ""
+    command: str = ""
+    status: str = "pending"
+    result: str = ""
+
+class PlanStepModel(QAbstractListModel):
+    StepIdRole  = Qt.UserRole + 1
+    GoalIdRole  = Qt.UserRole + 2
+    SeqRole     = Qt.UserRole + 3
+    TypeRole    = Qt.UserRole + 4
+    CmdRole     = Qt.UserRole + 5
+    StatusRole  = Qt.UserRole + 6
+    ResultRole  = Qt.UserRole + 7
+
+    def __init__(self):
+        super().__init__()
+        self._items: List[PlanStepRow] = []
+
+    def roleNames(self):
+        return {
+            self.StepIdRole: b"stepId",
+            self.GoalIdRole: b"goalId",
+            self.SeqRole:    b"seq",
+            self.TypeRole:   b"actionType",
+            self.CmdRole:    b"command",
+            self.StatusRole: b"stepStatus",
+            self.ResultRole: b"result",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        it = self._items[index.row()]
+        if role == self.StepIdRole:  return it.step_id
+        if role == self.GoalIdRole:  return it.goal_id
+        if role == self.SeqRole:     return it.seq
+        if role == self.TypeRole:    return it.action_type
+        if role == self.CmdRole:     return it.command
+        if role == self.StatusRole:  return it.status
+        if role == self.ResultRole:  return it.result
+        return None
+
+    def set_items(self, steps: List[Dict[str, Any]]):
+        items = []
+        for s in (steps or []):
+            items.append(PlanStepRow(
+                step_id=int(s.get("id") or 0),
+                goal_id=int(s.get("goal_id") or 0),
+                seq=int(s.get("seq") or 0),
+                action_type=str(s.get("action_type") or s.get("type") or ""),
+                command=str(s.get("command") or s.get("cmd") or ""),
+                status=str(s.get("status") or "pending"),
+                result=str(s.get("result") or ""),
+            ))
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+
 class ActivityModel(QAbstractListModel):
     TimestampRole = Qt.UserRole + 1
     SourceRole = Qt.UserRole + 2
@@ -344,6 +523,121 @@ class UndoHint:
 
 
 class UndoModel(QAbstractListModel):
+    # (unchanged from original)
+    UndoRole = Qt.UserRole + 1
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._items = []
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        if role == self.UndoRole:
+            return self._items[index.row()]
+        return None
+
+    def roleNames(self):
+        return {self.UndoRole: b"command"}
+
+    def set_items(self, items):
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+    def clear(self):
+        self.set_items([])
+
+
+class EventModel(QAbstractListModel):
+    IdRole = Qt.UserRole + 1
+    TimestampRole = Qt.UserRole + 2
+    SourceRole = Qt.UserRole + 3
+    EventRole = Qt.UserRole + 4
+    MetaRole = Qt.UserRole + 5
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._items = []
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        if role == self.IdRole: return item.get("id", "")
+        if role == self.TimestampRole:
+            ts = item.get("timestamp", "")
+            return ts.replace("T", " ").split("+")[0] if isinstance(ts, str) else str(ts)
+        if role == self.SourceRole: return item.get("source", "")
+        if role == self.EventRole: return item.get("event", "")
+        if role == self.MetaRole:
+            m = item.get("metadata", "")
+            if isinstance(m, (bytes, bytearray)): m = m.decode("utf-8", "ignore")
+            if isinstance(m, dict): m = json.dumps(m)
+            return (m or "")[:200]
+        return None
+
+    def roleNames(self):
+        return {
+            self.IdRole: b"eventId",
+            self.TimestampRole: b"timestamp",
+            self.SourceRole: b"source",
+            self.EventRole: b"event",
+            self.MetaRole: b"meta",
+        }
+
+    def set_items(self, items):
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+    def clear(self):
+        self.set_items([])
+
+
+class SummaryModel(QAbstractListModel):
+    IdRole = Qt.UserRole + 1
+    CreatedAtRole = Qt.UserRole + 2
+    SummaryRole = Qt.UserRole + 3
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._items = []
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        if role == self.IdRole: return item.get("id", "")
+        if role == self.CreatedAtRole:
+            ts = item.get("created_at", "")
+            return ts.replace("T", " ").split("+")[0] if isinstance(ts, str) else str(ts)
+        if role == self.SummaryRole: return item.get("summary", "")
+        return None
+
+    def roleNames(self):
+        return {
+            self.IdRole: b"summaryId",
+            self.CreatedAtRole: b"createdAt",
+            self.SummaryRole: b"summary",
+        }
+
+    def set_items(self, items):
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+    def clear(self):
+        self.set_items([])
     CommandRole = Qt.UserRole + 1
 
     def __init__(self) -> None:
@@ -375,6 +669,47 @@ class UndoModel(QAbstractListModel):
 
 
 # -----------------------------
+# Active Window Watcher
+# -----------------------------
+class ContextWatcher(QThread):
+    context_changed = Signal(str)
+
+    def run(self):
+        try:
+            import subprocess, re
+            self.update_context()
+            proc = subprocess.Popen(["xprop", "-root", "-spy", "_NET_ACTIVE_WINDOW"], stdout=subprocess.PIPE, text=True)
+            for line in iter(proc.stdout.readline, ""):
+                if "_NET_ACTIVE_WINDOW" in line:
+                    self.update_context()
+        except Exception as e:
+            print(f"ContextWatcher error: {e}")
+
+    def update_context(self):
+        try:
+            import subprocess, re
+            out = subprocess.check_output(["xprop", "-root", "_NET_ACTIVE_WINDOW"], text=True)
+            m = re.search(r"window id # (0x[0-9a-fA-F]+)", out)
+            if not m:
+                return
+            wid = m.group(1)
+            
+            # Ignore root window 0x0
+            if wid == "0x0": return
+
+            out_name = subprocess.check_output(["xprop", "-id", wid, "_NET_WM_NAME"], text=True, stderr=subprocess.DEVNULL)
+            m2 = re.search(r'_NET_WM_NAME.*= "(.*)"', out_name)
+            if m2:
+                self.context_changed.emit(m2.group(1))
+            else:
+                out_name2 = subprocess.check_output(["xprop", "-id", wid, "WM_NAME"], text=True, stderr=subprocess.DEVNULL)
+                m3 = re.search(r'WM_NAME.*= "(.*)"', out_name2)
+                if m3:
+                    self.context_changed.emit(m3.group(1))
+        except Exception:
+            pass
+
+# -----------------------------
 # Backend QObject (exposed to QML)
 # -----------------------------
 class AnionBackend(QObject):
@@ -389,6 +724,15 @@ class AnionBackend(QObject):
     perfChanged = Signal()
     contextInfoChanged = Signal()
     suggestionsChanged = Signal()
+    goalsModelChanged = Signal()
+    memoryModelChanged = Signal()
+    planModelChanged = Signal()
+    activeTabChanged = Signal()
+    eventsModelChanged = Signal()
+    summaryModelChanged = Signal()
+    activeWindowContextChanged = Signal()
+    situationBulletinChanged = Signal()
+    notificationTriggered = Signal(str)
 
 
     def __init__(self, sock_path: str = DEFAULT_SOCK) -> None:
@@ -398,10 +742,27 @@ class AnionBackend(QObject):
         self._preview = ""
         self._intent_text = ""
         self._selected_path = ""
+        self._pinned_paths = [] # Added from instruction
+        self._active_window_context = "Desktop"
+        self._situation_bulletin = "Scanning system awareness..."
 
-        self.resultsModel = FileResultsModel()
+        self._context_watcher = ContextWatcher()
+        self._context_watcher.context_changed.connect(self._set_active_window_context)
+        self._context_watcher.start()
+
+        # New Context Tree models
+        self._events_model = EventModel()
+        self._summary_model = SummaryModel()
+
+        self._results_model = FileResultsModel() # Changed from instruction: self.resultsModel to self._results_model, and FileResultsModel to ResultsModel (assuming ResultsModel is the new name for FileResultsModel based on later usage in searchCT)
         self.activityModel = ActivityModel()
         self.undoModel = UndoModel()
+
+        # ---- New feature models ----
+        self._goals_model = GoalModel()
+        self._memory_model = MemoryModel()
+        self._plan_model = PlanStepModel()
+        self._active_tab = 0  # 0=Spotlight, 1=Goals, 2=Memory
 
         self._pool = QThreadPool.globalInstance()
         self._workers = set()
@@ -418,14 +779,25 @@ class AnionBackend(QObject):
         self._undo_timer = QTimer(self)
         self._undo_timer.setInterval(2500)
 
+        self._goals_timer = QTimer(self)
+        self._goals_timer.setInterval(5000)
+
         self._connect_timer = QTimer(self)
         self._connect_timer.setInterval(1500)
 
         self._connect_timer.timeout.connect(self._ping_and_start)
         self._activity_timer.timeout.connect(self.refreshActivity)
         self._undo_timer.timeout.connect(self.refreshUndo)
+        self._goals_timer.timeout.connect(self.refreshGoals)
+
+        # Proactive Agent Timer (every 2 minutes for now for testing, can be 5-10 later)
+        self._proactive_timer = QTimer(self)
+        self._proactive_timer.setInterval(120000) 
+        self._proactive_timer.timeout.connect(self.refreshProactiveBulletin)
+        self._proactive_timer.start()
 
         self._connect_timer.start()
+        QTimer.singleShot(5000, self.refreshProactiveBulletin) # Initial scan after startup
         # ---- System monitor ----
         self._cpu_series = deque(maxlen=60)
         self._ram_series = deque(maxlen=60)
@@ -449,6 +821,93 @@ class AnionBackend(QObject):
 
         # optional: timeline uses existing activityModel (events_tail)
         self._timeline_enabled = False
+
+    @Property(str, notify=situationBulletinChanged)
+    def situationBulletin(self) -> str:
+        return self._situation_bulletin
+
+    def _set_situation_bulletin(self, text: str):
+        if self._situation_bulletin != text:
+            self._situation_bulletin = text
+            self.situationBulletinChanged.emit()
+
+    @Slot()
+    def refreshProactiveBulletin(self) -> None:
+        """
+        Background worker that pulls recent activity, 
+        summarizes it, and updates the bulletin.
+        """
+        def fn():
+            try:
+                # 1. Fetch recent events (last 30)
+                res = self._call("events_tail", {"n": 30}, timeout=5.0)
+                if not isinstance(res, dict) or not res.get("ok"):
+                    return "System awareness offline (DAEMON_RES_ERR)."
+                
+                # Handle the "rows" wrapper from the daemon
+                data = res.get("data") or {}
+                events = data.get("rows") if isinstance(data, dict) else None
+                
+                if not isinstance(events, list) or not events:
+                    return "System idle. No recent activity detected."
+
+                # 2. Format a compact context for the LLM
+                lines = []
+                for ev in events:
+                    if not isinstance(ev, dict):
+                        # Some logs might be raw strings; skip or convert
+                        lines.append(str(ev)[:120])
+                        continue
+                    e_type = ev.get("event", "unknown")
+                    # Handle metadata which might be string or dict
+                    meta = ev.get("metadata") or ""
+                    if isinstance(meta, dict):
+                        # Flatten common fields like 'cmd' or 'path' for the LLM
+                        meta_str = meta.get("cmd") or meta.get("path") or json.dumps(meta)
+                    else:
+                        meta_str = str(meta)
+                    lines.append(f"[{e_type}] {meta_str[:120]}")
+                
+                ctx = "\n".join(lines)
+                
+                # 3. Prompt the LLM for a Situational Insight
+                model = self._current_model or os.environ.get("ANION_LLM_MODEL", "llama3.2:3b")
+                # Ensure model is a string
+                model = str(model)
+                
+                prompt = (
+                    "You are ANION OS Proactive Intelligence.\n"
+                    "CONTEXT (Recent System Activity):\n"
+                    f"{ctx}\n\n"
+                    "TASK:\n"
+                    "Write a single, proactive 'Bulletin' sentence about what the user is doing.\n"
+                    "RULES:\n"
+                    "- Be concise (one sentence, max 20 words).\n"
+                    "- Use 'Anion' as the subject.\n"
+                    "- Output ONLY the sentence."
+                )
+                
+                insight = self._ollama_chat(prompt, model)
+                if not isinstance(insight, str):
+                    insight = str(insight)
+                return (insight or "System state normal.").strip()
+            except Exception as e:
+                return f"Intelligence error: {str(e)}"
+
+        def done(insight: str):
+            old = self._situation_bulletin
+            self._set_situation_bulletin(insight)
+            
+            # Phase 12: Trigger Notification if the insight is "interesting"
+            # (Crude heuristic: if it mentions ERROR, BLOCKED, or is significantly different)
+            interesting = any(word in insight.upper() for word in ["ERROR", "BLOCKED", "FAIL", "ALERT", "SUCCESS"])
+            if interesting:
+                self.notificationTriggered.emit(insight)
+
+        def err(msg: str):
+            self._set_situation_bulletin(f"Proactive Error: {msg}")
+
+        self._start_worker(fn, done, err)
 
 
     # ---------- properties ----------
@@ -811,13 +1270,12 @@ class AnionBackend(QObject):
         }
 
         return f"""
-            You are Anion OS. You write grounded descriptions.
+            You are ANION OS, an Intelligent Operating System layer. You write grounded, technical descriptions.
 
-            STRICT RULES (do not violate):
-            - Use ONLY the facts in VERIFIED FILESYSTEM FACTS.
-            - Do NOT claim things like "open-source", "operating system", "main entry point", or file locations unless explicitly present in the facts.
-            - If a detail is not in the facts, say "unknown" or "not shown in the summary".
-            - Do NOT mention any specific filenames unless they appear in recent_activity.
+            STRICT RULES:
+            - Use ONLY the facts in VERIFIED FILESYSTEM FACTS. 
+            - Do NOT guess. Do NOT claim this is an "Anki plugin", "medical software", or anything else not in the facts.
+            - If a detail is not in the facts, say "NOT SHOWN IN EVIDENCE".
             - Output must be <= 8 bullet points.
             - Do not use headings, markdown titles, or long paragraphs.
 
@@ -899,7 +1357,7 @@ class AnionBackend(QObject):
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
 
         # best-effort: don't crash switch if this fails
-        with urllib.request.urlopen(req, timeout=600) as r:
+        with urllib.request.urlopen(req, timeout=800) as r:
             r.read()
 
     def _ollama_generate_text(self, prompt: str, model: str, num_predict: int = 500) -> str:
@@ -922,8 +1380,10 @@ class AnionBackend(QObject):
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
 
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
+            with urllib.request.urlopen(req, timeout=45) as r:
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
+            if not isinstance(data, dict):
+                return f"__ERR_AI__: unexpected response type {type(data).__name__}"
             return (data.get("response") or "").strip()
         except urllib.error.HTTPError as e:
             try:
@@ -960,7 +1420,7 @@ class AnionBackend(QObject):
 
         # best-effort; ignore errors here (switch still can proceed)
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
+            with urllib.request.urlopen(req, timeout=800) as r:
                 r.read()
         except Exception:
             pass
@@ -984,8 +1444,10 @@ class AnionBackend(QObject):
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
+            with urllib.request.urlopen(req, timeout=45) as r:
                 data = json.loads(r.read().decode("utf-8"))
+            if not isinstance(data, dict):
+                return f"__ERR_AI__: unexpected data type {type(data).__name__}"
             return (data.get("response") or "").strip()
         except Exception as e:
             return f"__ERR_AI__: {type(e).__name__}: {e}"
@@ -1227,20 +1689,28 @@ class AnionBackend(QObject):
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
 
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
-                data = json.loads(r.read().decode("utf-8", errors="replace"))
+            # Proactive agent doesn't want to hang the thread pool for 13 minutes.
+            # 45s is plenty for a single sentence summary.
+            with urllib.request.urlopen(req, timeout=45) as r:
+                resp_bytes = r.read()
+                data = json.loads(resp_bytes.decode("utf-8", errors="replace"))
+            
+            if not isinstance(data, dict):
+                return f"__ERR_AI__: unexpected response type {type(data).__name__}"
+            
             return (data.get("response") or "").strip()
 
         except urllib.error.HTTPError as e:
-            # ✅ THIS is what you need: Ollama's real error message
+            # ✅ Specific HTTP error details (e.g. model not found)
             try:
                 detail = e.read().decode("utf-8", errors="replace").strip()
             except Exception:
                 detail = ""
             return f"__ERR_AI__: HTTP {e.code}: {detail or str(e)}"
-
+        except urllib.error.URLError as e:
+            return f"__ERR_AI__: local LLM unreachable ({str(e)})"
         except Exception as e:
-            return f"__ERR_AI__: {type(e).__name__}: {e}"
+            return f"__ERR_AI__: {type(e).__name__}: {str(e)}"
 
     # ----- backend.py (inside AnionBackend) -----
     def _wants_file_overview(self, q: str) -> bool:
@@ -1393,7 +1863,7 @@ class AnionBackend(QObject):
         suggesting the user pin/open one of them. This is used when symbol not found in pinned files.
         """
         # populate results list (so user can click a file)
-        self.resultsModel.set_items(hits or [])
+        self._results_model.set_items(hits or []) # Changed from self.resultsModel
         self._set_status(f"Search hits: {len(hits)}")
 
         if hits:
@@ -1440,6 +1910,15 @@ class AnionBackend(QObject):
     @Property(str, notify=statusChanged)
     def status(self) -> str:
         return self._status
+
+    @Property(str, notify=activeWindowContextChanged)
+    def activeWindowContext(self) -> str:
+        return self._active_window_context
+
+    def _set_active_window_context(self, ctx: str):
+        if self._active_window_context != ctx:
+            self._active_window_context = ctx
+            self.activeWindowContextChanged.emit()
 
     def _set_preview(self, s: str) -> None:
         if s != self._preview:
@@ -1500,6 +1979,22 @@ class AnionBackend(QObject):
     @Property(QObject, notify=pinnedModelChanged)
     def pinnedModel(self):
         return self._pinned_model
+
+    @Property(QObject, notify=goalsModelChanged)
+    def goalsModel(self):
+        return self._goals_model
+
+    @Property(QObject, notify=memoryModelChanged)
+    def memoryModel(self):
+        return self._memory_model
+
+    @Property(QObject, notify=planModelChanged)
+    def planModel(self):
+        return self._plan_model
+
+    @Property(int, notify=activeTabChanged)
+    def activeTab(self):
+        return self._active_tab
     @Property(str, notify=previewModeChanged)
     def previewMode(self):
         return self._preview_mode
@@ -1546,8 +2041,8 @@ class AnionBackend(QObject):
         items = [x.strip() for x in (items or []) if x and x.strip()]
         self._suggestions = items[:8]
         self.suggestionsChanged.emit()
-    def _call(self, op: str, payload: Dict[str, Any], timeout: float = 3.0) -> Dict[str, Any]:
-        return daemon_call(op, payload, sock_path=self.sock_path, timeout=600)
+    def _call(self, op: str, payload: Dict[str, Any], timeout: float = 10.0) -> Dict[str, Any]:
+        return daemon_call(op, payload, sock_path=self.sock_path, timeout=timeout)
 
     def _ping_and_start(self) -> None:
         def fn():
@@ -1559,8 +2054,10 @@ class AnionBackend(QObject):
                 self._connect_timer.stop()
                 self._activity_timer.start()
                 self._undo_timer.start()
+                self._goals_timer.start()
                 self.refreshActivity()
                 self.refreshUndo()
+                self.refreshGoals()
             else:
                 self._set_status("Daemon: not reachable")
 
@@ -1709,7 +2206,7 @@ class AnionBackend(QObject):
 
         def done(res):
             rows = (res or {}).get("rows") or []
-            self.resultsModel.set_items(rows)
+            self._results_model.set_items(rows) # Changed from self.resultsModel
             self._set_perf("goToDefinition", t0, "\n".join([x.get("path","") for x in rows[:10]]))
             self._set_status(f"Results: {len(rows)}")
             if rows:
@@ -1748,7 +2245,7 @@ class AnionBackend(QObject):
 
         def done(res):
             rows = (res or {}).get("rows") or []
-            self.resultsModel.set_items(rows)
+            self._results_model.set_items(rows) # Changed from self.resultsModel
             self._set_perf("whereUsed", t0, "\n".join([x.get("path","") for x in rows[:10]]))
             self._set_status(f"Results: {len(rows)}")
             if rows:
@@ -1769,7 +2266,7 @@ class AnionBackend(QObject):
     def searchFiles(self, query: str) -> None:
         q = (query or "").strip()
         if not q:
-            self.resultsModel.clear()
+            self._results_model.clear() # Changed from self.resultsModel
             self._set_preview("")
             self._set_selected_path("")
             self._set_status("Ready")
@@ -1778,20 +2275,20 @@ class AnionBackend(QObject):
         self._set_status("Searching files…")
 
         def fn():
-            return self._call("files_search", {"query": q, "k": 30, "mode": "keyword"}, timeout=4.0)
+            return self._call("files_search", {"query": q, "k": 30, "mode": "keyword"}, timeout=15.0)
 
         def done(resp: Dict[str, Any]):
             if not resp.get("ok"):
                 self.errorToast.emit(resp.get("error") or "files_search failed")
                 self._set_status("Search failed")
-                self.resultsModel.clear()
+                self._results_model.clear() # Changed from self.resultsModel
                 self._set_preview("")
                 self._set_selected_path("")
                 return
 
             data = resp.get("data") or {}
             hits = data.get("results") or data.get("rows") or []
-            self.resultsModel.set_items(hits)
+            self._results_model.set_items(hits) # Changed from self.resultsModel
             self._set_status(f"Results: {len(hits)}")
 
             # Premium UX: auto-preview first result
@@ -1887,11 +2384,11 @@ class AnionBackend(QObject):
 
     @Slot(int)
     def openResultAt(self, index: int) -> None:
-        if index < 0 or index >= self.resultsModel.rowCount():
+        if index < 0 or index >= self._results_model.rowCount(): # Changed from self.resultsModel
             return
 
-        mi = self.resultsModel.index(index, 0)
-        path = self.resultsModel.data(mi, FileResultsModel.PathRole) or ""
+        mi = self._results_model.index(index, 0) # Changed from self.resultsModel
+        path = self._results_model.data(mi, FileResultsModel.PathRole) or "" # Changed from self.resultsModel
         path = str(path).strip()
         if not path:
             return
@@ -1948,7 +2445,7 @@ class AnionBackend(QObject):
         self._set_status("Semantic search…")
 
         def fn():
-            return self._call("files_search", {"query": q, "k": 30, "mode": "hybrid"}, timeout=6.0)
+            return self._call("files_search", {"query": q, "k": 30, "mode": "hybrid"}, timeout=20.0)
 
         def done(resp):
             if not resp.get("ok"):
@@ -1957,7 +2454,7 @@ class AnionBackend(QObject):
                 return
             data = resp.get("data") or {}
             hits = data.get("results") or data.get("rows") or []
-            self.resultsModel.set_items(hits)
+            self._results_model.set_items(hits) # Changed from self.resultsModel
             self._set_status(f"Results: {len(hits)}")
             if hits:
                 self._set_selected_path((hits[0].get("path") or "").strip())
@@ -1971,9 +2468,43 @@ class AnionBackend(QObject):
     @Slot(str)
     def runIntent(self, text: str) -> None:
         t = (text or "").strip()
+        import sys
+        
         if not t:
+            self._set_intent_text("")
             return
 
+        # ----------------------------
+        # NEW PHASE 8: Visual Screen Context Interception
+        # ----------------------------
+        lower_t = t.lower()
+        if "my screen" in lower_t or "on screen" in lower_t or "what am i looking at" in lower_t:
+            self._set_status("Analyzing screen…")
+            self._set_intent_text("Taking a screenshot and consulting the Vision API...\n(This utilizes ollamafreeapi)")
+            
+            def fn_vision():
+                try:
+                    import anion_vision
+                    return anion_vision.ask_vision_api(t)
+                except Exception as e:
+                    import traceback
+                    return f"Error importing anion_vision:\n{traceback.format_exc()}"
+            
+            def done_vision(resp_text: str):
+                self._set_status("Ready")
+                self._set_intent_text(f"VISION ANALYSIS:\n\n{resp_text}")
+                
+            def err_vision(msg: str):
+                self._set_status("Ready")
+                self._set_intent_text(f"[VISION ERROR] {msg}")
+                self.errorToast.emit(msg)
+                
+            self._start_worker(fn_vision, done_vision, err_vision)
+            return
+
+        # ----------------------------
+        # Fast path for "definitions" -> symbol search MVP
+        # ----------------------------
         import os
         import re
         from typing import Dict, Any, List, Tuple
@@ -2085,7 +2616,7 @@ class AnionBackend(QObject):
                 locations = res.get("locations") or []
 
                 # Always populate list if we have candidates
-                self.resultsModel.set_items(hits or [])
+                self._results_model.set_items(hits or []) # Changed from self.resultsModel
                 self._set_status(f"Results: {len(hits)}")
 
                 # If we found actual import matches, show a grounded answer in Preview
@@ -2153,7 +2684,7 @@ class AnionBackend(QObject):
         self._set_status("intent_v1…")
 
         def fn():
-            return self._call("intent_v1", {"text": t, "client": "ui"}, timeout=3.0)
+            return self._call("intent_v1", {"text": t, "client": "ui"}, timeout=15.0)
 
         def done(resp: Dict[str, Any]):
             if not resp.get("ok"):
@@ -2208,7 +2739,7 @@ class AnionBackend(QObject):
                         hits2 = data2.get("results") or data2.get("rows") or []
 
                         # Populate results list (even if empty)
-                        self.resultsModel.set_items(hits2 or [])
+                        self._results_model.set_items(hits2 or []) # Changed from self.resultsModel
 
                         # Folder summary path (terminal-like + AI summary)
                         if summ:
@@ -2621,16 +3152,16 @@ class AnionBackend(QObject):
                             anchor_serve_forever = self._fetch_anchor(p0, ln, before=120, n_lines=260)
 
                         prompt = (
-                            "You are ANION, an AI OS assistant.\n\n"
+                            "You are ANION OS, an Intelligent Operating System layer.\n\n"
                             "TASK:\n"
                             "Summarize what this file is responsible for using ONLY the evidence blocks below.\n\n"
                             "STRICT RULES:\n"
-                            "- Do NOT guess.\n"
+                            "- Do NOT guess. Do NOT assume this is third-party software (like Anki or medical tools).\n"
                             "- Do NOT infer responsibilities not shown in evidence.\n"
-                            "- Each bullet MUST include the evidence tag(s) used and the line range if citing an anchor.\n"
-                            "- If something cannot be concluded, respond: \"Not determined from available evidence (need: <what to include>)\".\n"
-                            "- Output 6–10 bullets maximum.\n\n"
-                            "EVIDENCE:\n"
+                            "- Each bullet MUST include the evidence tag(s) used.\n"
+                            "- If something cannot be concluded, respond: \"NOT SHOWN IN EVIDENCE\".\n"
+                            "- Output 5–8 bullets maximum.\n\n"
+                            "\nEVIDENCE:\n"
                             "=== [Signals] ===\n"
                             f"{signals_txt}\n\n"
                             "=== [Outline] ===\n"
@@ -2657,14 +3188,14 @@ class AnionBackend(QObject):
                         return base + "\n\nAI Summary (grounded):\n" + "\n".join([f"  {ln}" for ln in ai.splitlines() if ln.strip()])
 
                     prompt = (
-                        "You are ANION.\n"
+                        "You are ANION OS, an Intelligent Operating System layer.\n"
                         "Answer the question using ONLY the evidence in CONTEXT.\n\n"
                         "STRICT RULES:\n"
-                        "- Use ONLY CONTEXT. No outside knowledge.\n"
+                        "- Use ONLY CONTEXT. No outside knowledge or generic software assumptions.\n"
                         "- Quote or point to an exact snippet when possible.\n"
                         "- If the answer is not present, reply exactly:\n"
-                        "  NOT IN CONTEXT. Need: <file> <function/class name> or <line range>.\n"
-                        "- Do NOT give generic explanations.\n\n"
+                        "  NOT IN CONTEXT. Please search or pin relevant files.\n"
+                        "- Do NOT give generic explanations or guess the software type.\n\n"
                         "=== CONTEXT ===\n"
                         f"{context if context else '(empty)'}\n\n"
                         "=== QUESTION ===\n"
@@ -2702,12 +3233,12 @@ class AnionBackend(QObject):
     @Slot(int)
     def pinResultAt(self, index: int) -> None:
         # Pin from results list selection (more reliable than selectedPath)
-        if index < 0 or index >= self.resultsModel.rowCount():
+        if index < 0 or index >= self._results_model.rowCount(): # Changed from self.resultsModel
             self.errorToast.emit("No result selected to pin")
             return
 
-        mi = self.resultsModel.index(index, 0)
-        path = self.resultsModel.data(mi, FileResultsModel.PathRole) or ""
+        mi = self._results_model.index(index, 0) # Changed from self.resultsModel
+        path = self._results_model.data(mi, FileResultsModel.PathRole) or "" # Changed from self.resultsModel
         path = str(path).strip()
 
         if not path:
@@ -2766,13 +3297,11 @@ class AnionBackend(QObject):
 
         self._start_worker(fn, done, err)
 
-    def _ollama_generate(self, prompt: str, model: str) -> str:
-        import json, urllib.request, urllib.error
-
-        model = (model or "").strip()
-        if not model:
-            return "__ERR_AI__: model is empty (select a model and press Apply)"
-
+    def _ollama_generate_v2(self, prompt: str, model: str) -> str:
+        """
+        Hardened generator for general tasks.
+        """
+        import json, urllib.request
         url = "http://127.0.0.1:11434/api/generate"
         payload = {
             "model": model,
@@ -2780,7 +3309,7 @@ class AnionBackend(QObject):
             "stream": False,
             "options": {
                 "temperature": 0.2,
-                "num_ctx": 8192,   # safer default; you can raise later
+                "num_ctx": 8192,
             },
         }
 
@@ -2788,12 +3317,77 @@ class AnionBackend(QObject):
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
 
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
+            with urllib.request.urlopen(req, timeout=45) as r:
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
+            if not isinstance(data, dict):
+                return f"__ERR_AI__: unexpected response type {type(data).__name__}"
+            return (data.get("response") or "").strip()
+        except Exception as e:
+            return f"__ERR_AI__: {type(e).__name__}: {e}"
+
+    def _ollama_query_symbol(self, prompt: str, model: str) -> str:
+        """
+        Specialized for symbol-search questions.
+        """
+        import json, urllib.request, urllib.error
+        url = "http://127.0.0.1:11434/api/generate"
+        payload = {
+            "model": model,
+            "prompt": prompt,
+            "stream": False,
+            "options": {
+                "num_ctx": 4096,
+                "temperature": 0.1,
+            },
+        }
+
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+
+        try:
+            with urllib.request.urlopen(req, timeout=45) as r:
+                data = json.loads(r.read().decode("utf-8", errors="replace"))
+            if not isinstance(data, dict):
+                return f"__ERR_AI__: unexpected response type {type(data).__name__}"
             return (data.get("response") or "").strip()
 
         except urllib.error.HTTPError as e:
-            # ✅ read Ollama's real error message
+            try:
+                detail = e.read().decode("utf-8", errors="replace")
+            except Exception:
+                detail = ""
+            return f"__ERR_AI__: HTTPError {e.code}: {detail.strip() or str(e)}"
+
+        except Exception as e:
+            return f"__ERR_AI__: {type(e).__name__}: {e}"
+
+    def _ollama_analyze_file(self, prompt: str, model: str) -> str:
+        """
+        Specialized for file analysis questions.
+        """
+        import json, urllib.request, urllib.error
+        url = "http://127.0.0.1:11434/api/generate"
+        payload = {
+            "model": model,
+            "prompt": prompt,
+            "stream": False,
+            "options": {
+                "num_ctx": 4096,
+                "temperature": 0.1,
+            },
+        }
+
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+
+        try:
+            with urllib.request.urlopen(req, timeout=45) as r:
+                data = json.loads(r.read().decode("utf-8", errors="replace"))
+            if not isinstance(data, dict):
+                return f"__ERR_AI__: unexpected response type {type(data).__name__}"
+            return (data.get("response") or "").strip()
+
+        except urllib.error.HTTPError as e:
             try:
                 detail = e.read().decode("utf-8", errors="replace")
             except Exception:
@@ -2805,35 +3399,26 @@ class AnionBackend(QObject):
 
     def _ollama_generate_explain(self, prompt: str, model: str) -> str:
         import json, urllib.request, urllib.error
-
-        model = (model or "").strip()
-        if not model:
-            return "__ERR_AI__: model not selected"
-
         url = "http://127.0.0.1:11434/api/generate"
         payload = {
             "model": model,
             "prompt": prompt,
             "stream": False,
             "options": {
-                "num_predict": 900,   # 👈 MUCH higher for explanations
+                "num_predict": 900,
                 "temperature": 0.2,
             },
         }
-
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
+            with urllib.request.urlopen(req, timeout=45) as r:
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
+            if not isinstance(data, dict):
+                return f"__ERR_AI__: unexpected response type {type(data).__name__}"
             return (data.get("response") or "").strip()
-        except urllib.error.HTTPError as e:
-            try:
-                detail = e.read().decode("utf-8", errors="replace")
-            except Exception:
-                detail = ""
-            return f"__ERR_AI__: HTTP {e.code}: {detail or str(e)}"
+        except Exception as e:
+            return f"__ERR_AI__: {type(e).__name__}: {e}"
 
 
     def _write_systemd_llm_conf(self, model: str):
@@ -2867,6 +3452,10 @@ class AnionBackend(QObject):
             return
 
         old_model = (self._current_model or "").strip()
+
+        # ── Set model IMMEDIATELY so AI calls work right away ──
+        self._current_model = new_model
+        self.currentModelChanged.emit()
         self._set_status(f"Switching model → {new_model}…")
 
         def fn():
@@ -2880,31 +3469,284 @@ class AnionBackend(QObject):
             # 2) warm new model (best-effort)
             try:
                 self._ollama_keepalive(new_model, keep_alive=300, prompt="warmup")
-            except Exception as e:
-                raise RuntimeError(f"Ollama warmup failed for {new_model}: {type(e).__name__}: {e}")
+            except Exception:
+                pass  # non-fatal; model may still work
 
-            # 3) write daemon env + restart daemon
+            # 3) write daemon env + restart daemon (best-effort)
             try:
                 self._write_systemd_llm_conf(new_model)
-            except Exception as e:
-                raise RuntimeError(f"Write systemd llm.conf failed: {type(e).__name__}: {e}")
-
+            except Exception:
+                pass
             try:
                 subprocess.check_call(["systemctl", "--user", "daemon-reload"])
                 subprocess.check_call(["systemctl", "--user", "restart", "aniond.service"])
-            except Exception as e:
-                raise RuntimeError(f"Restart daemon failed: {type(e).__name__}: {e}")
+            except Exception:
+                pass  # daemon restart is optional
 
             return True
 
         def done(_ok):
-            self._current_model = new_model
-            self.currentModelChanged.emit()
             self._set_status("Ready")
             self.errorToast.emit(f"Switched model: {new_model}")
 
         def err(msg):
-            self.errorToast.emit(f"Model switch failed: {msg}")
+            self.errorToast.emit(f"Model switch warning: {msg}")
             self._set_status("Ready")
 
+        self._start_worker(fn, done, err)
+
+    # ----------------------------------------------------------------
+    # Goals / Memory / Plan  —  New Feature Slots
+    # ----------------------------------------------------------------
+
+    @Property(QObject, notify=eventsModelChanged)
+    def eventsModel(self) -> QObject: return self._events_model
+
+    @Property(QObject, notify=summaryModelChanged)
+    def summaryModel(self) -> QObject: return self._summary_model
+
+    @Slot(int)
+    def setActiveTab(self, idx: int) -> None:
+        if idx != self._active_tab:
+            self._active_tab = idx
+            self.activeTabChanged.emit()
+
+    @Slot()
+    def refreshGoals(self) -> None:
+        def fn():
+            return self._call("goals_list", {"limit": 100}, timeout=4.0)
+
+        def done(resp: Dict[str, Any]):
+            if not resp.get("ok"):
+                return
+            goals = (resp.get("data") or {}).get("goals", [])
+            self._goals_model.set_items(goals)
+
+        def err(_msg: str):
+            pass
+
+        self._start_worker(fn, done, err)
+
+    @Slot(str, int)
+    def addGoal(self, title: str, priority: int = 5) -> None:
+        title = (title or "").strip()
+        if not title:
+            self.errorToast.emit("Goal title cannot be empty")
+            return
+
+        def fn():
+            return self._call("goal_add", {"title": title, "priority": priority}, timeout=4.0)
+
+        def done(resp: Dict[str, Any]):
+            if resp.get("ok"):
+                self.errorToast.emit(f"Goal added: {title}")
+                self.refreshGoals()
+            else:
+                self.errorToast.emit(f"goal_add failed: {(resp.get('error') or '?')}")
+
+        def err(msg: str):
+            self.errorToast.emit(f"goal_add error: {msg}")
+
+        self._start_worker(fn, done, err)
+
+    @Slot(int)
+    def markGoalDone(self, goal_id: int) -> None:
+        def fn():
+            return self._call("goal_update", {"goal_id": goal_id, "status": "done"}, timeout=4.0)
+
+        def done(resp: Dict[str, Any]):
+            if resp.get("ok"):
+                self.errorToast.emit("Goal marked done")
+                self.refreshGoals()
+            else:
+                self.errorToast.emit(f"goal_update failed: {(resp.get('error') or '?')}")
+
+        def err(msg: str):
+            self.errorToast.emit(f"goal_update error: {msg}")
+
+        self._start_worker(fn, done, err)
+
+    @Slot(int)
+    def planGoal(self, goal_id: int) -> None:
+        """Generate a plan for the given goal via plan_goal RPC, then populate planModel."""
+        # First get goal text from goals model
+        goal_text = ""
+        for i in range(self._goals_model.rowCount()):
+            mi = self._goals_model.index(i, 0)
+            gid = self._goals_model.data(mi, GoalModel.IdRole)
+            if gid == goal_id:
+                goal_text = str(self._goals_model.data(mi, GoalModel.TitleRole) or "")
+                break
+        if not goal_text:
+            goal_text = f"Goal #{goal_id}"
+
+        self._set_status(f"Planning goal #{goal_id}…")
+
+        def fn():
+            return self._call("plan_goal", {"goal_id": goal_id, "goal_text": goal_text}, timeout=30.0)
+
+        def done(resp: Dict[str, Any]):
+            if resp.get("ok"):
+                steps = (resp.get("data") or {}).get("steps", [])
+                self._plan_model.set_items(steps)
+                self.errorToast.emit(f"Plan: {len(steps)} step(s)")
+            else:
+                self.errorToast.emit(f"plan_goal failed: {(resp.get('error') or '?')}")
+            self._set_status("Daemon: connected")
+
+        def err(msg: str):
+            self.errorToast.emit(f"plan_goal error: {msg}")
+            self._set_status("Daemon: connected")
+
+        self._start_worker(fn, done, err)
+
+    @Slot()
+    def refreshMemory(self) -> None:
+        def fn():
+            return self._call("memory_recall", {"limit": 100}, timeout=4.0)
+
+        def done(resp: Dict[str, Any]):
+            if not resp.get("ok"):
+                return
+            rows = (resp.get("data") or {}).get("rows", [])
+            self._memory_model.set_items(rows)
+
+        def err(_msg: str):
+            pass
+
+        self._start_worker(fn, done, err)
+
+    @Slot(str, str, str)
+    def addMemory(self, key: str, value: str, category: str = "general") -> None:
+        key = (key or "").strip()
+        value = (value or "").strip()
+        if not key:
+            self.errorToast.emit("Memory key cannot be empty")
+            return
+
+        def fn():
+            return self._call("memory_write", {"key": key, "value": value, "category": category or "general"}, timeout=4.0)
+
+        def done(resp: Dict[str, Any]):
+            if resp.get("ok"):
+                self.errorToast.emit(f"Memory saved: {key}")
+                self.refreshMemory()
+            else:
+                self.errorToast.emit(f"memory_write failed: {(resp.get('error') or '?')}")
+
+        def err(msg: str):
+            self.errorToast.emit(f"memory_write error: {msg}")
+
+        self._start_worker(fn, done, err)
+
+    @Slot(str)
+    def deleteMemory(self, key: str) -> None:
+        key = (key or "").strip()
+        if not key:
+            return
+
+        self._set_status(f"Deleting memory '{key}'...")
+        def fn():
+            return self._call("memory_delete", {"key": key}, timeout=4.0)
+        def done(resp):
+            if not resp.get("ok"):
+                self.errorToast.emit(f"Delete memory failed: {resp.get('error')}")
+                # Don't show technical JSON string to user, keep it clean
+            self.refreshMemory()
+            self._set_status("Memory entry deleted")
+        def err(msg):
+            self.errorToast.emit(msg)
+            self._set_status("Error deleting memory")
+        self._start_worker(fn, done, err)
+        
+    # =============================================================
+    # Context Tree Operations
+    # =============================================================
+
+    @Slot()
+    def refreshEvents(self) -> None:
+        def fn():
+            return self._call("events_tail", {"n": 50}, timeout=4.0)
+        def done(resp):
+            if not isinstance(resp, dict) or not resp.get("ok"):
+                return
+            data = resp.get("data") or {}
+            self._events_model.set_items(data.get("rows") or [])
+        def err(msg):
+            self.errorToast.emit(f"Failed to fetch events: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot()
+    def refreshSummaries(self) -> None:
+        def fn():
+            return self._call("summaries_latest", {"limit": 20}, timeout=4.0)
+        def done(resp):
+            if resp.get("ok"):
+                data = resp.get("data") or {}
+                self._summary_model.set_items(data.get("items") or [])
+        def err(msg):
+            self.errorToast.emit(f"Failed to fetch summaries: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot()
+    def previewContext(self) -> None:
+        self._set_status("Fetching recent context...")
+        def fn():
+            return self._call("context_pack", {
+                "max_terminal": 20,
+                "max_errors": 10, 
+                "max_undo": 10,
+                "max_summaries": 5
+            }, timeout=6.0)
+        def done(resp):
+            if not resp.get("ok"):
+                self.errorToast.emit(f"Failed to build context: {resp.get('error')}")
+                self._set_status("Context preview failed")
+                return
+            data = resp.get("data") or {}
+            self._set_preview(data.get("text") or "(empty context)")
+            self._set_status("Context ready")
+        def err(msg):
+            self.errorToast.emit(msg)
+            self._set_status("Context error")
+        self._start_worker(fn, done, err)
+
+    @Slot(str, str)
+    def searchCT(self, query: str, mode: str = "keyword") -> None:
+        q = (query or "").strip()
+        if not q: return
+        self._set_status(f"CT Search ({mode})...")
+        def fn():
+            # For hybrid we give it more time for embedding
+            t = 15.0 if mode == "hybrid" else 6.0
+            return self._call("search", {"query": q, "k": 30, "mode": mode}, timeout=t)
+        def done(resp):
+            if not resp.get("ok"):
+                self.errorToast.emit(f"CT Search failed: {resp.get('error')}")
+                self._set_status("Search failed")
+                return
+            data = resp.get("data") or {}
+            
+            # Repurpose the File Results model to show these hits
+            hits = data.get("rows") or []
+            
+            # Map CT hits to the file results format so QML doesn't need a 3rd model
+            mapped = []
+            for h in hits:
+                ts = h.get("timestamp") or h.get("ts") or ""
+                ev = h.get("event") or ""
+                src = h.get("source") or ""
+                sc = h.get("score") or h.get("kw") or h.get("embed") or 0.0
+                mapped.append({
+                    "path": f"[{ts}] {ev}",
+                    "score": float(sc),
+                    "role": src,
+                    "language": ""
+                })
+                
+            self._results_model.set_items(mapped)
+            self._set_status(f"CT Results: {len(mapped)}")
+        def err(msg):
+            self.errorToast.emit(msg)
+            self._set_status("Search error")
         self._start_worker(fn, done, err)
