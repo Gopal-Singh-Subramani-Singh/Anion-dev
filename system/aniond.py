@@ -789,6 +789,18 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
                 updated = logger.backfill_file_summaries(model=model, max_files=max_files)
                 return {"ok": True, "data": {"updated": updated}}
             except Exception as e:
+                return {"ok": False, "error": f"fs_backfill_summaries failed: {e}"}
+
+        elif op == "run_summarizer":
+            # Generate a summary of recent events
+            # payload: {"last_n": int, "model": str}
+            last_n = payload.get("last_n", 50)
+            model = payload.get("model", "qwen2.5-coder:3b")
+            
+            try:
+                summary = logger.run_summarizer(last_n=last_n, model=model)
+                return {"ok": True, "data": {"summary": summary}}
+            except Exception as e:
                 return {"ok": False, "error": f"Backfill failed: {e}"}
 
         else:

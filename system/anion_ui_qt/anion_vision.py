@@ -14,6 +14,9 @@ def capture_screen_base64() -> str:
         # Convert raw pixels to PIL Image
         img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
         
+        # Resize to smaller dimensions to prevent massive payloads and API timeouts
+        img.thumbnail((1024, 1024))
+        
         # Save to bytes buffer
         buffer = io.BytesIO()
         # Compress it a bit so we don't send massive payloads to the free API
@@ -23,29 +26,38 @@ def capture_screen_base64() -> str:
 
 def ask_vision_api(prompt: str) -> str:
     """Captures the screen and asks the ollamafreeapi to analyze it."""
-    try:
-        from ollamafreeapi import OllamaFreeAPI
-    except ImportError:
-        return "[Error] ollamafreeapi is not installed. Run: pip install ollamafreeapi"
-
-    try:
-        b64_image = capture_screen_base64()
-    except Exception as e:
-        return f"[Error] Failed to capture screen: {e}"
-
-    client = OllamaFreeAPI()
+    # Use local URL directly to guarantee privacy
+    url = "http://127.0.0.1:11434/api/generate"
+    payload = {
+        "model": "llava:7b",
+        "prompt": prompt,
+        "images": [b64_image],
+        "stream": False,
+        "options": {"num_predict": 300}
+    }
     
-    # Use a solid vision model if available in ollamafreeapi, or fallback
-    # The standard ollama python client (which ollamafreeapi wraps) supports `images` in chat
+    import json
+    import urllib.request
+    import urllib.error
+
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    
     try:
-        response = client.chat(
-            model_name="llava:7b",  # Typical vision model 
-            prompt=prompt,
-            images=[b64_image]
-        )
-        return response
+        with urllib.request.urlopen(req, timeout=120.0) as r:
+            resp_bytes = r.read()
+            data = json.loads(resp_bytes.decode("utf-8", errors="replace"))
+            return (data.get("response") or "").strip()
+    except urllib.error.HTTPError as e:
+        try:
+            detail = e.read().decode("utf-8", errors="replace").strip()
+        except:
+            detail = ""
+        return f"[Vision API Error] HTTP {e.code}: {detail or str(e)}\n(Note: do you have 'llava:7b' pulled locally?)"
+    except urllib.error.URLError as e:
+        return f"[Vision API Error] Local Ollama unreachable ({str(e)})"
     except Exception as e:
-        return f"[Vision API Error] {e}\n(Note: Does ollamafreeapi support 'llava:7b'?)"
+        return f"[Vision API Error] {type(e).__name__}: {str(e)}"
 
 if __name__ == "__main__":
     print(ask_vision_api("What is on my screen right now?"))

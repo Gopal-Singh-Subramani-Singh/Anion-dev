@@ -474,6 +474,8 @@ def main() -> None:
     threading.Thread(target=ctl.serve_forever, daemon=True).start()
 
     _last_tick_ts = 0.0
+    _last_summary_ts = _now()  # don't run immediately on startup
+    SUMMARIZER_INTERVAL = float(os.environ.get("ANION_SUMMARIZER_INTERVAL", "1800")) # 30 mins
 
     # hybrid idle loop
     while True:
@@ -482,9 +484,17 @@ def main() -> None:
             idle_for = (_now() - last_act) if last_act else 9999.0
             can_tick = (_now() - _last_tick_ts) >= MIN_TICK_INTERVAL
 
+            # 1. Run standard agent tick
             if idle_for >= IDLE_SECS and can_tick:
                 agent_tick(reason="idle")
                 _last_tick_ts = _now()
+
+            # 2. Run periodic summarizer (independently of idleness, though idleness is a bonus)
+            if (_now() - _last_summary_ts) >= SUMMARIZER_INTERVAL:
+                # Trigger a summary of the last 100 events
+                call("run_summarizer", {"last_n": 100, "model": "qwen2.5-coder:3b"}, timeout=180.0)
+                _last_summary_ts = _now()
+
         except Exception:
             pass
 

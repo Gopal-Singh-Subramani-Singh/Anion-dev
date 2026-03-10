@@ -18,7 +18,7 @@ def call(
     op: str,
     payload: Optional[Dict[str, Any]] = None,
     sock_path: Optional[str] = None,
-    timeout: float = 2.0,
+    timeout: float = 5.0,
 ) -> Dict[str, Any]:
     """
     Simple UNIX-socket RPC call.
@@ -70,7 +70,7 @@ class AnionDClient:
     Convenience wrapper around call(). Uses the daemon's {"ok":...,"data":...} contract.
     """
 
-    def __init__(self, sock_path: str = DEFAULT_SOCK, timeout: float = 2.0):
+    def __init__(self, sock_path: str = DEFAULT_SOCK, timeout: float = 5.0):
         self.sock_path = sock_path
         self.timeout = timeout
 

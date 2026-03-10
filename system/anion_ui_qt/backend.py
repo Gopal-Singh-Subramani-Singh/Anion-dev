@@ -1380,7 +1380,7 @@ class AnionBackend(QObject):
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
 
         try:
-            with urllib.request.urlopen(req, timeout=45) as r:
+            with urllib.request.urlopen(req, timeout=800.0) as r:
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
             if not isinstance(data, dict):
                 return f"__ERR_AI__: unexpected response type {type(data).__name__}"
@@ -1444,7 +1444,7 @@ class AnionBackend(QObject):
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=45) as r:
+            with urllib.request.urlopen(req, timeout=800.0) as r:
                 data = json.loads(r.read().decode("utf-8"))
             if not isinstance(data, dict):
                 return f"__ERR_AI__: unexpected data type {type(data).__name__}"
@@ -1691,7 +1691,7 @@ class AnionBackend(QObject):
         try:
             # Proactive agent doesn't want to hang the thread pool for 13 minutes.
             # 45s is plenty for a single sentence summary.
-            with urllib.request.urlopen(req, timeout=45) as r:
+            with urllib.request.urlopen(req, timeout=800.0) as r:
                 resp_bytes = r.read()
                 data = json.loads(resp_bytes.decode("utf-8", errors="replace"))
             
@@ -2041,7 +2041,9 @@ class AnionBackend(QObject):
         items = [x.strip() for x in (items or []) if x and x.strip()]
         self._suggestions = items[:8]
         self.suggestionsChanged.emit()
-    def _call(self, op: str, payload: Dict[str, Any], timeout: float = 10.0) -> Dict[str, Any]:
+    def _call(self, op: str, payload: Dict[str, Any], timeout: float = 800.0) -> Dict[str, Any]:
+        if op != "ping":
+            timeout = max(timeout, 15.0)
         return daemon_call(op, payload, sock_path=self.sock_path, timeout=timeout)
 
     def _ping_and_start(self) -> None:
@@ -2311,7 +2313,7 @@ class AnionBackend(QObject):
     def refreshModels(self):
         def fn():
             req = urllib.request.Request("http://127.0.0.1:11434/api/tags")
-            with urllib.request.urlopen(req, timeout=2.5) as r:
+            with urllib.request.urlopen(req, timeout=15.0) as r:
                 data = json.loads(r.read().decode("utf-8"))
             models = data.get("models") or []
             names = [m.get("name") for m in models if m.get("name")]
@@ -2493,6 +2495,12 @@ class AnionBackend(QObject):
             def done_vision(resp_text: str):
                 self._set_status("Ready")
                 self._set_intent_text(f"VISION ANALYSIS:\n\n{resp_text}")
+                # Log the vision analysis to the Context Tree
+                self._call("log_event", {
+                    "source": "vision",
+                    "event": "Screen analysis",
+                    "metadata": {"analysis": resp_text}
+                }, timeout=5.0)
                 
             def err_vision(msg: str):
                 self._set_status("Ready")
@@ -2684,7 +2692,7 @@ class AnionBackend(QObject):
         self._set_status("intent_v1…")
 
         def fn():
-            return self._call("intent_v1", {"text": t, "client": "ui"}, timeout=15.0)
+            return self._call("intent_v1", {"text": t, "client": "ui"}, timeout=800.0)
 
         def done(resp: Dict[str, Any]):
             if not resp.get("ok"):
@@ -2796,16 +2804,16 @@ class AnionBackend(QObject):
                                     ])
 
                                     if isinstance(ai_text, str) and ai_text.startswith("__ERR_AI__"):
-                                        merged = base + "\n\nAI Summary: " + ai_text
+                                        merged = "AI Summary: " + ai_text + "\n\n" + base
                                     else:
                                         if long_form:
                                             # Show as a full grounded answer (preserve paragraphs)
-                                            merged = base + "\n\nAI Answer (grounded):\n\n" + (ai_text or "").strip()
+                                            merged = "AI Answer (grounded):\n\n" + (ai_text or "").strip() + "\n\n" + base
                                         else:
                                             # Show as bullets (indent for readability)
-                                            merged = base + "\n\nAI Summary (grounded):\n" + "\n".join(
+                                            merged = "AI Summary (grounded):\n" + "\n".join(
                                                 [f"  {ln}" for ln in (ai_text or "").splitlines()]
-                                            )
+                                            ) + "\n\n" + base
                                     self._set_preview(merged)
                                     self._set_status("Ready")
 
@@ -3019,29 +3027,38 @@ class AnionBackend(QObject):
                         sname = sym.get("symbol") or self._extract_symbol_from_question(user_q)
                         if sname:
                             symbol_ctx = f"(symbol '{sname}' not found in pinned files)"
-                    uq = (user_q or "").lower()
-                    wants_file_overview = any(s in uq for s in [
-                        "what does this file do", "what does the file do", "explain this file",
-                        "what is this file", "responsibility of this file", "what is this module",
-                        "what does aniond.py do"
-                    ])
+                    wants_file_overview = self._wants_file_overview(user_q)
                     overview = ""
-                    pin_items = []
-                    try:
-                        if hasattr(self, "_pinned_model"):
-                            pin_items = self._pinned_model.items()
-                    except Exception:
-                        pin_items = []
+                    
+                    target_file = ""
+                    if wants_file_overview:
+                        fname = self._extract_filename(user_q)
+                        if fname:
+                            sr = self._call("files_search", {"query": fname, "k": 1, "mode": "name"}, timeout=4.0)
+                            if sr.get("ok"):
+                                rows = (sr.get("data") or {}).get("rows") or (sr.get("data") or {}).get("results") or []
+                                if rows:
+                                    target_file = (rows[0].get("path") or "").strip()
+                        if not target_file:
+                            target_file = (self._selected_path or "").strip()
+                        if not target_file:
+                            pin_items = []
+                            try:
+                                if hasattr(self, "_pinned_model"):
+                                    pin_items = self._pinned_model.items()
+                            except Exception:
+                                pin_items = []
+                            if pin_items:
+                                target_file = (pin_items[0].get("path") or "").strip()
 
-                    if wants_file_overview and pin_items:
-                        p0 = (pin_items[0].get("path") or "").strip()
-                        if p0:
-                            r = self._call("files_open_snippet", {"path": p0, "start_line": 1, "n_lines": 260}, timeout=6.0)
-                            if r.get("ok"):
-                                d = r.get("data") or {}
-                                overview = f"{d.get('path')} (lines {d.get('start_line')}-{d.get('end_line')})\n{d.get('text')}"
+                    if wants_file_overview and target_file:
+                        r = self._call("files_open_snippet", {"path": target_file, "start_line": 1, "n_lines": 260}, timeout=6.0)
+                        if r.get("ok"):
+                            d = r.get("data") or {}
+                            overview = f"{d.get('path')} (lines {d.get('start_line')}-{d.get('end_line')})\n{d.get('text')}"
+
                     if wants_file_overview and not overview:
-                        return "No pinned file content was available to answer. Pin the file first, then ask again."
+                        return "No file specified, selected, or pinned. Open or pin a file first, then ask again."
                     # 0) If user asks file overview: deterministic file summary first
 
                     context_parts = []
@@ -3074,45 +3091,17 @@ class AnionBackend(QObject):
                             "No verified context is available to answer this question.\n\n"
                             "Pin a file, ask about a specific symbol, or run a search (Ctrl+Enter)."
                         )
-                    if self._wants_file_overview(user_q):
-                        
-                        pin_items = []
-                        try:
-                            if hasattr(self, "_pinned_model"):
-                                pin_items = self._pinned_model.items()
-                        except Exception:
-                            pin_items = []
-
-                        if not pin_items:
-                            return "No pinned file. Pin a file first, then ask again."
-
-                        p0 = (pin_items[0].get("path") or "").strip()
-                        if not p0:
-                            return "Pinned file path is empty. Re-pin the file."
-
+                    if wants_file_overview:
+                        p0 = target_file
                         hdr = self._fetch_file_header(p0, n_lines=260)
                         if not hdr.get("ok"):
-                            return f"Failed to read pinned file header: {hdr.get('error')}"
-
-
+                            return f"Failed to read file header: {hdr.get('error')}"
 
                         anchors = ""
-                        # If the file is large, try to add anchor snippets
                         try:
                             size = os.path.getsize(p0)
                         except Exception:
                             size = 0
-
-                        if size > 20_000:  # ~20KB threshold for "large file"
-                            # Anchor 1: handle_request
-                            ln = self._find_def_line_in_file(p0, "handle_request")
-                            if ln > 0:
-                                anchors += "\n[handle_request]\n" + self._fetch_anchor(p0, ln)
-
-                            # Anchor 2: main / serve_forever
-                            ln = self._find_def_line_in_file(p0, "main")
-                            if ln > 0:
-                                anchors += "\n[main]\n" + self._fetch_anchor(p0, ln)
                         outline = self._build_file_outline(p0, max_scan_lines=2200, chunk_lines=420)
                         d = hdr.get("data") or {}
                         header_text = d.get("text") or ""
@@ -3132,24 +3121,20 @@ class AnionBackend(QObject):
 
                         self._set_preview(base)
 
-                        # Optional: grounded AI explanation (only from base)
                         model2 = (self._current_model or "").strip() or os.environ.get("ANION_LLM_MODEL", "")
                         if model2 in getattr(self, "_embed_models", []):
-                            return base + "\n\nAI Summary (grounded):\n  (current model is embedding-only; select an LLM)"
-                        anchor_handle_request = ""
-                        ln = self._find_def_line_in_file(p0, "handle_request")
-                        if ln > 0:
-                            anchor_handle_request = self._fetch_anchor(p0, ln, before=120, n_lines=260)
+                            return "AI Summary (grounded):\n  (current model is embedding-only; select an LLM)\n\n" + base
 
+                        # If the file is large, attempt to anchor the __init__ or main logic
                         anchor_main = ""
                         ln = self._find_def_line_in_file(p0, "main")
                         if ln > 0:
                             anchor_main = self._fetch_anchor(p0, ln, before=120, n_lines=260)
-
-                        anchor_serve_forever = ""
-                        ln = self._find_def_line_in_file(p0, "serve_forever")
+                            
+                        anchor_init = ""
+                        ln = self._find_def_line_in_file(p0, "__init__")
                         if ln > 0:
-                            anchor_serve_forever = self._fetch_anchor(p0, ln, before=120, n_lines=260)
+                            anchor_init = self._fetch_anchor(p0, ln, before=120, n_lines=260)
 
                         prompt = (
                             "You are ANION OS, an Intelligent Operating System layer.\n\n"
@@ -3168,14 +3153,12 @@ class AnionBackend(QObject):
                             f"{outline_txt}\n\n"
                             "=== [Header] ===\n"
                             f"{header_block}\n\n"
-                            "=== [Anchor:handle_request] ===\n"
-                            f"{anchor_handle_request or '(missing)'}\n\n"
                             "=== [Anchor:main] ===\n"
                             f"{anchor_main or '(missing)'}\n\n"
-                            "=== [Anchor:serve_forever] ===\n"
-                            f"{anchor_serve_forever or '(missing)'}\n\n"
+                            "=== [Anchor:__init__] ===\n"
+                            f"{anchor_init or '(missing)'}\n\n"
                             "RESPONSE FORMAT:\n"
-                            "- <responsibility>  [evidence: Header | Outline | Signals | Anchor:handle_request (lines a-b) | Anchor:main (lines c-d) | Anchor:serve_forever (lines e-f)]\n"
+                            "- <responsibility>  [evidence: Header | Outline | Signals | Anchor:main (lines c-d) | Anchor:__init__ (lines e-f)]\n"
                         )
 
 
@@ -3185,7 +3168,8 @@ class AnionBackend(QObject):
                         ai = (ai or "").replace("•", "-").strip()
                         ai = ai.rstrip("\\").strip()
 
-                        return base + "\n\nAI Summary (grounded):\n" + "\n".join([f"  {ln}" for ln in ai.splitlines() if ln.strip()])
+                        ai_text = "\n".join([f"  {ln}" for ln in ai.splitlines() if ln.strip()])
+                        return f"AI Summary (grounded):\n{ai_text}\n\n" + base
 
                     prompt = (
                         "You are ANION OS, an Intelligent Operating System layer.\n"
@@ -3317,7 +3301,7 @@ class AnionBackend(QObject):
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
 
         try:
-            with urllib.request.urlopen(req, timeout=45) as r:
+            with urllib.request.urlopen(req, timeout=800.0) as r:
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
             if not isinstance(data, dict):
                 return f"__ERR_AI__: unexpected response type {type(data).__name__}"
@@ -3345,7 +3329,7 @@ class AnionBackend(QObject):
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
 
         try:
-            with urllib.request.urlopen(req, timeout=45) as r:
+            with urllib.request.urlopen(req, timeout=800.0) as r:
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
             if not isinstance(data, dict):
                 return f"__ERR_AI__: unexpected response type {type(data).__name__}"
@@ -3381,7 +3365,7 @@ class AnionBackend(QObject):
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
 
         try:
-            with urllib.request.urlopen(req, timeout=45) as r:
+            with urllib.request.urlopen(req, timeout=800.0) as r:
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
             if not isinstance(data, dict):
                 return f"__ERR_AI__: unexpected response type {type(data).__name__}"
@@ -3412,7 +3396,7 @@ class AnionBackend(QObject):
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=45) as r:
+            with urllib.request.urlopen(req, timeout=800.0) as r:
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
             if not isinstance(data, dict):
                 return f"__ERR_AI__: unexpected response type {type(data).__name__}"
@@ -3514,7 +3498,7 @@ class AnionBackend(QObject):
     @Slot()
     def refreshGoals(self) -> None:
         def fn():
-            return self._call("goals_list", {"limit": 100}, timeout=4.0)
+            return self._call("goals_list", {"limit": 100}, timeout=8.0)
 
         def done(resp: Dict[str, Any]):
             if not resp.get("ok"):
@@ -3535,7 +3519,7 @@ class AnionBackend(QObject):
             return
 
         def fn():
-            return self._call("goal_add", {"title": title, "priority": priority}, timeout=4.0)
+            return self._call("goal_add", {"title": title, "priority": priority}, timeout=8.0)
 
         def done(resp: Dict[str, Any]):
             if resp.get("ok"):
@@ -3552,7 +3536,7 @@ class AnionBackend(QObject):
     @Slot(int)
     def markGoalDone(self, goal_id: int) -> None:
         def fn():
-            return self._call("goal_update", {"goal_id": goal_id, "status": "done"}, timeout=4.0)
+            return self._call("goal_update", {"goal_id": goal_id, "status": "done"}, timeout=8.0)
 
         def done(resp: Dict[str, Any]):
             if resp.get("ok"):
@@ -3583,7 +3567,7 @@ class AnionBackend(QObject):
         self._set_status(f"Planning goal #{goal_id}…")
 
         def fn():
-            return self._call("plan_goal", {"goal_id": goal_id, "goal_text": goal_text}, timeout=30.0)
+            return self._call("plan_goal", {"goal_id": goal_id, "goal_text": goal_text}, timeout=800.0)
 
         def done(resp: Dict[str, Any]):
             if resp.get("ok"):
@@ -3603,7 +3587,7 @@ class AnionBackend(QObject):
     @Slot()
     def refreshMemory(self) -> None:
         def fn():
-            return self._call("memory_recall", {"limit": 100}, timeout=4.0)
+            return self._call("memory_recall", {"limit": 100}, timeout=8.0)
 
         def done(resp: Dict[str, Any]):
             if not resp.get("ok"):
@@ -3625,7 +3609,7 @@ class AnionBackend(QObject):
             return
 
         def fn():
-            return self._call("memory_write", {"key": key, "value": value, "category": category or "general"}, timeout=4.0)
+            return self._call("memory_write", {"key": key, "value": value, "category": category or "general"}, timeout=8.0)
 
         def done(resp: Dict[str, Any]):
             if resp.get("ok"):
@@ -3647,7 +3631,7 @@ class AnionBackend(QObject):
 
         self._set_status(f"Deleting memory '{key}'...")
         def fn():
-            return self._call("memory_delete", {"key": key}, timeout=4.0)
+            return self._call("memory_delete", {"key": key}, timeout=8.0)
         def done(resp):
             if not resp.get("ok"):
                 self.errorToast.emit(f"Delete memory failed: {resp.get('error')}")
@@ -3666,7 +3650,7 @@ class AnionBackend(QObject):
     @Slot()
     def refreshEvents(self) -> None:
         def fn():
-            return self._call("events_tail", {"n": 50}, timeout=4.0)
+            return self._call("events_tail", {"n": 50}, timeout=8.0)
         def done(resp):
             if not isinstance(resp, dict) or not resp.get("ok"):
                 return
@@ -3679,7 +3663,7 @@ class AnionBackend(QObject):
     @Slot()
     def refreshSummaries(self) -> None:
         def fn():
-            return self._call("summaries_latest", {"limit": 20}, timeout=4.0)
+            return self._call("summaries_latest", {"limit": 20}, timeout=8.0)
         def done(resp):
             if resp.get("ok"):
                 data = resp.get("data") or {}
@@ -3697,7 +3681,7 @@ class AnionBackend(QObject):
                 "max_errors": 10, 
                 "max_undo": 10,
                 "max_summaries": 5
-            }, timeout=6.0)
+            }, timeout=12.0)
         def done(resp):
             if not resp.get("ok"):
                 self.errorToast.emit(f"Failed to build context: {resp.get('error')}")
@@ -3718,7 +3702,8 @@ class AnionBackend(QObject):
         self._set_status(f"CT Search ({mode})...")
         def fn():
             # For hybrid we give it more time for embedding
-            t = 15.0 if mode == "hybrid" else 6.0
+            # Increase timeout for complex searches
+            t = 800.0 if mode == "hybrid" else 1000.0
             return self._call("search", {"query": q, "k": 30, "mode": mode}, timeout=t)
         def done(resp):
             if not resp.get("ok"):
