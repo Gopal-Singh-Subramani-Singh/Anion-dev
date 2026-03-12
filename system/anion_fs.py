@@ -453,7 +453,26 @@ def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[
         if m in ("keyword", "name"):
             rows = logger.search_files_keyword(q, k=k)
         else:
-            rows = logger.search_files_hybrid(q, k=k)
+            # Phase 2: Use D-Bus Semantic Search if available
+            try:
+                from pydbus import SessionBus
+                bus = SessionBus()
+                search_service = bus.get("org.anion.v1.Search")
+                res_str = search_service.Search(q, k)
+                import json
+                dbus_hits = json.loads(res_str)
+                
+                # Transform dbus hits to match expected RPC schema
+                rows = []
+                for h in dbus_hits:
+                    row = dict(h)
+                    if "snippet" in row and "preview" not in row:
+                        row["preview"] = row["snippet"]
+                    rows.append(row)
+            except Exception as e:
+                if os.environ.get("ANION_FS_DEBUG") == "1":
+                    print(f"[fs] D-Bus search failed, falling back: {e}")
+                rows = logger.search_files_hybrid(q, k=k)
     except Exception:
         rows = []
 

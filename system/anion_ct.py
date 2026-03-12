@@ -1641,6 +1641,45 @@ class EventLogger:
             cur.execute("CREATE INDEX IF NOT EXISTS idx_goal_steps_status ON goal_steps(status);")
             cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_goal_steps_order ON goal_steps(goal_id, step_index);")
 
+            # --- Phase 1: Semantic Indexing ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS files (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  path TEXT NOT NULL UNIQUE,
+                  sha256 TEXT NOT NULL,
+                  mtime REAL NOT NULL,
+                  size INTEGER NOT NULL,
+                  mime TEXT NOT NULL,
+                  last_indexed TEXT NOT NULL
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);")
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chunks (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  file_id INTEGER NOT NULL,
+                  start INTEGER NOT NULL,
+                  end INTEGER NOT NULL,
+                  snippet TEXT NOT NULL,
+                  FOREIGN KEY(file_id) REFERENCES files(id) ON DELETE CASCADE
+                );
+                """
+            )
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS embeddings (
+                  chunk_id INTEGER PRIMARY KEY,
+                  vector TEXT NOT NULL,
+                  FOREIGN KEY(chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
+                );
+                """
+            )
+
             self._conn.commit()
 
 
