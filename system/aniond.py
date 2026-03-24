@@ -148,6 +148,18 @@ def load_policy_config(path: str = DEFAULT_POLICY_PATH) -> dict:
             r"(^|\s)(dd|mkfs(\.|$)|wipefs|fdisk|parted)(\s|$)",
         ],
         "deny_reason": "Blocked by policy config",
+        "context": {
+            "enabled": True,
+            "sampling_strategy": "event",
+            "poll_interval_ms": 2000,
+            "snippet_max_chars": 1024,
+            "min_interval_ms": 2000,
+            "keep_minutes": 10080,
+            "excluded_apps": ["1password", "keepassxc", "seahorse", "kwalletmanager"],
+            "excluded_window_titles": ["SSH", "Password", "Keyring", "Incognito", "Private Browsing"],
+            "allow_screenshots": False,
+            "sanitize_private": True
+        }
     }
 
     try:

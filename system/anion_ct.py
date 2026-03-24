@@ -1484,6 +1484,42 @@ class EventLogger:
                 """
             )
             cur.execute("CREATE INDEX IF NOT EXISTS idx_summary_vecs_ts ON summary_vecs(ts_range_end);")
+
+            # Phase 3: Context Awareness tables
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS context_snapshots (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  ts TEXT NOT NULL,
+                  session_id TEXT DEFAULT '',
+                  source TEXT NOT NULL,
+                  active_app TEXT NOT NULL,
+                  active_window_title TEXT NOT NULL,
+                  focused_role TEXT,
+                  focused_text_snippet TEXT,
+                  full_text_hash TEXT,
+                  full_text_path TEXT,
+                  linked_file_id INTEGER,
+                  metadata TEXT,
+                  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_context_snapshots_ts ON context_snapshots(ts);")
+
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS context_index (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  snapshot_id INTEGER NOT NULL,
+                  ts TEXT NOT NULL,
+                  summary TEXT NOT NULL,
+                  FOREIGN KEY(snapshot_id) REFERENCES context_snapshots(id) ON DELETE CASCADE
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_context_index_ts ON context_index(ts);")
+
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS nudges (
