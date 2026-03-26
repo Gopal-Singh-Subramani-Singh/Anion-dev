@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import json
-import sys
 import time
 from pydbus import SessionBus
 from gi.repository import GLib
@@ -73,6 +72,24 @@ class AnionSearchService:
             return "[]"
             
         hits = self.vdb.search(vector, query_text=query, limit=limit)
+
+        # Phase 5.1: Boost primary/high-score files in active workspace
+        try:
+            ws_srv = SessionBus().get("org.anion.v1.Workspace")
+            ws_json = ws_srv.GetActiveWorkspace()
+            ws = json.loads(ws_json) if ws_json else {}
+            if ws and ws.get("entities"):
+                # Only boost primary files or files with a good score
+                ws_files = {e["entity_id"] for e in ws["entities"] if e.get("entity_type") == "file" and (e.get("role") == "primary_file" or e.get("score", 0) >= 1.0)}
+                for h in hits:
+                    if h.get("path") in ws_files:
+                        h["score"] = h.get("score", 0) * 1.3
+                        h["workspace_boosted"] = True
+                # Re-sort by score
+                hits.sort(key=lambda x: x.get("score", 0), reverse=True)
+        except Exception:
+            pass  # Workspace service not available, skip boost
+
         res_str = json.dumps(hits)
         
         # Cache result

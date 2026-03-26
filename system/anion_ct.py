@@ -1716,6 +1716,94 @@ class EventLogger:
                 """
             )
 
+            # --- Phase 5 (Graph & Workspace): graph_edges table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS graph_edges (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  src_id TEXT NOT NULL,
+                  src_type TEXT NOT NULL CHECK(src_type IN ('file','context','query','plan','app','session')),
+                  dst_id TEXT NOT NULL,
+                  dst_type TEXT NOT NULL CHECK(dst_type IN ('file','context','query','plan','app','session')),
+                  relation_type TEXT NOT NULL,
+                  weight REAL NOT NULL DEFAULT 1.0,
+                  ts TEXT NOT NULL,
+                  updated_at TEXT NOT NULL
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_src ON graph_edges(src_id, src_type);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_dst ON graph_edges(dst_id, dst_type);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_ts ON graph_edges(ts);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_relation ON graph_edges(relation_type);")
+
+            # --- Phase 5.1 (Graph & Workspace): workspaces table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS workspaces (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  name TEXT NOT NULL,
+                  created_at TEXT NOT NULL,
+                  updated_at TEXT NOT NULL,
+                  last_active_ts TEXT NOT NULL,
+                  is_active BOOLEAN DEFAULT 0,
+                  metadata TEXT DEFAULT '{}',
+                  active_score REAL DEFAULT 0.0,
+                  is_pinned BOOLEAN DEFAULT 0,
+                  status TEXT DEFAULT 'active'
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_workspaces_active ON workspaces(is_active);")
+            
+            # Migrations for Phase 5.1
+            for col, col_def in [("active_score", "REAL DEFAULT 0.0"), ("is_pinned", "BOOLEAN DEFAULT 0"), ("status", "TEXT DEFAULT 'active'")]:
+                try:
+                    cur.execute(f"ALTER TABLE workspaces ADD COLUMN {col} {col_def}")
+                except sqlite3.OperationalError:
+                    pass
+
+            # --- Phase 5.1 (Graph & Workspace): workspace_entities table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS workspace_entities (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  workspace_id INTEGER NOT NULL,
+                  entity_id TEXT NOT NULL,
+                  entity_type TEXT NOT NULL,
+                  added_at TEXT NOT NULL,
+                  score REAL DEFAULT 1.0,
+                  role TEXT DEFAULT 'support_file',
+                  last_seen_ts TEXT,
+                  FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_workspace_entities_ws ON workspace_entities(workspace_id);")
+            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_entities_unique ON workspace_entities(workspace_id, entity_id, entity_type);")
+
+            # Migrations for Phase 5.1
+            for col, col_def in [("score", "REAL DEFAULT 1.0"), ("role", "TEXT DEFAULT 'support_file'"), ("last_seen_ts", "TEXT")]:
+                try:
+                    cur.execute(f"ALTER TABLE workspace_entities ADD COLUMN {col} {col_def}")
+                except sqlite3.OperationalError:
+                    pass
+
+            # --- Phase 5.1 (Graph & Workspace): workspace_activity table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS workspace_activity (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  workspace_id INTEGER NOT NULL,
+                  event_type TEXT NOT NULL,
+                  entity_id TEXT NOT NULL,
+                  ts TEXT NOT NULL,
+                  FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_workspace_activity_ws ON workspace_activity(workspace_id);")
+
             self._conn.commit()
 
 

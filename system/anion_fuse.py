@@ -25,6 +25,7 @@ class AnionSemanticFS(Operations):
         self.logger = EventLogger()
         self.bus = SessionBus()
         self.search_service = None
+        self.workspace_service = None
         self._connect_dbus()
 
         # Cache structure: {(type, query): (timestamp, result_list)}
@@ -36,6 +37,10 @@ class AnionSemanticFS(Operations):
             self.search_service = self.bus.get("org.anion.v1.Search", "/org/anion/v1/Search")
         except Exception as e:
             self.logger.log_event("system", "fuse.error", {"op": "connect_dbus", "error": str(e)})
+        try:
+            self.workspace_service = self.bus.get("org.anion.v1.Workspace")
+        except Exception:
+            pass  # workspace service optional
 
     def _get_results(self, query_type, target):
         # Security: block path traversal attempts. 
@@ -150,11 +155,34 @@ class AnionSemanticFS(Operations):
         if len(parts) >= 2:
             query_type = parts[0]
             
-            if query_type in ("tag", "workspace"):
+            if query_type == "tag":
                 if len(parts) == 2:
                     st['st_mode'] = stat.S_IFDIR | 0o555
                     st['st_nlink'] = 2
                     return st
+                raise FuseOSError(errno.ENOENT)
+
+            # Phase 5: /workspace/<id>/ and /workspace/<id>/<file>
+            if query_type == "workspace":
+                if len(parts) == 2:
+                    st['st_mode'] = stat.S_IFDIR | 0o555
+                    st['st_nlink'] = 2
+                    return st
+                if len(parts) == 3:
+                    ws_id = parts[1]
+                    file_node = parts[2]
+                    results = self._get_workspace_files(ws_id)
+                    if file_node in results:
+                        st['st_mode'] = stat.S_IFLNK | 0o444
+                        st['st_nlink'] = 1
+                        st['st_size'] = len(results[file_node])
+                        try:
+                            real_st = os.stat(results[file_node])
+                            st['st_mtime'] = real_st.st_mtime
+                            st['st_atime'] = real_st.st_atime
+                        except OSError:
+                            pass
+                        return st
                 raise FuseOSError(errno.ENOENT)
 
             if query_type in ("search", "similar"):
@@ -212,11 +240,23 @@ class AnionSemanticFS(Operations):
             return
 
         if len(parts) == 1:
+            if parts[0] == "workspace":
+                # List workspace IDs
+                for ws_id in self._list_workspace_ids():
+                    yield ws_id
             return
 
         if len(parts) == 2:
             query_type = parts[0]
-            if query_type in ("tag", "workspace"):
+            if query_type == "tag":
+                return
+
+            # Phase 5: list files in workspace
+            if query_type == "workspace":
+                ws_id = parts[1]
+                results = self._get_workspace_files(ws_id)
+                for virtual_name in results.keys():
+                    yield virtual_name
                 return
 
             encoded_target = parts[1]
@@ -238,25 +278,78 @@ class AnionSemanticFS(Operations):
             raise FuseOSError(errno.EACCES)
 
         parts = [p for p in path.split('/') if p]
-        if len(parts) == 3 and parts[0] in ("search", "similar"):
-            query_type = parts[0]
-            try:
-                target = urllib.parse.unquote(parts[1])
-            except Exception:
+        if len(parts) == 3:
+            # Phase 5: workspace symlinks
+            if parts[0] == "workspace":
+                ws_id = parts[1]
+                file_node = parts[2]
+                results = self._get_workspace_files(ws_id)
+                if file_node in results:
+                    return results[file_node]
                 raise FuseOSError(errno.ENOENT)
-                
-            if ".." in target:
-                raise FuseOSError(errno.EACCES)
 
-            file_node = parts[2]
-            results = self._get_results(query_type, target)
-            if file_node in results:
-                target_path = results[file_node]
-                # Double check target exists to avoid broken links dangling
-                # although dangling links are usually fine in FUSE.
-                return target_path
+            if parts[0] in ("search", "similar"):
+                query_type = parts[0]
+                try:
+                    target = urllib.parse.unquote(parts[1])
+                except Exception:
+                    raise FuseOSError(errno.ENOENT)
+                    
+                if ".." in target:
+                    raise FuseOSError(errno.EACCES)
+
+                file_node = parts[2]
+                results = self._get_results(query_type, target)
+                if file_node in results:
+                    return results[file_node]
                 
         raise FuseOSError(errno.ENOENT)
+
+    def _get_workspace_files(self, ws_id_str: str) -> dict:
+        """Get files for a workspace as {virtual_name: real_path}."""
+        cache_key = ("workspace", ws_id_str)
+        now = time.time()
+        if cache_key in self.cache:
+            ts, results = self.cache[cache_key]
+            if now - ts < self.cache_ttl:
+                return results
+
+        if not self.workspace_service:
+            try:
+                self.workspace_service = self.bus.get("org.anion.v1.Workspace")
+            except Exception:
+                return {}
+
+        try:
+            ws_json = self.workspace_service.GetWorkspace(int(ws_id_str))
+            ws = json.loads(ws_json) if ws_json else {}
+            entities = ws.get("entities", [])
+            parsed = {}
+            for i, e in enumerate(entities):
+                if e.get("entity_type") == "file":
+                    real_path = e.get("entity_id", "")
+                    if real_path and os.path.isfile(real_path):
+                        basename = os.path.basename(real_path)
+                        virtual_name = f"{i+1:02d}_{basename}"
+                        parsed[virtual_name] = real_path
+            self.cache[cache_key] = (now, parsed)
+            return parsed
+        except Exception:
+            return {}
+
+    def _list_workspace_ids(self) -> list:
+        """List workspace IDs for FUSE directory listing."""
+        if not self.workspace_service:
+            try:
+                self.workspace_service = self.bus.get("org.anion.v1.Workspace")
+            except Exception:
+                return []
+        try:
+            ws_json = self.workspace_service.ListWorkspaces()
+            workspaces = json.loads(ws_json) if ws_json else []
+            return [str(ws.get("id", "")) for ws in workspaces if ws.get("id")]
+        except Exception:
+            return []
 
     # All mutations raise Read-Only File System error
     def chmod(self, path, mode): raise FuseOSError(errno.EROFS)
