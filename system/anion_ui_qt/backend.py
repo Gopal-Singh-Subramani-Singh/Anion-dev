@@ -27,6 +27,14 @@ import json
 import urllib.request
 from aniond_client import call as daemon_call, DEFAULT_SOCK  # uses daemon RPC contract
 
+# Phase 8A: D-Bus integration bridge
+try:
+    from anion_dbus_bridge import DBusBridge
+    HAS_DBUS_BRIDGE = True
+except ImportError:
+    HAS_DBUS_BRIDGE = False
+    DBusBridge = None
+
 
 # -----------------------------
 # Utilities
@@ -668,6 +676,342 @@ class SummaryModel(QAbstractListModel):
         self.endResetModel()
 
 
+# ── Phase 8A Models ──
+
+@dataclass
+class WorkspaceRow:
+    ws_id: int = 0
+    name: str = ""
+    status: str = "active"
+    is_active: int = 0
+    is_pinned: int = 0
+    active_score: float = 0.0
+    entity_count: int = 0
+
+class WorkspaceListModel(QAbstractListModel):
+    IdRole      = Qt.UserRole + 1
+    NameRole    = Qt.UserRole + 2
+    StatusRole  = Qt.UserRole + 3
+    ActiveRole  = Qt.UserRole + 4
+    PinnedRole  = Qt.UserRole + 5
+    ScoreRole   = Qt.UserRole + 6
+    CountRole   = Qt.UserRole + 7
+
+    def __init__(self):
+        super().__init__()
+        self._items: List[WorkspaceRow] = []
+
+    def roleNames(self):
+        return {
+            self.IdRole:     b"wsId",
+            self.NameRole:   b"wsName",
+            self.StatusRole: b"wsStatus",
+            self.ActiveRole: b"wsActive",
+            self.PinnedRole: b"wsPinned",
+            self.ScoreRole:  b"wsScore",
+            self.CountRole:  b"wsEntityCount",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        it = self._items[index.row()]
+        if role == self.IdRole:     return it.ws_id
+        if role == self.NameRole:   return it.name
+        if role == self.StatusRole: return it.status
+        if role == self.ActiveRole: return it.is_active
+        if role == self.PinnedRole: return it.is_pinned
+        if role == self.ScoreRole:  return float(it.active_score)
+        if role == self.CountRole:  return it.entity_count
+        return None
+
+    def set_items(self, rows: List[Dict[str, Any]]):
+        items = []
+        for r in (rows or []):
+            items.append(WorkspaceRow(
+                ws_id=int(r.get("id") or 0),
+                name=str(r.get("name") or "Workspace"),
+                status=str(r.get("status") or "active"),
+                is_active=int(r.get("is_active") or 0),
+                is_pinned=int(r.get("is_pinned") or 0),
+                active_score=float(r.get("active_score") or 0.0),
+                entity_count=len(r.get("entities") or []),
+            ))
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+
+@dataclass
+class WorkspaceEntityRow:
+    entity_id: str = ""
+    entity_type: str = "file"
+    score: float = 0.0
+    role: str = "support_file"
+
+class WorkspaceEntityModel(QAbstractListModel):
+    EntityIdRole   = Qt.UserRole + 1
+    EntityTypeRole = Qt.UserRole + 2
+    ScoreRole      = Qt.UserRole + 3
+    RoleRole       = Qt.UserRole + 4
+
+    def __init__(self):
+        super().__init__()
+        self._items: List[WorkspaceEntityRow] = []
+
+    def roleNames(self):
+        return {
+            self.EntityIdRole:   b"entityId",
+            self.EntityTypeRole: b"entityType",
+            self.ScoreRole:      b"entityScore",
+            self.RoleRole:       b"entityRole",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        it = self._items[index.row()]
+        if role == self.EntityIdRole:   return it.entity_id
+        if role == self.EntityTypeRole: return it.entity_type
+        if role == self.ScoreRole:      return float(it.score)
+        if role == self.RoleRole:       return it.role
+        return None
+
+    def set_items(self, rows: List[Dict[str, Any]]):
+        items = []
+        for r in (rows or []):
+            items.append(WorkspaceEntityRow(
+                entity_id=str(r.get("entity_id") or ""),
+                entity_type=str(r.get("entity_type") or "file"),
+                score=float(r.get("score") or 0.0),
+                role=str(r.get("role") or "support_file"),
+            ))
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+
+@dataclass
+class SuggestionRow:
+    suggestion_type: str = ""
+    message: str = ""
+    ts: str = ""
+    workspace_id: int = 0
+    device_id: str = ""
+    dismissed: bool = False
+
+class SuggestionListModel(QAbstractListModel):
+    TypeRole    = Qt.UserRole + 1
+    MessageRole = Qt.UserRole + 2
+    TsRole      = Qt.UserRole + 3
+    WsIdRole    = Qt.UserRole + 4
+    DevIdRole   = Qt.UserRole + 5
+
+    def __init__(self):
+        super().__init__()
+        self._items: List[SuggestionRow] = []
+
+    def roleNames(self):
+        return {
+            self.TypeRole:    b"sugType",
+            self.MessageRole: b"sugMessage",
+            self.TsRole:      b"sugTs",
+            self.WsIdRole:    b"sugWsId",
+            self.DevIdRole:   b"sugDevId",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        it = self._items[index.row()]
+        if role == self.TypeRole:    return it.suggestion_type
+        if role == self.MessageRole: return it.message
+        if role == self.TsRole:      return it.ts
+        if role == self.WsIdRole:    return it.workspace_id
+        if role == self.DevIdRole:   return it.device_id
+        return None
+
+    def set_items(self, rows: List[Dict[str, Any]]):
+        items = []
+        for r in (rows or []):
+            items.append(SuggestionRow(
+                suggestion_type=str(r.get("type") or ""),
+                message=str(r.get("message") or ""),
+                ts=str(r.get("ts") or ""),
+                workspace_id=int(r.get("workspace_id") or 0),
+                device_id=str(r.get("device_id") or ""),
+            ))
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+    def dismiss_at(self, idx: int):
+        if 0 <= idx < len(self._items):
+            self.beginRemoveRows(QModelIndex(), idx, idx)
+            self._items.pop(idx)
+            self.endRemoveRows()
+
+
+@dataclass
+class IntentPlanRow:
+    plan_id: str = ""
+    query: str = ""
+    intent: str = ""
+    intent_class: str = ""
+    status: str = "CREATED"
+    approved: bool = False
+    steps_json: str = "[]"
+
+class IntentPlanModel(QAbstractListModel):
+    PlanIdRole  = Qt.UserRole + 1
+    QueryRole   = Qt.UserRole + 2
+    IntentRole  = Qt.UserRole + 3
+    ClassRole   = Qt.UserRole + 4
+    StatusRole  = Qt.UserRole + 5
+    ApprovedRole = Qt.UserRole + 6
+    StepsRole   = Qt.UserRole + 7
+
+    def __init__(self):
+        super().__init__()
+        self._items: List[IntentPlanRow] = []
+
+    def roleNames(self):
+        return {
+            self.PlanIdRole:   b"planId",
+            self.QueryRole:    b"planQuery",
+            self.IntentRole:   b"planIntent",
+            self.ClassRole:    b"planClass",
+            self.StatusRole:   b"planStatus",
+            self.ApprovedRole: b"planApproved",
+            self.StepsRole:    b"planSteps",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        it = self._items[index.row()]
+        if role == self.PlanIdRole:   return it.plan_id
+        if role == self.QueryRole:    return it.query
+        if role == self.IntentRole:   return it.intent
+        if role == self.ClassRole:    return it.intent_class
+        if role == self.StatusRole:   return it.status
+        if role == self.ApprovedRole: return it.approved
+        if role == self.StepsRole:    return it.steps_json
+        return None
+
+    def set_items(self, rows: List[Dict[str, Any]]):
+        items = []
+        for r in (rows or []):
+            steps = r.get("steps") or r.get("steps_json") or []
+            if isinstance(steps, str):
+                try:
+                    steps = json.loads(steps)
+                except Exception:
+                    steps = []
+            items.append(IntentPlanRow(
+                plan_id=str(r.get("id") or r.get("plan_id") or ""),
+                query=str(r.get("query") or ""),
+                intent=str(r.get("intent") or ""),
+                intent_class=str(r.get("intent_class") or ""),
+                status=str(r.get("status") or "CREATED"),
+                approved=bool(r.get("approved")),
+                steps_json=json.dumps(steps) if isinstance(steps, list) else str(steps),
+            ))
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+    def clear(self):
+        self.beginResetModel()
+        self._items = []
+        self.endResetModel()
+
+
+@dataclass
+class ContextSnapshotRow:
+    snapshot_id: int = 0
+    ts: str = ""
+    active_app: str = ""
+    window_title: str = ""
+    snippet: str = ""
+    linked_file: str = ""
+
+class ContextSnapshotModel(QAbstractListModel):
+    IdRole      = Qt.UserRole + 1
+    TsRole      = Qt.UserRole + 2
+    AppRole     = Qt.UserRole + 3
+    TitleRole   = Qt.UserRole + 4
+    SnippetRole = Qt.UserRole + 5
+    FileRole    = Qt.UserRole + 6
+
+    def __init__(self):
+        super().__init__()
+        self._items: List[ContextSnapshotRow] = []
+
+    def roleNames(self):
+        return {
+            self.IdRole:      b"snapId",
+            self.TsRole:      b"snapTs",
+            self.AppRole:     b"snapApp",
+            self.TitleRole:   b"snapTitle",
+            self.SnippetRole: b"snapSnippet",
+            self.FileRole:    b"snapFile",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        it = self._items[index.row()]
+        if role == self.IdRole:      return it.snapshot_id
+        if role == self.TsRole:      return it.ts
+        if role == self.AppRole:     return it.active_app
+        if role == self.TitleRole:   return it.window_title
+        if role == self.SnippetRole: return it.snippet
+        if role == self.FileRole:    return it.linked_file
+        return None
+
+    def set_items(self, rows: List[Dict[str, Any]]):
+        items = []
+        for r in (rows or []):
+            meta = r.get("metadata") or {}
+            if isinstance(meta, str):
+                try:
+                    meta = json.loads(meta)
+                except Exception:
+                    meta = {}
+            items.append(ContextSnapshotRow(
+                snapshot_id=int(r.get("id") or 0),
+                ts=str(r.get("ts") or "").replace("T", " ").split("+")[0],
+                active_app=str(r.get("active_app") or ""),
+                window_title=str(r.get("active_window_title") or ""),
+                snippet=str(r.get("focused_text_snippet") or "")[:200],
+                linked_file=str(meta.get("resolved_path") or r.get("full_text_path") or ""),
+            ))
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+    def clear(self):
+        self.beginResetModel()
+        self._items = []
+        self.endResetModel()
+
+
 # -----------------------------
 # Active Window Watcher
 # -----------------------------
@@ -733,6 +1077,14 @@ class AnionBackend(QObject):
     activeWindowContextChanged = Signal()
     situationBulletinChanged = Signal()
     notificationTriggered = Signal(str)
+    # Phase 8A signals
+    workspaceListChanged = Signal()
+    workspaceEntitiesChanged = Signal()
+    suggestionFeedChanged = Signal()
+    intentPlansChanged = Signal()
+    contextSnapshotsChanged = Signal()
+    activeWorkspaceInfoChanged = Signal()
+    pendingPlanChanged = Signal()
 
 
     def __init__(self, sock_path: str = DEFAULT_SOCK) -> None:
@@ -762,7 +1114,21 @@ class AnionBackend(QObject):
         self._goals_model = GoalModel()
         self._memory_model = MemoryModel()
         self._plan_model = PlanStepModel()
-        self._active_tab = 0  # 0=Spotlight, 1=Goals, 2=Memory
+        self._active_tab = 0  # 0=Spotlight, 1=Goals, 2=Memory, 3=Context, 4=Workspace, 5=Suggestions
+
+        # ── Phase 8A models ──
+        self._workspace_list_model = WorkspaceListModel()
+        self._workspace_entity_model = WorkspaceEntityModel()
+        self._suggestion_feed_model = SuggestionListModel()
+        self._intent_plan_model = IntentPlanModel()
+        self._context_snapshot_model = ContextSnapshotModel()
+        self._active_workspace_name = ""
+        self._active_workspace_id = 0
+        self._pending_plan_id = ""
+        self._pending_plan_data = {}
+
+        # ── Phase 8A: D-Bus bridge ──
+        self._dbus_bridge = DBusBridge() if HAS_DBUS_BRIDGE else None
 
         self._pool = QThreadPool.globalInstance()
         self._workers = set()
@@ -795,6 +1161,19 @@ class AnionBackend(QObject):
         self._proactive_timer.setInterval(120000) 
         self._proactive_timer.timeout.connect(self.refreshProactiveBulletin)
         self._proactive_timer.start()
+
+        # Phase 8A: D-Bus pollers
+        self._workspace_timer = QTimer(self)
+        self._workspace_timer.setInterval(5000)
+        self._workspace_timer.timeout.connect(self.refreshWorkspaces)
+
+        self._suggestion_timer = QTimer(self)
+        self._suggestion_timer.setInterval(10000)
+        self._suggestion_timer.timeout.connect(self.refreshSuggestionFeed)
+
+        self._context_snap_timer = QTimer(self)
+        self._context_snap_timer.setInterval(8000)
+        self._context_snap_timer.timeout.connect(self.refreshContextSnapshots)
 
         self._connect_timer.start()
         QTimer.singleShot(5000, self.refreshProactiveBulletin) # Initial scan after startup
@@ -2057,9 +2436,17 @@ class AnionBackend(QObject):
                 self._activity_timer.start()
                 self._undo_timer.start()
                 self._goals_timer.start()
+                # Phase 8A: start D-Bus pollers
+                self._workspace_timer.start()
+                self._suggestion_timer.start()
+                self._context_snap_timer.start()
                 self.refreshActivity()
                 self.refreshUndo()
                 self.refreshGoals()
+                # Phase 8A: initial data fetch
+                self.refreshWorkspaces()
+                self.refreshSuggestionFeed()
+                self.refreshContextSnapshots()
             else:
                 self._set_status("Daemon: not reachable")
 
@@ -3734,4 +4121,337 @@ class AnionBackend(QObject):
         def err(msg):
             self.errorToast.emit(msg)
             self._set_status("Search error")
+        self._start_worker(fn, done, err)
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 8A: PROPERTIES + SLOTS
+    # ═══════════════════════════════════════════════════════════════════════════
+
+    # ── Property Accessors ──
+
+    @Property(QObject, notify=workspaceListChanged, constant=False)
+    def workspaceListModel(self):
+        return self._workspace_list_model
+
+    @Property(QObject, notify=workspaceEntitiesChanged, constant=False)
+    def workspaceEntityModel(self):
+        return self._workspace_entity_model
+
+    @Property(QObject, notify=suggestionFeedChanged, constant=False)
+    def suggestionFeedModel(self):
+        return self._suggestion_feed_model
+
+    @Property(QObject, notify=intentPlansChanged, constant=False)
+    def intentPlanModel(self):
+        return self._intent_plan_model
+
+    @Property(QObject, notify=contextSnapshotsChanged, constant=False)
+    def contextSnapshotModel(self):
+        return self._context_snapshot_model
+
+    @Property(str, notify=activeWorkspaceInfoChanged)
+    def activeWorkspaceName(self):
+        return self._active_workspace_name
+
+    @Property(int, notify=activeWorkspaceInfoChanged)
+    def activeWorkspaceId(self):
+        return self._active_workspace_id
+
+    @Property(str, notify=pendingPlanChanged)
+    def pendingPlanId(self):
+        return self._pending_plan_id
+
+    # ── Workspace Slots ──
+
+    @Slot()
+    def refreshWorkspaces(self) -> None:
+        """Fetch workspace list via daemon RPC (workspace_list)."""
+        def fn():
+            return self._call("workspace_list", {}, timeout=8.0)
+        def done(resp):
+            if not isinstance(resp, dict) or not resp.get("ok"):
+                return
+            data = resp.get("data") or {}
+            rows = data.get("workspaces") or data.get("rows") or []
+            if isinstance(rows, list):
+                self._workspace_list_model.set_items(rows)
+                self.workspaceListChanged.emit()
+                # Find active workspace and update info
+                for ws in rows:
+                    if ws.get("is_active"):
+                        self._active_workspace_id = int(ws.get("id") or 0)
+                        self._active_workspace_name = str(ws.get("name") or "")
+                        self.activeWorkspaceInfoChanged.emit()
+                        break
+        def err(msg):
+            pass  # Silent fail for background poller
+        self._start_worker(fn, done, err)
+
+    @Slot(int)
+    def selectWorkspace(self, ws_id: int) -> None:
+        """Select a workspace and fetch its entities."""
+        def fn():
+            return self._call("workspace_get", {"workspace_id": ws_id}, timeout=8.0)
+        def done(resp):
+            if not isinstance(resp, dict) or not resp.get("ok"):
+                self.errorToast.emit(f"Failed to fetch workspace {ws_id}")
+                return
+            data = resp.get("data") or {}
+            entities = data.get("entities") or []
+            self._workspace_entity_model.set_items(entities)
+            self.workspaceEntitiesChanged.emit()
+            self._active_workspace_id = ws_id
+            self._active_workspace_name = str(data.get("name") or "")
+            self.activeWorkspaceInfoChanged.emit()
+        def err(msg):
+            self.errorToast.emit(f"Workspace fetch error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot(int)
+    def switchWorkspace(self, ws_id: int) -> None:
+        """Switch the active workspace."""
+        def fn():
+            return self._call("workspace_switch", {"workspace_id": ws_id}, timeout=8.0)
+        def done(resp):
+            if resp.get("ok"):
+                self.refreshWorkspaces()
+            else:
+                self.errorToast.emit(f"Switch failed: {resp.get('error', 'unknown')}")
+        def err(msg):
+            self.errorToast.emit(f"Switch error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot(int)
+    def resumeWorkspace(self, ws_id: int) -> None:
+        """Resume a workspace (activate and load entities)."""
+        def fn():
+            return self._call("workspace_resume", {"workspace_id": ws_id}, timeout=10.0)
+        def done(resp):
+            if resp.get("ok"):
+                self.refreshWorkspaces()
+                self.selectWorkspace(ws_id)
+            else:
+                self.errorToast.emit(f"Resume failed: {resp.get('error', 'unknown')}")
+        def err(msg):
+            self.errorToast.emit(f"Resume error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot(int)
+    def pinWorkspace(self, ws_id: int) -> None:
+        """Pin a workspace."""
+        def fn():
+            return self._call("workspace_pin", {"workspace_id": ws_id}, timeout=5.0)
+        def done(resp):
+            if resp.get("ok"):
+                self.refreshWorkspaces()
+        def err(msg):
+            self.errorToast.emit(f"Pin error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot()
+    def unpinWorkspace(self) -> None:
+        """Unpin the currently pinned workspace."""
+        def fn():
+            return self._call("workspace_unpin", {}, timeout=5.0)
+        def done(resp):
+            if resp.get("ok"):
+                self.refreshWorkspaces()
+        def err(msg):
+            self.errorToast.emit(f"Unpin error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot(int)
+    def previewWorkspaceEntities(self, ws_id: int) -> None:
+        """Preview workspace entities in the preview pane."""
+        def fn():
+            return self._call("workspace_get", {"workspace_id": ws_id}, timeout=8.0)
+        def done(resp):
+            if not resp.get("ok"):
+                return
+            data = resp.get("data") or {}
+            entities = data.get("entities") or []
+            lines = [f"Workspace: {data.get('name', 'N/A')} (id={ws_id})", ""]
+            for e in entities:
+                eid = e.get("entity_id", "?")
+                role = e.get("role", "")
+                score = e.get("score", 0)
+                lines.append(f"  [{role}] {eid} (score: {score:.2f})")
+            self._set_preview("\n".join(lines))
+        def err(msg):
+            pass
+        self._start_worker(fn, done, err)
+
+    # ── Suggestion Feed Slots ──
+
+    @Slot()
+    def refreshSuggestionFeed(self) -> None:
+        """Fetch suggestions from the coordinator via daemon RPC."""
+        def fn():
+            return self._call("coordinator_suggestions", {"limit": 20}, timeout=8.0)
+        def done(resp):
+            if not isinstance(resp, dict) or not resp.get("ok"):
+                return
+            data = resp.get("data") or {}
+            rows = data.get("suggestions") or data.get("rows") or []
+            if isinstance(rows, list):
+                self._suggestion_feed_model.set_items(rows)
+                self.suggestionFeedChanged.emit()
+        def err(msg):
+            pass  # Silent fail for background poller
+        self._start_worker(fn, done, err)
+
+    @Slot(int)
+    def dismissSuggestion(self, index: int) -> None:
+        """Dismiss a suggestion from the feed."""
+        self._suggestion_feed_model.dismiss_at(index)
+        self.suggestionFeedChanged.emit()
+
+    # ── Intent / Plan Approval Slots ──
+
+    @Slot(str)
+    def createIntentPlan(self, query: str) -> None:
+        """Create a new intent plan and show it for approval."""
+        q = (query or "").strip()
+        if not q:
+            return
+        self._set_status("Creating plan...")
+        def fn():
+            return self._call("intent_v1", {"query": q}, timeout=30.0)
+        def done(resp):
+            if not resp.get("ok"):
+                self.errorToast.emit(f"Plan creation failed: {resp.get('error', 'unknown')}")
+                self._set_status("Plan failed")
+                return
+            data = resp.get("data") or {}
+            plan_id = str(data.get("plan_id") or data.get("id") or "")
+            self._pending_plan_id = plan_id
+            self._pending_plan_data = data
+            self.pendingPlanChanged.emit()
+            # Populate the intent plan model
+            self._intent_plan_model.set_items([data])
+            self.intentPlansChanged.emit()
+            self._set_status(f"Plan ready: {plan_id[:8]}…")
+        def err(msg):
+            self.errorToast.emit(f"Plan error: {msg}")
+            self._set_status("Plan error")
+        self._start_worker(fn, done, err)
+
+    @Slot(str)
+    def approvePlan(self, plan_id: str) -> None:
+        """Approve a pending plan for execution."""
+        pid = (plan_id or "").strip()
+        if not pid:
+            return
+        self._set_status("Approving plan...")
+        def fn():
+            return self._call("preflight", {"plan_id": pid, "approve": True}, timeout=10.0)
+        def done(resp):
+            if resp.get("ok"):
+                self._pending_plan_id = ""
+                self._pending_plan_data = {}
+                self.pendingPlanChanged.emit()
+                self._intent_plan_model.clear()
+                self.intentPlansChanged.emit()
+                self._set_status("Plan approved")
+                self.notificationTriggered.emit("✅ Plan approved and executing")
+            else:
+                self.errorToast.emit(f"Approve failed: {resp.get('error', 'unknown')}")
+                self._set_status("Approve failed")
+        def err(msg):
+            self.errorToast.emit(f"Approve error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot(str)
+    def rejectPlan(self, plan_id: str) -> None:
+        """Reject a pending plan."""
+        pid = (plan_id or "").strip()
+        if not pid:
+            return
+        self._set_status("Rejecting plan...")
+        def fn():
+            return self._call("preflight", {"plan_id": pid, "approve": False}, timeout=10.0)
+        def done(resp):
+            self._pending_plan_id = ""
+            self._pending_plan_data = {}
+            self.pendingPlanChanged.emit()
+            self._intent_plan_model.clear()
+            self.intentPlansChanged.emit()
+            self._set_status("Plan rejected")
+        def err(msg):
+            self.errorToast.emit(f"Reject error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot()
+    def refreshPendingPlans(self) -> None:
+        """Fetch recent plans from the daemon."""
+        def fn():
+            return self._call("plans_list", {"limit": 10}, timeout=8.0)
+        def done(resp):
+            if not isinstance(resp, dict) or not resp.get("ok"):
+                return
+            data = resp.get("data") or {}
+            rows = data.get("plans") or data.get("rows") or []
+            if isinstance(rows, list):
+                self._intent_plan_model.set_items(rows)
+                self.intentPlansChanged.emit()
+                # Check if any pending plans
+                for p in rows:
+                    if p.get("status") in ("CREATED", "PENDING", "planned"):
+                        self._pending_plan_id = str(p.get("id") or p.get("plan_id") or "")
+                        self._pending_plan_data = p
+                        self.pendingPlanChanged.emit()
+                        break
+        def err(msg):
+            pass
+        self._start_worker(fn, done, err)
+
+    # ── Context Snapshot Slots ──
+
+    @Slot()
+    def refreshContextSnapshots(self) -> None:
+        """Fetch recent context snapshots."""
+        def fn():
+            return self._call("context_snapshots", {"limit": 30}, timeout=8.0)
+        def done(resp):
+            if not isinstance(resp, dict) or not resp.get("ok"):
+                return
+            data = resp.get("data") or {}
+            rows = data.get("snapshots") or data.get("rows") or []
+            if isinstance(rows, list):
+                self._context_snapshot_model.set_items(rows)
+                self.contextSnapshotsChanged.emit()
+        def err(msg):
+            pass  # Silent fail
+        self._start_worker(fn, done, err)
+
+    @Slot(int)
+    def inspectSnapshot(self, snapshot_id: int) -> None:
+        """Show a specific context snapshot in the preview pane."""
+        def fn():
+            return self._call("context_get", {"snapshot_id": snapshot_id}, timeout=8.0)
+        def done(resp):
+            if not resp.get("ok"):
+                self.errorToast.emit(f"Snapshot {snapshot_id} not found")
+                return
+            data = resp.get("data") or {}
+            lines = [
+                f"Context Snapshot #{snapshot_id}",
+                f"App: {data.get('active_app', 'N/A')}",
+                f"Window: {data.get('active_window_title', 'N/A')}",
+                f"Time: {data.get('ts', 'N/A')}",
+                "",
+                "─── Text Content ───",
+                str(data.get("focused_text_snippet") or "(empty)")[:500],
+            ]
+            linked = (data.get("metadata") or {})
+            if isinstance(linked, str):
+                try:
+                    linked = json.loads(linked)
+                except Exception:
+                    linked = {}
+            if linked.get("resolved_path"):
+                lines.append(f"\n─── Linked File ───\n{linked['resolved_path']}")
+            self._set_preview("\n".join(lines))
+        def err(msg):
+            self.errorToast.emit(f"Snapshot error: {msg}")
         self._start_worker(fn, done, err)

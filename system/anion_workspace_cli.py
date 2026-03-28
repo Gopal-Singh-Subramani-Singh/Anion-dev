@@ -16,6 +16,8 @@ Usage:
     anion-workspace history <id> [--limit N]
     anion-workspace merge <target_id> <source_id>
     anion-workspace remove <id> <file_path>
+    anion-workspace remote
+    anion-workspace resume-remote <device_id> <workspace_id>
 """
 
 import argparse
@@ -171,6 +173,32 @@ def cmd_remove(args):
         print(f"Failed to remove '{abs_path}' from workspace {args.id}")
 
 
+def cmd_remote(args):
+    svc = get_service()
+    data = json.loads(svc.ListRemoteWorkspaces())
+    if not data:
+        print("No remote workspaces found.")
+        return
+    for ws in data:
+        print(f"  [{ws.get('id', '?')}] {ws.get('name', 'unnamed')}  device={ws.get('device_name', ws.get('device_id', '?'))}  sync_ts={ws.get('sync_ts', 'N/A')}")
+
+
+def cmd_resume_remote(args):
+    svc = get_service()
+    result = json.loads(svc.ResumeRemoteWorkspace(args.device_id, args.workspace_id))
+    if "error" in result:
+        print(f"Error: {result['error']}")
+        return
+    print(f"Resumed workspace '{result.get('name', '')}' from device {args.device_id[:8]}")
+    if result.get("opened"):
+        print(f"  Opened {len(result['opened'])} files:")
+        for f in result["opened"]:
+            print(f"    {f}")
+    if result.get("unresolved"):
+        print(f"  Unresolved {len(result['unresolved'])} files (not found locally):")
+        for f in result["unresolved"]:
+            print(f"    {f}")
+
 def main():
     parser = argparse.ArgumentParser(prog="anion-workspace", description="Anion Workspace CLI")
     subparsers = parser.add_subparsers(dest="command")
@@ -212,6 +240,12 @@ def main():
     p_remove.add_argument("id", type=str, help="Workspace ID")
     p_remove.add_argument("file", type=str, help="File path to remove")
 
+    subparsers.add_parser("remote", help="List remote workspaces from trusted devices")
+
+    p_resume_remote = subparsers.add_parser("resume-remote", help="Resume a workspace from a remote device")
+    p_resume_remote.add_argument("device_id", type=str, help="Device ID")
+    p_resume_remote.add_argument("workspace_id", type=int, help="Remote workspace ID")
+
     args = parser.parse_args()
 
     commands = {
@@ -228,6 +262,8 @@ def main():
         "history": cmd_history,
         "merge": cmd_merge,
         "remove": cmd_remove,
+        "remote": cmd_remote,
+        "resume-remote": cmd_resume_remote,
     }
 
     if args.command in commands:

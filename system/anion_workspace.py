@@ -469,6 +469,106 @@ class WorkspaceEngine:
                 return ws["id"]
         return 0
 
+    # ── Phase 7: Remote Workspace Methods ──
+
+    def list_remote_workspaces(self) -> List[Dict]:
+        """List workspaces from trusted remote devices via sync_state."""
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute(
+                """SELECT s.device_id, s.data_json, s.ts, d.device_name
+                   FROM sync_state s
+                   LEFT JOIN devices d ON s.device_id = d.device_id
+                   WHERE s.category='workspace_metadata' AND s.direction='incoming' AND s.status='completed'
+                   ORDER BY s.ts DESC LIMIT 50"""
+            )
+            results = []
+            seen = set()
+            for row in cur.fetchall():
+                try:
+                    data = json.loads(row["data_json"]) if isinstance(row["data_json"], str) else row["data_json"]
+                    if isinstance(data, list):
+                        for ws in data:
+                            key = (row["device_id"], ws.get("id"))
+                            if key not in seen:
+                                seen.add(key)
+                                ws["device_id"] = row["device_id"]
+                                ws["device_name"] = row["device_name"] or row["device_id"]
+                                ws["sync_ts"] = row["ts"]
+                                results.append(ws)
+                except Exception:
+                    continue
+            return results
+
+    def get_remote_workspace(self, device_id: str, workspace_id: int) -> Dict:
+        """Get specific remote workspace info."""
+        remotes = self.list_remote_workspaces()
+        for ws in remotes:
+            if ws.get("device_id") == device_id and ws.get("id") == workspace_id:
+                return ws
+        return {}
+
+    def resume_remote_workspace(self, device_id: str, workspace_id: int, max_files: int = 10) -> Dict:
+        """Resume a remote workspace: open local files that match remote entities."""
+        remote_ws = self.get_remote_workspace(device_id, workspace_id)
+        if not remote_ws:
+            return {"error": "Remote workspace not found"}
+
+        # Try to find matching local workspace
+        ws_name = remote_ws.get("name", "Remote Workspace")
+
+        # Get file entities from remote workspace sync data
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute(
+                """SELECT data_json FROM sync_state
+                   WHERE device_id=? AND category='workspace_metadata' AND direction='incoming'
+                   ORDER BY ts DESC LIMIT 1""",
+                (device_id,)
+            )
+            row = cur.fetchone()
+
+        entity_ids = []
+        if row:
+            try:
+                data = json.loads(row["data_json"]) if isinstance(row["data_json"], str) else row["data_json"]
+                if isinstance(data, list):
+                    for ws in data:
+                        if ws.get("id") == workspace_id:
+                            entity_ids = ws.get("entity_ids", [])
+            except Exception:
+                pass
+
+        # Open locally available files
+        opened = []
+        unresolved = []
+        for fp in entity_ids[:max_files]:
+            if os.path.isfile(fp):
+                try:
+                    subprocess.Popen(
+                        ["xdg-open", fp],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL
+                    )
+                    opened.append(fp)
+                except Exception:
+                    unresolved.append(fp)
+            else:
+                unresolved.append(fp)
+
+        self.logger.log_event("system", "workspace.remote_resumed", {
+            "device_id": device_id, "workspace_id": workspace_id,
+            "opened": len(opened), "unresolved": len(unresolved),
+        })
+
+        return {
+            "device_id": device_id,
+            "workspace_id": workspace_id,
+            "name": ws_name,
+            "opened": opened,
+            "unresolved": unresolved,
+        }
+
 
 class AnionWorkspaceService:
     """
@@ -534,17 +634,34 @@ class AnionWorkspaceService:
         <method name='DetectWorkspaces'>
           <arg type='s' name='result' direction='out'/>
         </method>
+        <method name='ListRemoteWorkspaces'>
+          <arg type='s' name='result' direction='out'/>
+        </method>
+        <method name='GetRemoteWorkspace'>
+          <arg type='s' name='device_id' direction='in'/>
+          <arg type='i' name='workspace_id' direction='in'/>
+          <arg type='s' name='result' direction='out'/>
+        </method>
+        <method name='ResumeRemoteWorkspace'>
+          <arg type='s' name='device_id' direction='in'/>
+          <arg type='i' name='workspace_id' direction='in'/>
+          <arg type='s' name='result' direction='out'/>
+        </method>
         <signal name='WorkspaceUpdated'>
           <arg type='i' name='workspace_id'/>
         </signal>
         <signal name='WorkspaceActivated'>
           <arg type='i' name='workspace_id'/>
         </signal>
+        <signal name='RemoteWorkspaceAvailable'>
+          <arg type='s' name='info_json'/>
+        </signal>
       </interface>
     </node>
     """
     WorkspaceUpdated = signal()
     WorkspaceActivated = signal()
+    RemoteWorkspaceAvailable = signal()
 
     def __init__(self, engine: WorkspaceEngine):
         self.engine = engine
@@ -618,6 +735,18 @@ class AnionWorkspaceService:
     def DetectWorkspaces(self) -> str:
         workspaces = self.engine.detect_workspaces()
         return json.dumps(workspaces)
+
+    def ListRemoteWorkspaces(self) -> str:
+        return json.dumps(self.engine.list_remote_workspaces())
+
+    def GetRemoteWorkspace(self, device_id: str, workspace_id: int) -> str:
+        return json.dumps(self.engine.get_remote_workspace(device_id, workspace_id))
+
+    def ResumeRemoteWorkspace(self, device_id: str, workspace_id: int) -> str:
+        result = self.engine.resume_remote_workspace(device_id, workspace_id)
+        if result.get("opened"):
+            GLib.idle_add(self.RemoteWorkspaceAvailable, json.dumps(result))
+        return json.dumps(result)
 
 
 def _detect_tick(engine: WorkspaceEngine) -> bool:

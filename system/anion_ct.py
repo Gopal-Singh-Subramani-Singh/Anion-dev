@@ -1804,6 +1804,113 @@ class EventLogger:
             )
             cur.execute("CREATE INDEX IF NOT EXISTS idx_workspace_activity_ws ON workspace_activity(workspace_id);")
 
+            # --- Phase 6 (System Intelligence): coordinator_state table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS coordinator_state (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  ts TEXT NOT NULL,
+                  active_workspace_id INTEGER,
+                  active_app TEXT DEFAULT '',
+                  cpu_load REAL DEFAULT 0.0,
+                  memory_usage REAL DEFAULT 0.0,
+                  recent_activity_level INTEGER DEFAULT 0,
+                  metadata TEXT DEFAULT '{}'
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_coordinator_state_ts ON coordinator_state(ts);")
+
+            # --- Phase 6 (Time Travel): time_travel_snapshots table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS time_travel_snapshots (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  path TEXT NOT NULL,
+                  snapshot_path TEXT NOT NULL,
+                  workspace_id INTEGER,
+                  created_at TEXT NOT NULL,
+                  size_bytes INTEGER,
+                  metadata TEXT DEFAULT '{}'
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tt_snapshots_path ON time_travel_snapshots(path);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tt_snapshots_created ON time_travel_snapshots(created_at);")
+
+            # --- Phase 7 (Cross-Device Continuity): devices table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS devices (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  device_id TEXT NOT NULL UNIQUE,
+                  device_name TEXT NOT NULL,
+                  device_role TEXT NOT NULL DEFAULT 'desktop'
+                              CHECK(device_role IN ('desktop','laptop','server')),
+                  trust_level INTEGER NOT NULL DEFAULT 0,
+                  first_seen TEXT NOT NULL,
+                  last_seen TEXT NOT NULL,
+                  sync_enabled BOOLEAN DEFAULT 0
+                );
+                """
+            )
+            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_device_id ON devices(device_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_devices_trust ON devices(trust_level);")
+
+            # --- Phase 7 (Long-Term Memory): memory_facts table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS memory_facts (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  fact_type TEXT NOT NULL,
+                  key TEXT NOT NULL UNIQUE,
+                  value_json TEXT NOT NULL DEFAULT '{}',
+                  confidence REAL NOT NULL DEFAULT 0.5,
+                  source TEXT NOT NULL DEFAULT 'system',
+                  created_at TEXT NOT NULL,
+                  updated_at TEXT NOT NULL
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_facts_type ON memory_facts(fact_type);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_facts_key ON memory_facts(key);")
+
+            # --- Phase 7 (Structured Sync): sync_state table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sync_state (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  direction TEXT NOT NULL CHECK(direction IN ('outgoing','incoming')),
+                  device_id TEXT NOT NULL,
+                  category TEXT NOT NULL,
+                  data_json TEXT NOT NULL DEFAULT '{}',
+                  ts TEXT NOT NULL,
+                  status TEXT NOT NULL DEFAULT 'pending'
+                         CHECK(status IN ('pending','completed','conflict','error'))
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_state_device ON sync_state(device_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_state_category ON sync_state(category);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_state_ts ON sync_state(ts);")
+
+            # --- Phase 7 (Clipboard Continuity): clipboard_state table ---
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS clipboard_state (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  device_id TEXT NOT NULL,
+                  content_type TEXT NOT NULL DEFAULT 'text'
+                               CHECK(content_type IN ('text','file_ref')),
+                  content TEXT NOT NULL,
+                  metadata TEXT DEFAULT '{}',
+                  ts TEXT NOT NULL
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_clipboard_state_device ON clipboard_state(device_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_clipboard_state_ts ON clipboard_state(ts);")
+
             self._conn.commit()
 
 

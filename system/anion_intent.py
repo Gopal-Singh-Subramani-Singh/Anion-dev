@@ -45,6 +45,9 @@ Available Tools:
 - search.query(query: string)
 - context.get_recent()
 - system.run_safe_command(command: string)
+- snapshot.create(path: string)
+- snapshot.restore(snapshot_id: integer)
+- snapshot.list(path: string)
 
 Output ONLY the raw JSON, no markdown, no other text.
 """
@@ -145,6 +148,35 @@ class AnionIntentService:
                 "steps": [{"tool": "fs.create_dir", "args": {"path": "/home/anion/test_folder"}}]
             }
 
+        # Phase 6: Snapshot/revert intent routes
+        elif any(kw in lq for kw in ("revert", "restore", "undo my changes", "rollback", "go back to")):
+            # Extract path if mentioned
+            import re as _re
+            path_match = _re.search(r'(?:revert|restore|rollback)\s+(?:this\s+)?(?:file\s+)?(?:to\s+)?[\'"]?([/~][^\s\'"]+)', lq)
+            if path_match:
+                target_path = path_match.group(1)
+                return {
+                    "intent": f"Restore {target_path} to a previous version (Hardcoded)",
+                    "intent_class": "filesystem",
+                    "steps": [
+                        {"tool": "snapshot.list", "args": {"path": target_path}},
+                    ]
+                }
+            return {
+                "intent": "List available snapshots for restore (Hardcoded)",
+                "intent_class": "filesystem",
+                "steps": [{"tool": "snapshot.list", "args": {"path": "."}}]
+            }
+        elif "snapshot" in lq and ("create" in lq or "save" in lq or "take" in lq):
+            import re as _re
+            path_match = _re.search(r'(?:snapshot|save|backup)\s+(?:of\s+)?[\'"]?([/~][^\s\'"]+)', lq)
+            target = path_match.group(1) if path_match else "."
+            return {
+                "intent": f"Create snapshot of {target} (Hardcoded)",
+                "intent_class": "filesystem",
+                "steps": [{"tool": "snapshot.create", "args": {"path": target}}]
+            }
+
         prompt = f"Context:\n{context_text}\n\nSearch Results:\n{search_text}\n\nUser Query: {query}"
         
         body = json.dumps({
@@ -217,8 +249,24 @@ class AnionIntentService:
         except Exception as e:
             logger.warning(f"Could not reach Workspace service: {e}")
 
-        # 4. Ask LLM
-        plan_data = self._query_ollama(query, context_text + "\n" + workspace_text, search_text)
+        # 4. Phase 7: Fetch relevant memory facts
+        memory_text = ""
+        try:
+            mem_srv = self.bus.get("org.anion.v1.Memory")
+            facts_json = mem_srv.GetRelevantFacts(query, 5)
+            import json as _json2
+            facts = _json2.loads(facts_json) if facts_json else []
+            if facts:
+                fact_lines = []
+                for f in facts:
+                    fact_lines.append(f"- [{f.get('fact_type', '')}] {f.get('key', '')}: {f.get('value_json', '{}')}")
+                memory_text = "User memory facts:\n" + "\n".join(fact_lines)
+        except Exception as e:
+            logger.warning(f"Could not reach Memory service: {e}")
+
+        # 5. Ask LLM
+        full_context = "\n".join(filter(None, [context_text, workspace_text, memory_text]))
+        plan_data = self._query_ollama(query, full_context, search_text)
         
         plan_id = str(uuid.uuid4())
         steps = plan_data.get("steps", [])

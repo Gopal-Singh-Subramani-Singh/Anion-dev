@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""
+Anion Phase 8A: D-Bus Integration Bridge
+
+Lightweight async wrapper around all Anion D-Bus services.
+Provides lazy connection, auto-reconnect, and JSON-parsed results.
+Used by the QML backend to avoid direct pydbus calls.
+
+Services:
+  - org.anion.v1.Search
+  - org.anion.v1.Context
+  - org.anion.v1.Intent
+  - org.anion.v1.Workspace
+  - org.anion.v1.Devices
+  - org.anion.v1.Sync
+  - org.anion.v1.Coordinator
+  - org.anion.v1.Memory
+"""
+
+import json
+import time
+import threading
+from typing import Any, Dict, List, Optional
+
+try:
+    from pydbus import SessionBus
+    HAS_PYDBUS = True
+except ImportError:
+    HAS_PYDBUS = False
+
+# ─── Service Names ───
+
+SERVICES = {
+    "search":      "org.anion.v1.Search",
+    "context":     "org.anion.v1.Context",
+    "intent":      "org.anion.v1.Intent",
+    "workspace":   "org.anion.v1.Workspace",
+    "devices":     "org.anion.v1.Devices",
+    "sync":        "org.anion.v1.Sync",
+    "coordinator": "org.anion.v1.Coordinator",
+    "memory":      "org.anion.v1.Memory",
+}
+
+
+class DBusBridge:
+    """
+    Thread-safe D-Bus proxy cache with lazy connect and auto-reconnect.
+
+    Usage:
+        bridge = DBusBridge()
+        results = bridge.search("my query", limit=10)
+        ws = bridge.get_active_workspace()
+    """
+
+    def __init__(self):
+        self._bus = None
+        self._proxies: Dict[str, Any] = {}
+        self._lock = threading.Lock()
+        self._last_connect_attempt: Dict[str, float] = {}
+        self._reconnect_cooldown = 5.0  # seconds
+
+    def _get_bus(self):
+        if not HAS_PYDBUS:
+            return None
+        if self._bus is None:
+            try:
+                self._bus = SessionBus()
+            except Exception:
+                self._bus = None
+        return self._bus
+
+    def _get_proxy(self, key: str):
+        """Get or create a proxy for the given service key."""
+        bus = self._get_bus()
+        if bus is None:
+            return None
+
+        with self._lock:
+            # Return cached proxy if available
+            if key in self._proxies:
+                return self._proxies[key]
+
+            # Rate-limit reconnect attempts
+            now = time.time()
+            last = self._last_connect_attempt.get(key, 0)
+            if now - last < self._reconnect_cooldown:
+                return None
+
+            self._last_connect_attempt[key] = now
+            svc_name = SERVICES.get(key)
+            if not svc_name:
+                return None
+
+            try:
+                proxy = bus.get(svc_name)
+                self._proxies[key] = proxy
+                return proxy
+            except Exception:
+                self._proxies.pop(key, None)
+                return None
+
+    def _invalidate(self, key: str):
+        """Remove cached proxy to force reconnect on next call."""
+        with self._lock:
+            self._proxies.pop(key, None)
+
+    def _safe_json(self, raw: str) -> Any:
+        """Parse a JSON string, returning empty dict/list on failure."""
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            return {}
+
+    # ─── Search ───
+
+    def search(self, query: str, limit: int = 10) -> List[Dict]:
+        proxy = self._get_proxy("search")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.Search(query, limit)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("search")
+            return []
+
+    def similar(self, file_path: str, limit: int = 5) -> List[Dict]:
+        proxy = self._get_proxy("search")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.Similar(file_path, limit)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("search")
+            return []
+
+    # ─── Context ───
+
+    def get_recent_contexts(self, limit: int = 10, since_ts: str = "") -> List[Dict]:
+        proxy = self._get_proxy("context")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.GetRecentContexts(limit, since_ts)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("context")
+            return []
+
+    def get_context_by_id(self, snapshot_id: int) -> Dict:
+        proxy = self._get_proxy("context")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetContextById(snapshot_id)
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("context")
+            return {}
+
+    def search_contextual(self, query: str, limit: int = 10) -> List[Dict]:
+        proxy = self._get_proxy("context")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.SearchContextual(query, limit)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("context")
+            return []
+
+    # ─── Intent ───
+
+    def create_plan(self, query: str) -> Dict:
+        proxy = self._get_proxy("intent")
+        if not proxy:
+            return {"error": "Intent service unavailable"}
+        try:
+            raw = proxy.CreatePlan(query)
+            return self._safe_json(raw)
+        except Exception as e:
+            self._invalidate("intent")
+            return {"error": str(e)}
+
+    def approve_plan(self, plan_id: str) -> bool:
+        proxy = self._get_proxy("intent")
+        if not proxy:
+            return False
+        try:
+            return proxy.ApprovePlan(plan_id)
+        except Exception:
+            self._invalidate("intent")
+            return False
+
+    def execute_plan(self, plan_id: str) -> bool:
+        proxy = self._get_proxy("intent")
+        if not proxy:
+            return False
+        try:
+            return proxy.ExecutePlan(plan_id)
+        except Exception:
+            self._invalidate("intent")
+            return False
+
+    def cancel_plan(self, plan_id: str) -> bool:
+        proxy = self._get_proxy("intent")
+        if not proxy:
+            return False
+        try:
+            return proxy.CancelPlan(plan_id)
+        except Exception:
+            self._invalidate("intent")
+            return False
+
+    def get_plan_status(self, plan_id: str) -> Dict:
+        proxy = self._get_proxy("intent")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetPlanStatus(plan_id)
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("intent")
+            return {}
+
+    # ─── Workspace ───
+
+    def list_workspaces(self) -> List[Dict]:
+        proxy = self._get_proxy("workspace")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.ListWorkspaces()
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("workspace")
+            return []
+
+    def get_workspace(self, ws_id: int) -> Dict:
+        proxy = self._get_proxy("workspace")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetWorkspace(ws_id)
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("workspace")
+            return {}
+
+    def get_active_workspace(self) -> Dict:
+        proxy = self._get_proxy("workspace")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetActiveWorkspace()
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("workspace")
+            return {}
+
+    def resume_workspace(self, ws_id: int) -> Dict:
+        proxy = self._get_proxy("workspace")
+        if not proxy:
+            return {"error": "Workspace service unavailable"}
+        try:
+            raw = proxy.ResumeWorkspace(ws_id)
+            return self._safe_json(raw)
+        except Exception as e:
+            self._invalidate("workspace")
+            return {"error": str(e)}
+
+    def preview_workspace(self, ws_id: int) -> Dict:
+        proxy = self._get_proxy("workspace")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.PreviewWorkspace(ws_id)
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("workspace")
+            return {}
+
+    def pin_workspace(self, ws_id: int) -> bool:
+        proxy = self._get_proxy("workspace")
+        if not proxy:
+            return False
+        try:
+            return proxy.PinWorkspace(ws_id)
+        except Exception:
+            self._invalidate("workspace")
+            return False
+
+    def unpin_workspace(self) -> bool:
+        proxy = self._get_proxy("workspace")
+        if not proxy:
+            return False
+        try:
+            return proxy.UnpinWorkspace()
+        except Exception:
+            self._invalidate("workspace")
+            return False
+
+    def get_workspace_history(self, ws_id: int, limit: int = 20) -> List[Dict]:
+        proxy = self._get_proxy("workspace")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.GetWorkspaceHistory(ws_id, limit)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("workspace")
+            return []
+
+    def detect_workspaces(self) -> List[Dict]:
+        proxy = self._get_proxy("workspace")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.DetectWorkspaces()
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("workspace")
+            return []
+
+    # ─── Coordinator ───
+
+    def get_system_state(self) -> Dict:
+        proxy = self._get_proxy("coordinator")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetSystemState()
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("coordinator")
+            return {}
+
+    def get_suggestions(self, limit: int = 10) -> List[Dict]:
+        proxy = self._get_proxy("coordinator")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.GetSuggestions(limit)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("coordinator")
+            return []
+
+    def coordinator_tick(self) -> Dict:
+        proxy = self._get_proxy("coordinator")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.Tick()
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("coordinator")
+            return {}
+
+    # ─── Devices ───
+
+    def list_devices(self) -> List[Dict]:
+        proxy = self._get_proxy("devices")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.ListDevices()
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("devices")
+            return []
+
+    # ─── Sync ───
+
+    def get_sync_status(self) -> Dict:
+        proxy = self._get_proxy("sync")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetSyncStatus()
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("sync")
+            return {}
+
+    # ─── Memory ───
+
+    def get_relevant_facts(self, query: str, limit: int = 5) -> List[Dict]:
+        proxy = self._get_proxy("memory")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.GetRelevantFacts(query, limit)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("memory")
+            return []
+
+    # ─── Utility ───
+
+    def is_available(self, key: str) -> bool:
+        """Check if a specific service is reachable."""
+        return self._get_proxy(key) is not None
+
+    def available_services(self) -> List[str]:
+        """Return a list of service keys that are currently reachable."""
+        return [k for k in SERVICES if self.is_available(k)]

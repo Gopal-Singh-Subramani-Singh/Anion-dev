@@ -87,6 +87,8 @@ Window {
     Shortcut { sequence: "Ctrl+2"; onActivated: { tabStack.currentIndex = 1; backend.setActiveTab(1); backend.refreshGoals() } }
     Shortcut { sequence: "Ctrl+3"; onActivated: { tabStack.currentIndex = 2; backend.setActiveTab(2); backend.refreshMemory() } }
     Shortcut { sequence: "Ctrl+4"; onActivated: { tabStack.currentIndex = 3; backend.setActiveTab(3); backend.refreshEvents(); backend.refreshSummaries() } }
+    Shortcut { sequence: "Ctrl+5"; onActivated: { tabStack.currentIndex = 4; backend.setActiveTab(4); backend.refreshWorkspaces() } }
+    Shortcut { sequence: "Ctrl+6"; onActivated: { tabStack.currentIndex = 5; backend.setActiveTab(5); backend.refreshSuggestionFeed() } }
 
     // ── Removed Background Grid ──
 
@@ -190,7 +192,9 @@ Window {
                 { icon: "⚡", label: "SPOTLIGHT", accent: "#4a8cff" },
                 { icon: "🎯", label: "GOALS", accent: "#ff6a3d" },
                 { icon: "🧠", label: "MEMORY", accent: "#a855f7" },
-                { icon: "🔍", label: "CONTEXT", accent: "#00ff88" }
+                { icon: "🔍", label: "CONTEXT", accent: "#00ff88" },
+                { icon: "📂", label: "WORKSPACE", accent: "#22d3ee" },
+                { icon: "💡", label: "SUGGEST", accent: "#fbbf24" }
             ]
             delegate: Rectangle {
                 width: 130; height: 32; radius: 16
@@ -224,7 +228,9 @@ Window {
                         tabStack.currentIndex = index; backend.setActiveTab(index); 
                         if (index === 1) backend.refreshGoals(); 
                         if (index === 2) backend.refreshMemory();
-                        if (index === 3) { backend.refreshEvents(); backend.refreshSummaries() } 
+                        if (index === 3) { backend.refreshEvents(); backend.refreshSummaries() }
+                        if (index === 4) backend.refreshWorkspaces();
+                        if (index === 5) backend.refreshSuggestionFeed();
                     }
                 }
             }
@@ -1039,8 +1045,461 @@ Window {
 
                 Item { Layout.fillWidth: true; height: 20 }
             }
-        }
-    } // End of StackLayout 
+        } // End of Context Tab
+
+        // ════════════════════════════════════════
+        // TAB 4: WORKSPACE
+        // ════════════════════════════════════════
+        Flickable {
+            contentHeight: wsCol.implicitHeight + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            ColumnLayout {
+                id: wsCol
+                width: parent.width - 40
+                x: 20
+                y: 16
+                spacing: 12
+
+                // ── Active Workspace Header ──
+                Rectangle {
+                    Layout.fillWidth: true; height: 72; radius: 12
+                    color: "#0a0f1a"; border.color: "#0e2a3a"
+
+                    RowLayout {
+                        anchors.fill: parent; anchors.margins: 14; spacing: 12
+
+                        Rectangle {
+                            width: 44; height: 44; radius: 22
+                            color: "#22d3ee"; opacity: 0.15
+                            Text { anchors.centerIn: parent; text: "📂"; font.pixelSize: 20 }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true; spacing: 2
+                            Text {
+                                text: backend.activeWorkspaceName || "No Active Workspace"
+                                color: "#e0eaff"; font.pixelSize: 14; font.bold: true
+                            }
+                            Text {
+                                text: backend.activeWorkspaceId > 0 ? "ID: " + backend.activeWorkspaceId : "Detection running…"
+                                color: "#4a6090"; font.pixelSize: 10
+                            }
+                        }
+
+                        Rectangle {
+                            width: 64; height: 28; radius: 14
+                            color: "#0a1a2a"; border.color: "#22d3ee"; border.width: 1
+                            Text { anchors.centerIn: parent; text: "REFRESH"; color: "#22d3ee"; font.pixelSize: 9; font.bold: true; font.letterSpacing: 0.8 }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.refreshWorkspaces() }
+                        }
+                    }
+                }
+
+                // ── Workspace List ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(280, Math.max(120, wsList.count * 56 + 50))
+                    radius: 12; color: "#0a0f1a"; border.color: "#141e35"
+
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 12; spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "ALL WORKSPACES"; color: "#22d3ee"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.2 }
+                            Item { Layout.fillWidth: true }
+                            Text { text: wsList.count > 0 ? wsList.count + " total" : ""; color: "#2a4060"; font.pixelSize: 10 }
+                        }
+
+                        Item {
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            Text { anchors.centerIn: parent; visible: wsList.count === 0; text: "No workspaces detected"; color: "#1a2a4a"; font.pixelSize: 12 }
+
+                            ListView {
+                                id: wsList; anchors.fill: parent; clip: true
+                                model: workspaceListModel; spacing: 4
+
+                                delegate: Rectangle {
+                                    width: wsList.width; height: 52; radius: 10
+                                    color: wsActive ? "#0a1a2a" : "#080c16"
+                                    border.color: wsActive ? "#22d3ee" : "#0c1420"
+                                    border.width: wsActive ? 1 : 0
+
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.margins: 10; spacing: 8
+
+                                        Rectangle {
+                                            width: 8; height: 8; radius: 4
+                                            color: wsActive ? "#22d3ee" : (wsStatus === "active" ? "#00ff88" : "#2a3a5a")
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true; spacing: 2
+                                            Text { text: wsName; color: "#d0e0ff"; font.pixelSize: 11; font.bold: wsActive; elide: Text.ElideRight; Layout.fillWidth: true }
+                                            RowLayout {
+                                                spacing: 8
+                                                Text { text: wsStatus.toUpperCase(); color: wsStatus === "active" ? "#00ff88" : "#4a6090"; font.pixelSize: 8; font.bold: true }
+                                                Text { text: "Score: " + wsScore.toFixed(1); color: "#3a5a80"; font.pixelSize: 8 }
+                                                Text { visible: wsPinned; text: "📌"; font.pixelSize: 8 }
+                                                Text { text: wsEntityCount + " entities"; color: "#3a5a80"; font.pixelSize: 8 }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            width: 50; height: 24; radius: 12
+                                            color: wsActive ? "#1a0a0a" : "#0a1a2a"
+                                            Text { anchors.centerIn: parent; text: wsActive ? "ACTIVE" : "SWITCH"; color: wsActive ? "#4a6090" : "#22d3ee"; font.pixelSize: 8; font.bold: true }
+                                            MouseArea {
+                                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    if (!wsActive) {
+                                                        backend.switchWorkspace(wsId)
+                                                    }
+                                                    backend.selectWorkspace(wsId)
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            width: 24; height: 24; radius: 12
+                                            color: wsPinned ? "#1a1a0a" : "#0a0a1a"
+                                            Text { anchors.centerIn: parent; text: wsPinned ? "📌" : "📍"; font.pixelSize: 10 }
+                                            MouseArea {
+                                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                onClicked: wsPinned ? backend.unpinWorkspace() : backend.pinWorkspace(wsId)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── Workspace Entities ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(300, Math.max(100, entList.count * 40 + 50))
+                    radius: 12; color: "#0a0f1a"; border.color: "#141e35"
+
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 12; spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "WORKSPACE ENTITIES"; color: "#4a8cff"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.2 }
+                            Item { Layout.fillWidth: true }
+                            Text { text: entList.count > 0 ? entList.count + " files" : ""; color: "#2a4060"; font.pixelSize: 10 }
+                        }
+
+                        Item {
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            Text { anchors.centerIn: parent; visible: entList.count === 0; text: "Select a workspace to view entities"; color: "#1a2a4a"; font.pixelSize: 12 }
+
+                            ListView {
+                                id: entList; anchors.fill: parent; clip: true
+                                model: workspaceEntityModel; spacing: 3
+
+                                delegate: Rectangle {
+                                    width: entList.width; height: 36; radius: 8
+                                    color: "#080c16"; border.color: "#0c1420"
+
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.margins: 8; spacing: 6
+
+                                        Rectangle {
+                                            width: roleLbl2.width + 10; height: 18; radius: 9
+                                            color: entityRole === "primary_file" ? "#0a1a10" : "#0a0a1a"
+                                            Text { id: roleLbl2; anchors.centerIn: parent; text: entityRole; color: entityRole === "primary_file" ? "#00ff88" : "#4a8cff"; font.pixelSize: 8; font.bold: true }
+                                        }
+
+                                        Text { Layout.fillWidth: true; text: entityId; color: "#b0c8e8"; font.pixelSize: 10; elide: Text.ElideMiddle; font.family: "monospace" }
+                                        Text { text: entityScore.toFixed(1); color: "#3a5a80"; font.pixelSize: 9 }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true; height: 20 }
+            }
+        } // End Workspace Tab
+
+        // ════════════════════════════════════════
+        // TAB 5: SUGGESTIONS
+        // ════════════════════════════════════════
+        Flickable {
+            contentHeight: sugCol.implicitHeight + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            ColumnLayout {
+                id: sugCol
+                width: parent.width - 40
+                x: 20
+                y: 16
+                spacing: 12
+
+                // ── Header ──
+                Rectangle {
+                    Layout.fillWidth: true; height: 56; radius: 12
+                    color: "#0a0f1a"; border.color: "#2a1a0a"
+
+                    RowLayout {
+                        anchors.fill: parent; anchors.margins: 14; spacing: 10
+
+                        Text { text: "💡"; font.pixelSize: 18 }
+                        Text { text: "COORDINATOR SUGGESTIONS"; color: "#fbbf24"; font.pixelSize: 12; font.bold: true; font.letterSpacing: 1 }
+                        Item { Layout.fillWidth: true }
+                        Text { text: sugFeedList.count > 0 ? sugFeedList.count + " suggestions" : "None"; color: "#4a6090"; font.pixelSize: 10 }
+
+                        Rectangle {
+                            width: 64; height: 28; radius: 14
+                            color: "#1a1a0a"; border.color: "#fbbf24"; border.width: 1
+                            Text { anchors.centerIn: parent; text: "REFRESH"; color: "#fbbf24"; font.pixelSize: 9; font.bold: true; font.letterSpacing: 0.8 }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.refreshSuggestionFeed() }
+                        }
+                    }
+                }
+
+                // ── Suggestion List ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(400, Math.max(120, sugFeedList.count * 72 + 50))
+                    radius: 12; color: "#0a0f1a"; border.color: "#141e35"
+
+                    Item {
+                        anchors.fill: parent; anchors.margins: 12
+                        Text { anchors.centerIn: parent; visible: sugFeedList.count === 0; text: "No suggestions — system is observing"; color: "#1a2a4a"; font.pixelSize: 12 }
+
+                        ListView {
+                            id: sugFeedList; anchors.fill: parent; clip: true
+                            model: suggestionFeedModel; spacing: 6
+
+                            delegate: Rectangle {
+                                width: sugFeedList.width; height: sugDel.implicitHeight + 20; radius: 10
+                                color: "#080c16"; border.color: sugType === "workspace_resume" ? "#0a2a3a" : (sugType === "clipboard" ? "#2a1a0a" : "#0c1420")
+
+                                ColumnLayout {
+                                    id: sugDel
+                                    anchors.fill: parent; anchors.margins: 10; spacing: 6
+
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: 8
+
+                                        Rectangle {
+                                            width: sugTypeLbl.width + 14; height: 20; radius: 10
+                                            color: sugType === "workspace_resume" ? "#0a1a2a" : (sugType === "clipboard" ? "#1a1a0a" : "#0a0a1a")
+                                            Text {
+                                                id: sugTypeLbl; anchors.centerIn: parent
+                                                text: sugType.toUpperCase().replace("_", " ")
+                                                color: sugType === "workspace_resume" ? "#22d3ee" : (sugType === "clipboard" ? "#fbbf24" : "#a855f7")
+                                                font.pixelSize: 8; font.bold: true
+                                            }
+                                        }
+
+                                        Text { text: sugTs; color: "#2a4060"; font.pixelSize: 9 }
+                                        Item { Layout.fillWidth: true }
+
+                                        Rectangle {
+                                            width: 24; height: 24; radius: 12; color: "#1a0a0a"
+                                            Text { anchors.centerIn: parent; text: "✕"; color: "#ff4444"; font.pixelSize: 10 }
+                                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.dismissSuggestion(index) }
+                                        }
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true; text: sugMessage
+                                        color: "#b0c8e8"; font.pixelSize: 11; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: 8
+                                        visible: sugWsId > 0 || sugDevId.length > 0
+
+                                        Rectangle {
+                                            visible: sugWsId > 0
+                                            width: resumeBtn.width + 16; height: 24; radius: 12
+                                            color: "#0a1a2a"; border.color: "#22d3ee"
+                                            Text { id: resumeBtn; anchors.centerIn: parent; text: "▶ Resume"; color: "#22d3ee"; font.pixelSize: 9; font.bold: true }
+                                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.resumeWorkspace(sugWsId) }
+                                        }
+
+                                        Text { visible: sugDevId.length > 0; text: "Device: " + sugDevId; color: "#3a5a80"; font.pixelSize: 9 }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── Plan Approval Section ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: planApprovalCol.implicitHeight + 24
+                    radius: 12; color: "#0a0f1a"; border.color: backend.pendingPlanId.length > 0 ? "#ff6a3d" : "#141e35"
+                    border.width: backend.pendingPlanId.length > 0 ? 2 : 1
+
+                    ColumnLayout {
+                        id: planApprovalCol
+                        anchors.fill: parent; anchors.margins: 12; spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "PLAN APPROVAL"; color: backend.pendingPlanId.length > 0 ? "#ff6a3d" : "#4a6090"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.2 }
+                            Item { Layout.fillWidth: true }
+                            Rectangle {
+                                visible: backend.pendingPlanId.length > 0
+                                width: sugPidLbl.width + 14; height: 18; radius: 9; color: "#1a0a0a"
+                                Text { id: sugPidLbl; anchors.centerIn: parent; text: backend.pendingPlanId.substring(0, 8) + "…"; color: "#ff6a3d"; font.pixelSize: 8; font.family: "monospace" }
+                            }
+                            Button { text: "↻"; onClicked: backend.refreshPendingPlans() }
+                        }
+
+                        // No pending plan
+                        Text {
+                            visible: backend.pendingPlanId.length === 0
+                            text: "No pending plans. Use the command bar to create one."
+                            color: "#2a4060"; font.pixelSize: 11
+                        }
+
+                        // Pending plan steps
+                        Item {
+                            visible: backend.pendingPlanId.length > 0
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(200, planStepsList.count * 44 + 10)
+
+                            ListView {
+                                id: sugPlanStepsList; anchors.fill: parent; clip: true
+                                model: intentPlanModel; spacing: 4
+
+                                delegate: Rectangle {
+                                    width: sugPlanStepsList.width; height: sugPlanDel.implicitHeight + 16; radius: 8
+                                    color: "#080c16"; border.color: "#1a0a0a"
+
+                                    ColumnLayout {
+                                        id: sugPlanDel
+                                        anchors.fill: parent; anchors.margins: 8; spacing: 4
+
+                                        RowLayout {
+                                            Layout.fillWidth: true; spacing: 6
+                                            Text { text: planIntent; color: "#e0eaff"; font.pixelSize: 11; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true }
+                                            Rectangle {
+                                                width: sugClsLbl.width + 10; height: 16; radius: 8
+                                                color: "#0a0a1a"
+                                                Text { id: sugClsLbl; anchors.centerIn: parent; text: planClass; color: "#a855f7"; font.pixelSize: 8; font.bold: true }
+                                            }
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true; text: planQuery
+                                            color: "#6a8ac0"; font.pixelSize: 10; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true; text: planStatus
+                                            color: planStatus === "CREATED" ? "#fbbf24" : (planStatus === "approved" ? "#00ff88" : "#4a6090")
+                                            font.pixelSize: 9; font.bold: true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Approve / Reject buttons
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 12
+                            visible: backend.pendingPlanId.length > 0
+
+                            Item { Layout.fillWidth: true }
+
+                            Rectangle {
+                                width: 100; height: 34; radius: 17
+                                color: "#1a0a0a"; border.color: "#ff4444"; border.width: 1
+                                Text { anchors.centerIn: parent; text: "✕ REJECT"; color: "#ff4444"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 0.8 }
+                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.rejectPlan(backend.pendingPlanId) }
+                            }
+
+                            Rectangle {
+                                width: 100; height: 34; radius: 17
+                                color: "#0a1a10"; border.color: "#00ff88"; border.width: 1
+                                Text { anchors.centerIn: parent; text: "✓ APPROVE"; color: "#00ff88"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 0.8 }
+                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.approvePlan(backend.pendingPlanId) }
+                            }
+
+                            Item { Layout.fillWidth: true }
+                        }
+                    }
+                }
+
+                // ── Context Snapshots Timeline ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(300, Math.max(100, snapList.count * 48 + 50))
+                    radius: 12; color: "#0a0f1a"; border.color: "#141e35"
+
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 12; spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "CONTEXT SNAPSHOTS"; color: "#00ff88"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.2 }
+                            Item { Layout.fillWidth: true }
+                            Text { text: snapList.count > 0 ? snapList.count + " snapshots" : ""; color: "#2a4060"; font.pixelSize: 10 }
+                            Button { text: "↻"; onClicked: backend.refreshContextSnapshots() }
+                        }
+
+                        Item {
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            Text { anchors.centerIn: parent; visible: snapList.count === 0; text: "No context snapshots captured"; color: "#1a2a4a"; font.pixelSize: 12 }
+
+                            ListView {
+                                id: snapList; anchors.fill: parent; clip: true
+                                model: contextSnapshotModel; spacing: 4
+
+                                delegate: Rectangle {
+                                    width: snapList.width; height: 44; radius: 8
+                                    color: "#080c16"; border.color: "#0c1420"
+
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.margins: 8; spacing: 8
+
+                                        Rectangle {
+                                            width: 6; height: 6; radius: 3
+                                            color: snapApp.length > 0 ? "#00ff88" : "#2a3a5a"
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true; spacing: 2
+                                            Text { text: snapApp + (snapTitle.length > 0 ? " — " + snapTitle : ""); color: "#d0e0ff"; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
+                                            Text { text: snapTs; color: "#3a5a80"; font.pixelSize: 8 }
+                                        }
+
+                                        Text { visible: snapFile.length > 0; text: "📎"; font.pixelSize: 10 }
+
+                                        Rectangle {
+                                            width: 50; height: 22; radius: 11
+                                            color: "#0a0a1a"
+                                            Text { anchors.centerIn: parent; text: "INSPECT"; color: "#4a8cff"; font.pixelSize: 8; font.bold: true }
+                                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.inspectSnapshot(snapId) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true; height: 20 }
+            }
+        } // End Suggestions Tab
+
+    } // End of StackLayout
 
     // -------------------------------------------------------------------------
     // PROACTIVE SITUATION BULLETIN (Floating Ticker)

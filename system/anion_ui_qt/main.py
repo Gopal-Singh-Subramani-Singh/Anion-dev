@@ -59,6 +59,12 @@ def main() -> int:
     engine.rootContext().setContextProperty("planModel", backend.planModel)
     engine.rootContext().setContextProperty("eventsModel", backend.eventsModel)
     engine.rootContext().setContextProperty("summaryModel", backend.summaryModel)
+    # Phase 8A models
+    engine.rootContext().setContextProperty("workspaceListModel", backend._workspace_list_model)
+    engine.rootContext().setContextProperty("workspaceEntityModel", backend._workspace_entity_model)
+    engine.rootContext().setContextProperty("suggestionFeedModel", backend._suggestion_feed_model)
+    engine.rootContext().setContextProperty("intentPlanModel", backend._intent_plan_model)
+    engine.rootContext().setContextProperty("contextSnapshotModel", backend._context_snapshot_model)
 
     qml_path = os.path.join(os.path.dirname(__file__), "ui", "Main.qml")
     engine.load(qml_path)
