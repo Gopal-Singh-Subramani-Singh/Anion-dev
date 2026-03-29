@@ -1002,6 +1002,64 @@ Window {
                     }
                 } // End Rows
 
+                // ── Context Snapshots Timeline ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(300, Math.max(100, snapList.count * 48 + 50))
+                    radius: 12; color: "#0a0f1a"; border.color: "#141e35"
+
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 12; spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "CONTEXT SNAPSHOTS"; color: "#00ff88"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.2 }
+                            Item { Layout.fillWidth: true }
+                            Text { text: snapList.count > 0 ? snapList.count + " snapshots" : ""; color: "#2a4060"; font.pixelSize: 10 }
+                            Button { text: "↻"; onClicked: backend.refreshContextSnapshots() }
+                        }
+
+                        Item {
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            Text { anchors.centerIn: parent; visible: snapList.count === 0; text: "No context snapshots captured"; color: "#1a2a4a"; font.pixelSize: 12 }
+
+                            ListView {
+                                id: snapList; anchors.fill: parent; clip: true
+                                model: contextSnapshotModel; spacing: 4
+
+                                delegate: Rectangle {
+                                    width: snapList.width; height: 44; radius: 8
+                                    color: "#080c16"; border.color: "#0c1420"
+
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.margins: 8; spacing: 8
+
+                                        Rectangle {
+                                            width: 6; height: 6; radius: 3
+                                            color: snapApp.length > 0 ? "#00ff88" : "#2a3a5a"
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true; spacing: 2
+                                            Text { text: snapApp + (snapTitle.length > 0 ? " — " + snapTitle : ""); color: "#d0e0ff"; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
+                                            Text { text: snapTs; color: "#3a5a80"; font.pixelSize: 8 }
+                                        }
+
+                                        Text { visible: snapFile.length > 0; text: "📎"; font.pixelSize: 10 }
+
+                                        Rectangle {
+                                            width: 50; height: 22; radius: 11
+                                            color: "#0a0a1a"
+                                            Text { anchors.centerIn: parent; text: "INSPECT"; color: "#4a8cff"; font.pixelSize: 8; font.bold: true }
+                                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.inspectSnapshot(snapId) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // ── Summaries List ──
                 Rectangle {
                     Layout.fillWidth: true
@@ -1437,63 +1495,6 @@ Window {
                     }
                 }
 
-                // ── Context Snapshots Timeline ──
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Math.min(300, Math.max(100, snapList.count * 48 + 50))
-                    radius: 12; color: "#0a0f1a"; border.color: "#141e35"
-
-                    ColumnLayout {
-                        anchors.fill: parent; anchors.margins: 12; spacing: 8
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Text { text: "CONTEXT SNAPSHOTS"; color: "#00ff88"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.2 }
-                            Item { Layout.fillWidth: true }
-                            Text { text: snapList.count > 0 ? snapList.count + " snapshots" : ""; color: "#2a4060"; font.pixelSize: 10 }
-                            Button { text: "↻"; onClicked: backend.refreshContextSnapshots() }
-                        }
-
-                        Item {
-                            Layout.fillWidth: true; Layout.fillHeight: true
-                            Text { anchors.centerIn: parent; visible: snapList.count === 0; text: "No context snapshots captured"; color: "#1a2a4a"; font.pixelSize: 12 }
-
-                            ListView {
-                                id: snapList; anchors.fill: parent; clip: true
-                                model: contextSnapshotModel; spacing: 4
-
-                                delegate: Rectangle {
-                                    width: snapList.width; height: 44; radius: 8
-                                    color: "#080c16"; border.color: "#0c1420"
-
-                                    RowLayout {
-                                        anchors.fill: parent; anchors.margins: 8; spacing: 8
-
-                                        Rectangle {
-                                            width: 6; height: 6; radius: 3
-                                            color: snapApp.length > 0 ? "#00ff88" : "#2a3a5a"
-                                        }
-
-                                        ColumnLayout {
-                                            Layout.fillWidth: true; spacing: 2
-                                            Text { text: snapApp + (snapTitle.length > 0 ? " — " + snapTitle : ""); color: "#d0e0ff"; font.pixelSize: 10; elide: Text.ElideRight; Layout.fillWidth: true }
-                                            Text { text: snapTs; color: "#3a5a80"; font.pixelSize: 8 }
-                                        }
-
-                                        Text { visible: snapFile.length > 0; text: "📎"; font.pixelSize: 10 }
-
-                                        Rectangle {
-                                            width: 50; height: 22; radius: 11
-                                            color: "#0a0a1a"
-                                            Text { anchors.centerIn: parent; text: "INSPECT"; color: "#4a8cff"; font.pixelSize: 8; font.bold: true }
-                                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.inspectSnapshot(snapId) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
 
                 Item { Layout.fillWidth: true; height: 20 }
             }

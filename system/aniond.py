@@ -20,6 +20,16 @@ try:
 except Exception:
     start_file_watcher = None
 
+# Phase 8A: Workspace and Graph engines for UI integration
+try:
+    from anion_graph import GraphEngine
+    from anion_workspace import WorkspaceEngine
+    HAS_WORKSPACE = True
+except ImportError:
+    HAS_WORKSPACE = False
+    GraphEngine = None
+    WorkspaceEngine = None
+
 
 DEFAULT_SOCKET = os.path.expanduser("~/.anion/aniond.sock")
 DEFAULT_DB = os.path.expanduser("~/.anion/context/events.db")
@@ -27,6 +37,9 @@ DEFAULT_DB = os.path.expanduser("~/.anion/context/events.db")
 # Safety limits
 MAX_REQ_BYTES = 1_000_000  # 1 MB
 CONN_TIMEOUT_SEC = 5.0
+
+# Phase 8A: module-level workspace engine (initialized in main())
+_workspace_engine = None
 
 
 def _ensure_parent_dir(path: str) -> None:
@@ -605,6 +618,14 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             return {"ok": True, "data": intent}
 
         elif op == "preflight":
+            # If front-end intent plan approval passes a plan_id
+            plan_id = payload.get("plan_id")
+            if plan_id:
+                approve = bool(payload.get("approve", False))
+                logger.log_event("ai", "plan_approved" if approve else "plan_rejected", {"plan_id": plan_id, "approved": approve})
+                return {"ok": True, "data": {"plan_id": plan_id, "approved": approve}}
+
+            # Otherwise default to single-command preflight evaluation
             # payload: {nl, cmd, cwd(optional), client(optional)}
             nl = (payload.get("nl", "") or "").strip()
             cmd = (payload.get("cmd", "") or "").strip()
@@ -815,6 +836,199 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             except Exception as e:
                 return {"ok": False, "error": f"Backfill failed: {e}"}
 
+        # ── Phase 8A: Workspace Operations ──
+
+        elif op == "workspace_list":
+            if _workspace_engine is None:
+                return {"ok": False, "error": "Workspace engine not available"}
+            rows = _workspace_engine.list_workspaces()
+            return {"ok": True, "data": {"workspaces": rows}}
+
+        elif op == "workspace_get":
+            if _workspace_engine is None:
+                return {"ok": False, "error": "Workspace engine not available"}
+            ws_id = int(payload.get("workspace_id") or 0)
+            if not ws_id:
+                return {"ok": False, "error": "workspace_get: workspace_id required"}
+            ws = _workspace_engine.get_workspace(ws_id)
+            return {"ok": True, "data": ws}
+
+        elif op == "workspace_switch":
+            if _workspace_engine is None:
+                return {"ok": False, "error": "Workspace engine not available"}
+            ws_id = int(payload.get("workspace_id") or 0)
+            if not ws_id:
+                return {"ok": False, "error": "workspace_switch: workspace_id required"}
+            ok = _workspace_engine.activate_workspace(ws_id, force=True)
+            return {"ok": ok, "data": {"switched": ok}}
+
+        elif op == "workspace_resume":
+            if _workspace_engine is None:
+                return {"ok": False, "error": "Workspace engine not available"}
+            ws_id = int(payload.get("workspace_id") or 0)
+            if not ws_id:
+                return {"ok": False, "error": "workspace_resume: workspace_id required"}
+            result = _workspace_engine.resume_workspace(ws_id)
+            return {"ok": True, "data": result}
+
+        elif op == "workspace_pin":
+            if _workspace_engine is None:
+                return {"ok": False, "error": "Workspace engine not available"}
+            ws_id = int(payload.get("workspace_id") or 0)
+            ok = _workspace_engine.pin_workspace(ws_id)
+            return {"ok": ok, "data": {"pinned": ok}}
+
+        elif op == "workspace_unpin":
+            if _workspace_engine is None:
+                return {"ok": False, "error": "Workspace engine not available"}
+            ok = _workspace_engine.unpin_workspace()
+            return {"ok": ok, "data": {"unpinned": ok}}
+
+        # ── Phase 8A: Coordinator Suggestions ──
+
+        elif op == "coordinator_suggestions":
+            limit = int(payload.get("limit") or 20)
+            # Pull suggestion events from CT events table
+            import sqlite3
+            dbp = str(getattr(logger, "db_path", DEFAULT_DB))
+            con = sqlite3.connect(os.path.expanduser(dbp))
+            con.row_factory = sqlite3.Row
+            cur = con.cursor()
+            try:
+                cur.execute(
+                    """SELECT id, timestamp, event, metadata FROM events
+                       WHERE source='system' AND (event LIKE '%suggestion%' OR event LIKE '%nudge%' OR event LIKE '%workspace.%')
+                       ORDER BY id DESC LIMIT ?""",
+                    (limit,)
+                )
+                rows = []
+                for r in cur.fetchall():
+                    meta = {}
+                    try:
+                        meta = json.loads(r["metadata"]) if r["metadata"] else {}
+                    except Exception:
+                        pass
+                    rows.append({
+                        "type": meta.get("kind") or meta.get("subsystem") or r["event"],
+                        "message": meta.get("title") or meta.get("detail") or r["event"],
+                        "ts": (r["timestamp"] or "").replace("T", " ").split("+")[0],
+                        "workspace_id": int(meta.get("workspace_id") or 0),
+                        "device_id": str(meta.get("device_id") or ""),
+                    })
+            except Exception:
+                rows = []
+            finally:
+                con.close()
+            return {"ok": True, "data": {"suggestions": rows}}
+
+        # ── Phase 8A: Context Snapshots ──
+
+        elif op == "context_snapshots":
+            limit = int(payload.get("limit") or 30)
+            import sqlite3
+            dbp = str(getattr(logger, "db_path", DEFAULT_DB))
+            con = sqlite3.connect(os.path.expanduser(dbp))
+            con.row_factory = sqlite3.Row
+            cur = con.cursor()
+            try:
+                cur.execute(
+                    """SELECT id, ts, active_app, active_window_title,
+                              focused_text_snippet, full_text_path, metadata
+                       FROM context_snapshots
+                       ORDER BY id DESC LIMIT ?""",
+                    (limit,)
+                )
+                rows = []
+                for r in cur.fetchall():
+                    rows.append(dict(r))
+            except Exception:
+                rows = []
+            finally:
+                con.close()
+            return {"ok": True, "data": {"snapshots": rows}}
+
+        elif op == "context_get":
+            snapshot_id = int(payload.get("snapshot_id") or 0)
+            if not snapshot_id:
+                return {"ok": False, "error": "context_get: snapshot_id required"}
+            import sqlite3
+            dbp = str(getattr(logger, "db_path", DEFAULT_DB))
+            con = sqlite3.connect(os.path.expanduser(dbp))
+            con.row_factory = sqlite3.Row
+            cur = con.cursor()
+            try:
+                cur.execute("SELECT * FROM context_snapshots WHERE id=?", (snapshot_id,))
+                row = cur.fetchone()
+                data = dict(row) if row else {}
+            except Exception:
+                data = {}
+            finally:
+                con.close()
+            return {"ok": True, "data": data}
+
+        # ── Phase 8A: Plans List ──
+
+        elif op == "plans_list":
+            limit = int(payload.get("limit") or 10)
+            # Pull recent intent plans from the events log
+            import sqlite3
+            dbp = str(getattr(logger, "db_path", DEFAULT_DB))
+            con = sqlite3.connect(os.path.expanduser(dbp))
+            con.row_factory = sqlite3.Row
+            cur = con.cursor()
+            try:
+                cur.execute(
+                    """SELECT id, timestamp, event, metadata FROM events
+                       WHERE source='ai' AND event IN ('intent_v1', 'intent_v0')
+                       ORDER BY id DESC LIMIT ?""",
+                    (limit,)
+                )
+                rows = []
+                for r in cur.fetchall():
+                    meta = {}
+                    try:
+                        meta = json.loads(r["metadata"]) if r["metadata"] else {}
+                    except Exception:
+                        pass
+                    intent_data = meta.get("intent") or {}
+                    
+                    steps = intent_data.get("steps") or []
+                    # If an intent has no steps, it's usually just a conversational fallback, not a pending OS plan
+                    if not steps:
+                        continue
+                    
+                    plan_event_id = str(r["id"])
+                    
+                    # Check if this plan was already approved/rejected
+                    cur.execute(
+                        "SELECT event FROM events WHERE source='ai' AND event IN ('plan_approved', 'plan_rejected') AND metadata LIKE ?", 
+                        (f'%"{plan_event_id}"%',)
+                    )
+                    action_row = cur.fetchone()
+                    
+                    if action_row:
+                        status = "APPROVED" if action_row["event"] == "plan_approved" else "REJECTED"
+                        approved = (action_row["event"] == "plan_approved")
+                    else:
+                        status = str(intent_data.get("status") or "CREATED")
+                        approved = bool(intent_data.get("approved"))
+                    
+                    rows.append({
+                        "id": plan_event_id,
+                        "plan_id": plan_event_id,
+                        "query": str(meta.get("text") or ""),
+                        "intent": str(intent_data.get("intent") or intent_data.get("intent_class") or r["event"]),
+                        "intent_class": str(intent_data.get("intent_class") or ""),
+                        "status": status,
+                        "approved": approved,
+                        "steps": intent_data.get("steps") or [],
+                    })
+            except Exception:
+                rows = []
+            finally:
+                con.close()
+            return {"ok": True, "data": {"plans": rows}}
+
         else:
             return {"ok": False, "error": f"Unknown op: {op}"}
 
@@ -903,6 +1117,17 @@ def main() -> None:
 
     logger = EventLogger(db_path=db_path)
     logger.log_event("system", "aniond_start", {"sock": sock_path, "db": db_path})
+
+    # Phase 8A: Initialize workspace engine
+    global _workspace_engine
+    if HAS_WORKSPACE:
+        try:
+            graph = GraphEngine(logger)
+            _workspace_engine = WorkspaceEngine(logger, graph)
+            logger.log_event("system", "workspace_engine_init", {"status": "ok"})
+        except Exception as e:
+            logger.log_event("system", "workspace_engine_init", {"status": "failed", "error": str(e)})
+            _workspace_engine = None
 
     # Optional: enable file feed (watchdog) so CT indexes files continuously
     if os.environ.get("ANION_FILE_FEED", "0") == "1":
