@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """
-Anion Phase 7: Device Identity & Trust Service
+Anion Phase 9: Device Identity & Trust Service
 
-Manages device registry with trust levels for cross-device sync.
+Manages device registry with 3-tier trust levels and per-category sync controls.
+
+Trust levels:
+  0 = blocked (no sync)
+  1 = limited (metadata only)
+  2 = full (all categories)
 
 D-Bus: org.anion.v1.Devices
 """
@@ -30,6 +35,7 @@ def _iso_now() -> str:
 
 
 VALID_ROLES = ("desktop", "laptop", "server")
+VALID_TRUST_LEVELS = (0, 1, 2)  # blocked, limited, full
 
 
 class DeviceEngine:
@@ -48,8 +54,8 @@ class DeviceEngine:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute(
-                """INSERT INTO devices(device_id, device_name, device_role, trust_level, first_seen, last_seen, sync_enabled)
-                   VALUES (?,?,?,0,?,?,0)""",
+                """INSERT INTO devices(device_id, device_name, device_role, trust_level, first_seen, last_seen, sync_enabled, sync_categories)
+                   VALUES (?,?,?,0,?,?,0,'{}')""",
                 (device_id, name, role, now, now)
             )
             self.logger._conn.commit()
@@ -73,31 +79,37 @@ class DeviceEngine:
             return dict(row) if row else {}
 
     def trust_device(self, device_id: str) -> bool:
-        """Set trust_level=1 and enable sync."""
-        with self.logger._lock:
-            cur = self.logger._conn.cursor()
-            cur.execute(
-                "UPDATE devices SET trust_level=1, sync_enabled=1 WHERE device_id=?",
-                (device_id,)
-            )
-            ok = cur.rowcount > 0
-            self.logger._conn.commit()
-        if ok:
-            self.logger.log_event("system", "device.trusted", {"device_id": device_id})
-        return ok
+        """Set trust_level=2 (full) and enable sync."""
+        return self.set_trust_level(device_id, 2)
+
+    def limit_device(self, device_id: str) -> bool:
+        """Set trust_level=1 (limited/metadata only)."""
+        return self.set_trust_level(device_id, 1)
 
     def untrust_device(self, device_id: str) -> bool:
-        """Set trust_level=0 and disable sync."""
+        """Set trust_level=0 (blocked) and disable sync."""
+        return self.set_trust_level(device_id, 0)
+
+    def set_trust_level(self, device_id: str, level: int) -> bool:
+        """Set device trust level. 0=blocked, 1=limited, 2=full."""
+        if level not in VALID_TRUST_LEVELS:
+            return False
+
+        sync_enabled = 1 if level >= 1 else 0
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute(
-                "UPDATE devices SET trust_level=0, sync_enabled=0 WHERE device_id=?",
-                (device_id,)
+                "UPDATE devices SET trust_level=?, sync_enabled=? WHERE device_id=?",
+                (level, sync_enabled, device_id)
             )
             ok = cur.rowcount > 0
             self.logger._conn.commit()
+
         if ok:
-            self.logger.log_event("system", "device.untrusted", {"device_id": device_id})
+            event = {0: "device.untrusted", 1: "device.limited", 2: "device.trusted"}[level]
+            self.logger.log_event("system", event, {
+                "device_id": device_id, "trust_level": level
+            })
         return ok
 
     def set_device_role(self, device_id: str, role: str) -> bool:
@@ -133,6 +145,47 @@ class DeviceEngine:
             cur.execute("SELECT * FROM devices WHERE trust_level>=1 AND sync_enabled=1 ORDER BY last_seen DESC")
             return [dict(r) for r in cur.fetchall()]
 
+    # ── Phase 9: Per-Category Sync Controls ──
+
+    def set_device_sync_categories(self, device_id: str, categories_json: str) -> bool:
+        """Set which sync categories are enabled for this specific device.
+        Format: {"clipboard": true, "memory_facts": false, ...}
+        """
+        try:
+            cats = json.loads(categories_json) if isinstance(categories_json, str) else categories_json
+            if not isinstance(cats, dict):
+                return False
+        except (json.JSONDecodeError, TypeError):
+            return False
+
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute(
+                "UPDATE devices SET sync_categories=? WHERE device_id=?",
+                (json.dumps(cats), device_id)
+            )
+            ok = cur.rowcount > 0
+            self.logger._conn.commit()
+
+        if ok:
+            self.logger.log_event("system", "device.sync_categories_updated", {
+                "device_id": device_id, "categories": cats
+            })
+        return ok
+
+    def get_device_sync_categories(self, device_id: str) -> Dict:
+        """Get the per-device sync category config."""
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute("SELECT sync_categories FROM devices WHERE device_id=?", (device_id,))
+            row = cur.fetchone()
+            if row:
+                try:
+                    return json.loads(row["sync_categories"] or "{}")
+                except Exception:
+                    pass
+        return {}
+
 
 class AnionDeviceService:
     """
@@ -158,6 +211,15 @@ class AnionDeviceService:
           <arg type='s' name='device_id' direction='in'/>
           <arg type='b' name='result' direction='out'/>
         </method>
+        <method name='LimitDevice'>
+          <arg type='s' name='device_id' direction='in'/>
+          <arg type='b' name='result' direction='out'/>
+        </method>
+        <method name='SetTrustLevel'>
+          <arg type='s' name='device_id' direction='in'/>
+          <arg type='i' name='level' direction='in'/>
+          <arg type='b' name='result' direction='out'/>
+        </method>
         <method name='SetDeviceRole'>
           <arg type='s' name='device_id' direction='in'/>
           <arg type='s' name='role' direction='in'/>
@@ -166,6 +228,15 @@ class AnionDeviceService:
         <method name='UpdateLastSeen'>
           <arg type='s' name='device_id' direction='in'/>
           <arg type='b' name='result' direction='out'/>
+        </method>
+        <method name='SetDeviceSyncCategories'>
+          <arg type='s' name='device_id' direction='in'/>
+          <arg type='s' name='categories_json' direction='in'/>
+          <arg type='b' name='result' direction='out'/>
+        </method>
+        <method name='GetDeviceSyncCategories'>
+          <arg type='s' name='device_id' direction='in'/>
+          <arg type='s' name='result' direction='out'/>
         </method>
         <signal name='DeviceRegistered'>
           <arg type='s' name='device_id'/>
@@ -176,12 +247,16 @@ class AnionDeviceService:
         <signal name='DeviceUntrusted'>
           <arg type='s' name='device_id'/>
         </signal>
+        <signal name='DeviceLimited'>
+          <arg type='s' name='device_id'/>
+        </signal>
       </interface>
     </node>
     """
     DeviceRegistered = signal()
     DeviceTrusted = signal()
     DeviceUntrusted = signal()
+    DeviceLimited = signal()
 
     def __init__(self, engine: DeviceEngine):
         self.engine = engine
@@ -210,15 +285,30 @@ class AnionDeviceService:
             GLib.idle_add(self.DeviceUntrusted, device_id)
         return ok
 
+    def LimitDevice(self, device_id: str) -> bool:
+        ok = self.engine.limit_device(device_id)
+        if ok:
+            GLib.idle_add(self.DeviceLimited, device_id)
+        return ok
+
+    def SetTrustLevel(self, device_id: str, level: int) -> bool:
+        return self.engine.set_trust_level(device_id, level)
+
     def SetDeviceRole(self, device_id: str, role: str) -> bool:
         return self.engine.set_device_role(device_id, role)
 
     def UpdateLastSeen(self, device_id: str) -> bool:
         return self.engine.update_last_seen(device_id)
 
+    def SetDeviceSyncCategories(self, device_id: str, categories_json: str) -> bool:
+        return self.engine.set_device_sync_categories(device_id, categories_json)
+
+    def GetDeviceSyncCategories(self, device_id: str) -> str:
+        return json.dumps(self.engine.get_device_sync_categories(device_id))
+
 
 def main():
-    print("[anion-devices] Starting...")
+    print("[anion-devices] Starting (Phase 9)...")
     sys_path = os.path.dirname(os.path.abspath(__file__))
     if sys_path not in sys.path:
         sys.path.insert(0, sys_path)
@@ -230,7 +320,7 @@ def main():
     bus = SessionBus()
     bus.publish("org.anion.v1.Devices", service)
 
-    logger.log_event("system", "devices.started", {})
+    logger.log_event("system", "devices.started", {"version": "9"})
     print("[anion-devices] D-Bus service org.anion.v1.Devices started.")
 
     loop = GLib.MainLoop()

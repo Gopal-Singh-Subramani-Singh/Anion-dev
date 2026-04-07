@@ -1390,11 +1390,11 @@ class EventLogger:
 
     # ————— SQLite setup —————
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
         conn.row_factory = sqlite3.Row
 
         # Reduce lock errors and improve durability
-        conn.execute("PRAGMA busy_timeout=5000;")     # wait up to 5s on locks
+        conn.execute("PRAGMA busy_timeout=10000;")     # wait up to 10s on locks
         conn.execute("PRAGMA journal_mode=WAL;")      # good for concurrency + crash safety
         conn.execute("PRAGMA synchronous=FULL;")      # safer than NORMAL
         conn.execute("PRAGMA foreign_keys=ON;")
@@ -1432,486 +1432,606 @@ class EventLogger:
             finally:
                 bconn.close()
         return dest
-
+    def _safe_execute(self, query: str, params: tuple = (), commit: bool = False, fetchall: bool = False, fetchone: bool = False):
+        import time
+        for i in range(15):
+            try:
+                with self._lock:
+                    cur = self._conn.cursor()
+                    cur.execute(query, params)
+                    if commit:
+                        self._conn.commit()
+                    if fetchall:
+                        return cur.fetchall()
+                    if fetchone:
+                        return cur.fetchone()
+                    return cur
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower() and i < 14:
+                    time.sleep(0.5 + (0.1 * i))  # exponential-ish backoff
+                    continue
+                raise
 
     def _init_db(self) -> None:
-        with self._lock:
-            cur = self._conn.cursor()
-            # Enable FK enforcement (SQLite doesn't do this by default)
-            cur.execute("PRAGMA foreign_keys = ON;")
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS events (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  timestamp TEXT NOT NULL,
-                  source TEXT NOT NULL CHECK (source IN ('terminal','app','ai','system')),
-                  event TEXT NOT NULL,
-                  metadata TEXT NOT NULL,
-                  cpu REAL,
-                  mem REAL,
-                  net_in INTEGER,
-                  net_out INTEGER
-                );
-                """
-            )
-            # Phase 3: embedding indexes (events + summaries)
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS event_vecs (
-                  event_id INTEGER PRIMARY KEY,
-                  ts TEXT NOT NULL,
-                  text TEXT NOT NULL,
-                  embedding TEXT NOT NULL,   -- JSON list[float]
-                  norm REAL NOT NULL,
-                  FOREIGN KEY(event_id) REFERENCES events(id) ON DELETE CASCADE
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_event_vecs_ts ON event_vecs(ts);")
-
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS summary_vecs (
-                  summary_id INTEGER PRIMARY KEY,
-                  ts_range_start TEXT NOT NULL,
-                  ts_range_end TEXT NOT NULL,
-                  summary TEXT NOT NULL,
-                  embedding TEXT NOT NULL,   -- JSON list[float]
-                  norm REAL NOT NULL,
-                  created_at TEXT NOT NULL,
-                  FOREIGN KEY(summary_id) REFERENCES summaries(id) ON DELETE CASCADE
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_summary_vecs_ts ON summary_vecs(ts_range_end);")
-
-            # Phase 3: Context Awareness tables
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS context_snapshots (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  ts TEXT NOT NULL,
-                  session_id TEXT DEFAULT '',
-                  source TEXT NOT NULL,
-                  active_app TEXT NOT NULL,
-                  active_window_title TEXT NOT NULL,
-                  focused_role TEXT,
-                  focused_text_snippet TEXT,
-                  full_text_hash TEXT,
-                  full_text_path TEXT,
-                  linked_file_id INTEGER,
-                  metadata TEXT,
-                  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_context_snapshots_ts ON context_snapshots(ts);")
-
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS context_index (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  snapshot_id INTEGER NOT NULL,
-                  ts TEXT NOT NULL,
-                  summary TEXT NOT NULL,
-                  FOREIGN KEY(snapshot_id) REFERENCES context_snapshots(id) ON DELETE CASCADE
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_context_index_ts ON context_index(ts);")
-
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS nudges (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  key TEXT NOT NULL,         
-                  message TEXT NOT NULL,
-                  created_at TEXT NOT NULL
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_nudges_key ON nudges(key);")
-
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS file_vecs (
-                  path TEXT PRIMARY KEY,         -- absolute path
-                  mtime REAL NOT NULL,           -- os.path.getmtime
-                  size  INTEGER NOT NULL,        -- bytes
-                  sha256 TEXT NOT NULL,          -- content hash (of truncated text)
-                  text  TEXT NOT NULL,           -- truncated, normalized text
-                  summary TEXT NOT NULL DEFAULT '', -- AI semantic summary (Phase 4)
-                  embedding TEXT NOT NULL,       -- JSON list[float]
-                  norm REAL NOT NULL,
-                  indexed_at TEXT NOT NULL
-                );
-                """
-            )
-            # Phase 4 migration: add summary column if it doesn't exist
+        import time
+        for i in range(10):
             try:
-                cur.execute("ALTER TABLE file_vecs ADD COLUMN summary TEXT NOT NULL DEFAULT '';")
-            except Exception:
-                pass # Already exists
+                with self._lock:
+                    cur = self._conn.cursor()
+                    # Enable FK enforcement (SQLite doesn't do this by default)
+                    cur.execute("PRAGMA foreign_keys = ON;")
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS events (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          timestamp TEXT NOT NULL,
+                          source TEXT NOT NULL CHECK (source IN ('terminal','app','ai','system')),
+                          event TEXT NOT NULL,
+                          metadata TEXT NOT NULL,
+                          cpu REAL,
+                          mem REAL,
+                          net_in INTEGER,
+                          net_out INTEGER
+                        );
+                        """
+                    )
+                    # Phase 3: embedding indexes (events + summaries)
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS event_vecs (
+                          event_id INTEGER PRIMARY KEY,
+                          ts TEXT NOT NULL,
+                          text TEXT NOT NULL,
+                          embedding TEXT NOT NULL,   -- JSON list[float]
+                          norm REAL NOT NULL,
+                          FOREIGN KEY(event_id) REFERENCES events(id) ON DELETE CASCADE
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_event_vecs_ts ON event_vecs(ts);")
 
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS file_meta (
-                  path TEXT PRIMARY KEY,   -- absolute path
-                  mtime REAL NOT NULL,
-                  size  INTEGER NOT NULL,
-                  ext   TEXT NOT NULL,
-                  kind  TEXT NOT NULL,      -- 'text' | 'pdf' | 'binary' | 'other'
-                  indexed_at TEXT NOT NULL
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_file_meta_mtime ON file_meta(mtime);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_file_meta_ext ON file_meta(ext);")
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS summary_vecs (
+                          summary_id INTEGER PRIMARY KEY,
+                          ts_range_start TEXT NOT NULL,
+                          ts_range_end TEXT NOT NULL,
+                          summary TEXT NOT NULL,
+                          embedding TEXT NOT NULL,   -- JSON list[float]
+                          norm REAL NOT NULL,
+                          created_at TEXT NOT NULL,
+                          FOREIGN KEY(summary_id) REFERENCES summaries(id) ON DELETE CASCADE
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_summary_vecs_ts ON summary_vecs(ts_range_end);")
 
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_file_vecs_mtime ON file_vecs(mtime);")
-            # --- Phase 4.2: nudge_actions table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS nudge_actions (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  nudge_id INTEGER NOT NULL,
-                  key TEXT NOT NULL,
-                  label TEXT NOT NULL,
-                  command TEXT NOT NULL,
-                  cwd TEXT,
-                  created_at TEXT NOT NULL,
-                  executed_at TEXT,
-                  exit_code INTEGER,
-                  stdout TEXT,
-                  stderr TEXT,
-                  FOREIGN KEY(nudge_id) REFERENCES nudges(id) ON DELETE CASCADE
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_nudge_actions_pending ON nudge_actions(executed_at);")
+                    # Phase 3: Context Awareness tables
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS context_snapshots (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          ts TEXT NOT NULL,
+                          session_id TEXT DEFAULT '',
+                          source TEXT NOT NULL,
+                          active_app TEXT NOT NULL,
+                          active_window_title TEXT NOT NULL,
+                          focused_role TEXT,
+                          focused_text_snippet TEXT,
+                          full_text_hash TEXT,
+                          full_text_path TEXT,
+                          linked_file_id INTEGER,
+                          metadata TEXT,
+                          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_context_snapshots_ts ON context_snapshots(ts);")
 
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(timestamp);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_events_source ON events(source);")
-            # Optional FTS for event + metadata
-            with contextlib.suppress(sqlite3.OperationalError):
-                cur.execute(
-                    """
-                    CREATE VIRTUAL TABLE events_fts USING fts5(
-                        event, metadata,
-                        content='events', content_rowid='id'
-                    );
-                    """
-                )
-            # Phase-2 summaries table
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS summaries (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  ts_range_start TEXT NOT NULL,
-                  ts_range_end   TEXT NOT NULL,
-                  event_count    INTEGER NOT NULL,
-                  summary        TEXT NOT NULL,
-                  created_at     TEXT NOT NULL
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_summaries_ts ON summaries(ts_range_end);")
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS context_index (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          snapshot_id INTEGER NOT NULL,
+                          ts TEXT NOT NULL,
+                          summary TEXT NOT NULL,
+                          FOREIGN KEY(snapshot_id) REFERENCES context_snapshots(id) ON DELETE CASCADE
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_context_index_ts ON context_index(ts);")
 
-            # --- Phase 5 (Memory Layer): goals table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS goals (
-                  id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                  title        TEXT    NOT NULL,
-                  description  TEXT    NOT NULL DEFAULT '',
-                  status       TEXT    NOT NULL DEFAULT 'active'
-                               CHECK(status IN ('active','paused','done','cancelled')),
-                  priority     INTEGER NOT NULL DEFAULT 5,
-                  notes        TEXT    NOT NULL DEFAULT '',
-                  created_at   TEXT    NOT NULL,
-                  updated_at   TEXT    NOT NULL,
-                  completed_at TEXT
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_goals_priority ON goals(priority);")
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS nudges (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          key TEXT NOT NULL,         
+                          message TEXT NOT NULL,
+                          created_at TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_nudges_key ON nudges(key);")
 
-            # --- Phase 5 (Memory Layer): memory_log table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS memory_log (
-                  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                  key         TEXT    NOT NULL UNIQUE,
-                  value       TEXT    NOT NULL,
-                  category    TEXT    NOT NULL DEFAULT 'general',
-                  created_at  TEXT    NOT NULL,
-                  updated_at  TEXT    NOT NULL
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_log_key ON memory_log(key);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_log_category ON memory_log(category);")
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS file_vecs (
+                          path TEXT PRIMARY KEY,         -- absolute path
+                          mtime REAL NOT NULL,           -- os.path.getmtime
+                          size  INTEGER NOT NULL,        -- bytes
+                          sha256 TEXT NOT NULL,          -- content hash (of truncated text)
+                          text  TEXT NOT NULL,           -- truncated, normalized text
+                          summary TEXT NOT NULL DEFAULT '', -- AI semantic summary (Phase 4)
+                          embedding TEXT NOT NULL,       -- JSON list[float]
+                          norm REAL NOT NULL,
+                          indexed_at TEXT NOT NULL
+                        );
+                        """
+                    )
+                    # Phase 4 migration: add summary column if it doesn't exist
+                    try:
+                        cur.execute("ALTER TABLE file_vecs ADD COLUMN summary TEXT NOT NULL DEFAULT '';")
+                    except Exception:
+                        pass # Already exists
 
-            # --- Phase 6 (Planner Layer): goal_steps table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS goal_steps (
-                  id               INTEGER PRIMARY KEY AUTOINCREMENT,
-                  goal_id          INTEGER NOT NULL,
-                  step_index       INTEGER NOT NULL,
-                  intent           TEXT    NOT NULL,
-                  action_type      TEXT    NOT NULL DEFAULT 'CHAT',
-                  action_content   TEXT    NOT NULL DEFAULT '',
-                  expected_outcome TEXT    NOT NULL DEFAULT '',
-                  status           TEXT    NOT NULL DEFAULT 'pending'
-                                   CHECK(status IN ('pending','running','done','failed','skipped')),
-                  result           TEXT    NOT NULL DEFAULT '',
-                  created_at       TEXT    NOT NULL,
-                  updated_at       TEXT    NOT NULL,
-                  FOREIGN KEY(goal_id) REFERENCES goals(id) ON DELETE CASCADE
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_goal_steps_goal ON goal_steps(goal_id);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_goal_steps_status ON goal_steps(status);")
-            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_goal_steps_order ON goal_steps(goal_id, step_index);")
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS file_meta (
+                          path TEXT PRIMARY KEY,   -- absolute path
+                          mtime REAL NOT NULL,
+                          size  INTEGER NOT NULL,
+                          ext   TEXT NOT NULL,
+                          kind  TEXT NOT NULL,      -- 'text' | 'pdf' | 'binary' | 'other'
+                          indexed_at TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_file_meta_mtime ON file_meta(mtime);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_file_meta_ext ON file_meta(ext);")
 
-            # --- Phase 1: Semantic Indexing ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS files (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  path TEXT NOT NULL UNIQUE,
-                  sha256 TEXT NOT NULL,
-                  mtime REAL NOT NULL,
-                  size INTEGER NOT NULL,
-                  mime TEXT NOT NULL,
-                  last_indexed TEXT NOT NULL
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_file_vecs_mtime ON file_vecs(mtime);")
+                    # --- Phase 4.2: nudge_actions table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS nudge_actions (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          nudge_id INTEGER NOT NULL,
+                          key TEXT NOT NULL,
+                          label TEXT NOT NULL,
+                          command TEXT NOT NULL,
+                          cwd TEXT,
+                          created_at TEXT NOT NULL,
+                          executed_at TEXT,
+                          exit_code INTEGER,
+                          stdout TEXT,
+                          stderr TEXT,
+                          FOREIGN KEY(nudge_id) REFERENCES nudges(id) ON DELETE CASCADE
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_nudge_actions_pending ON nudge_actions(executed_at);")
 
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS chunks (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  file_id INTEGER NOT NULL,
-                  start INTEGER NOT NULL,
-                  end INTEGER NOT NULL,
-                  snippet TEXT NOT NULL,
-                  FOREIGN KEY(file_id) REFERENCES files(id) ON DELETE CASCADE
-                );
-                """
-            )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(timestamp);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_events_source ON events(source);")
+                    # Optional FTS for event + metadata
+                    with contextlib.suppress(sqlite3.OperationalError):
+                        cur.execute(
+                            """
+                            CREATE VIRTUAL TABLE events_fts USING fts5(
+                                event, metadata,
+                                content='events', content_rowid='id'
+                            );
+                            """
+                        )
+                    # Phase-2 summaries table
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS summaries (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          ts_range_start TEXT NOT NULL,
+                          ts_range_end   TEXT NOT NULL,
+                          event_count    INTEGER NOT NULL,
+                          summary        TEXT NOT NULL,
+                          created_at     TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_summaries_ts ON summaries(ts_range_end);")
 
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS embeddings (
-                  chunk_id INTEGER PRIMARY KEY,
-                  vector TEXT NOT NULL,
-                  FOREIGN KEY(chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
-                );
-                """
-            )
+                    # --- Phase 5 (Memory Layer): goals table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS goals (
+                          id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                          title        TEXT    NOT NULL,
+                          description  TEXT    NOT NULL DEFAULT '',
+                          status       TEXT    NOT NULL DEFAULT 'active'
+                                       CHECK(status IN ('active','paused','done','cancelled')),
+                          priority     INTEGER NOT NULL DEFAULT 5,
+                          notes        TEXT    NOT NULL DEFAULT '',
+                          created_at   TEXT    NOT NULL,
+                          updated_at   TEXT    NOT NULL,
+                          completed_at TEXT
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_goals_priority ON goals(priority);")
 
-            # --- Phase 5 (Graph & Workspace): graph_edges table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS graph_edges (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  src_id TEXT NOT NULL,
-                  src_type TEXT NOT NULL CHECK(src_type IN ('file','context','query','plan','app','session')),
-                  dst_id TEXT NOT NULL,
-                  dst_type TEXT NOT NULL CHECK(dst_type IN ('file','context','query','plan','app','session')),
-                  relation_type TEXT NOT NULL,
-                  weight REAL NOT NULL DEFAULT 1.0,
-                  ts TEXT NOT NULL,
-                  updated_at TEXT NOT NULL
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_src ON graph_edges(src_id, src_type);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_dst ON graph_edges(dst_id, dst_type);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_ts ON graph_edges(ts);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_relation ON graph_edges(relation_type);")
+                    # --- Phase 5 (Memory Layer): memory_log table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS memory_log (
+                          id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                          key         TEXT    NOT NULL UNIQUE,
+                          value       TEXT    NOT NULL,
+                          category    TEXT    NOT NULL DEFAULT 'general',
+                          created_at  TEXT    NOT NULL,
+                          updated_at  TEXT    NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_log_key ON memory_log(key);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_log_category ON memory_log(category);")
 
-            # --- Phase 5.1 (Graph & Workspace): workspaces table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS workspaces (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  name TEXT NOT NULL,
-                  created_at TEXT NOT NULL,
-                  updated_at TEXT NOT NULL,
-                  last_active_ts TEXT NOT NULL,
-                  is_active BOOLEAN DEFAULT 0,
-                  metadata TEXT DEFAULT '{}',
-                  active_score REAL DEFAULT 0.0,
-                  is_pinned BOOLEAN DEFAULT 0,
-                  status TEXT DEFAULT 'active'
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_workspaces_active ON workspaces(is_active);")
-            
-            # Migrations for Phase 5.1
-            for col, col_def in [("active_score", "REAL DEFAULT 0.0"), ("is_pinned", "BOOLEAN DEFAULT 0"), ("status", "TEXT DEFAULT 'active'")]:
-                try:
-                    cur.execute(f"ALTER TABLE workspaces ADD COLUMN {col} {col_def}")
-                except sqlite3.OperationalError:
-                    pass
+                    # --- Phase 6 (Planner Layer): goal_steps table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS goal_steps (
+                          id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                          goal_id          INTEGER NOT NULL,
+                          step_index       INTEGER NOT NULL,
+                          intent           TEXT    NOT NULL,
+                          action_type      TEXT    NOT NULL DEFAULT 'CHAT',
+                          action_content   TEXT    NOT NULL DEFAULT '',
+                          expected_outcome TEXT    NOT NULL DEFAULT '',
+                          status           TEXT    NOT NULL DEFAULT 'pending'
+                                           CHECK(status IN ('pending','running','done','failed','skipped')),
+                          result           TEXT    NOT NULL DEFAULT '',
+                          created_at       TEXT    NOT NULL,
+                          updated_at       TEXT    NOT NULL,
+                          FOREIGN KEY(goal_id) REFERENCES goals(id) ON DELETE CASCADE
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_goal_steps_goal ON goal_steps(goal_id);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_goal_steps_status ON goal_steps(status);")
+                    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_goal_steps_order ON goal_steps(goal_id, step_index);")
 
-            # --- Phase 5.1 (Graph & Workspace): workspace_entities table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS workspace_entities (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  workspace_id INTEGER NOT NULL,
-                  entity_id TEXT NOT NULL,
-                  entity_type TEXT NOT NULL,
-                  added_at TEXT NOT NULL,
-                  score REAL DEFAULT 1.0,
-                  role TEXT DEFAULT 'support_file',
-                  last_seen_ts TEXT,
-                  FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_workspace_entities_ws ON workspace_entities(workspace_id);")
-            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_entities_unique ON workspace_entities(workspace_id, entity_id, entity_type);")
+                    # --- Phase 1: Semantic Indexing ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS files (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          path TEXT NOT NULL UNIQUE,
+                          sha256 TEXT NOT NULL,
+                          mtime REAL NOT NULL,
+                          size INTEGER NOT NULL,
+                          mime TEXT NOT NULL,
+                          last_indexed TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);")
 
-            # Migrations for Phase 5.1
-            for col, col_def in [("score", "REAL DEFAULT 1.0"), ("role", "TEXT DEFAULT 'support_file'"), ("last_seen_ts", "TEXT")]:
-                try:
-                    cur.execute(f"ALTER TABLE workspace_entities ADD COLUMN {col} {col_def}")
-                except sqlite3.OperationalError:
-                    pass
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS chunks (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          file_id INTEGER NOT NULL,
+                          start INTEGER NOT NULL,
+                          end INTEGER NOT NULL,
+                          snippet TEXT NOT NULL,
+                          FOREIGN KEY(file_id) REFERENCES files(id) ON DELETE CASCADE
+                        );
+                        """
+                    )
 
-            # --- Phase 5.1 (Graph & Workspace): workspace_activity table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS workspace_activity (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  workspace_id INTEGER NOT NULL,
-                  event_type TEXT NOT NULL,
-                  entity_id TEXT NOT NULL,
-                  ts TEXT NOT NULL,
-                  FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_workspace_activity_ws ON workspace_activity(workspace_id);")
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS embeddings (
+                          chunk_id INTEGER PRIMARY KEY,
+                          vector TEXT NOT NULL,
+                          FOREIGN KEY(chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
+                        );
+                        """
+                    )
 
-            # --- Phase 6 (System Intelligence): coordinator_state table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS coordinator_state (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  ts TEXT NOT NULL,
-                  active_workspace_id INTEGER,
-                  active_app TEXT DEFAULT '',
-                  cpu_load REAL DEFAULT 0.0,
-                  memory_usage REAL DEFAULT 0.0,
-                  recent_activity_level INTEGER DEFAULT 0,
-                  metadata TEXT DEFAULT '{}'
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_coordinator_state_ts ON coordinator_state(ts);")
+                    # --- Phase 5 (Graph & Workspace): graph_edges table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS graph_edges (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          src_id TEXT NOT NULL,
+                          src_type TEXT NOT NULL CHECK(src_type IN ('file','context','query','plan','app','session')),
+                          dst_id TEXT NOT NULL,
+                          dst_type TEXT NOT NULL CHECK(dst_type IN ('file','context','query','plan','app','session')),
+                          relation_type TEXT NOT NULL,
+                          weight REAL NOT NULL DEFAULT 1.0,
+                          ts TEXT NOT NULL,
+                          updated_at TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_src ON graph_edges(src_id, src_type);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_dst ON graph_edges(dst_id, dst_type);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_ts ON graph_edges(ts);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_relation ON graph_edges(relation_type);")
 
-            # --- Phase 6 (Time Travel): time_travel_snapshots table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS time_travel_snapshots (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  path TEXT NOT NULL,
-                  snapshot_path TEXT NOT NULL,
-                  workspace_id INTEGER,
-                  created_at TEXT NOT NULL,
-                  size_bytes INTEGER,
-                  metadata TEXT DEFAULT '{}'
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_tt_snapshots_path ON time_travel_snapshots(path);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_tt_snapshots_created ON time_travel_snapshots(created_at);")
+                    # --- Phase 5.1 (Graph & Workspace): workspaces table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS workspaces (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          name TEXT NOT NULL,
+                          created_at TEXT NOT NULL,
+                          updated_at TEXT NOT NULL,
+                          last_active_ts TEXT NOT NULL,
+                          is_active BOOLEAN DEFAULT 0,
+                          metadata TEXT DEFAULT '{}',
+                          active_score REAL DEFAULT 0.0,
+                          is_pinned BOOLEAN DEFAULT 0,
+                          status TEXT DEFAULT 'active'
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_workspaces_active ON workspaces(is_active);")
+                    
+                    # Migrations for Phase 5.1
+                    for col, col_def in [("active_score", "REAL DEFAULT 0.0"), ("is_pinned", "BOOLEAN DEFAULT 0"), ("status", "TEXT DEFAULT 'active'")]:
+                        try:
+                            cur.execute(f"ALTER TABLE workspaces ADD COLUMN {col} {col_def}")
+                        except sqlite3.OperationalError:
+                            pass
 
-            # --- Phase 7 (Cross-Device Continuity): devices table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS devices (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  device_id TEXT NOT NULL UNIQUE,
-                  device_name TEXT NOT NULL,
-                  device_role TEXT NOT NULL DEFAULT 'desktop'
-                              CHECK(device_role IN ('desktop','laptop','server')),
-                  trust_level INTEGER NOT NULL DEFAULT 0,
-                  first_seen TEXT NOT NULL,
-                  last_seen TEXT NOT NULL,
-                  sync_enabled BOOLEAN DEFAULT 0
-                );
-                """
-            )
-            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_device_id ON devices(device_id);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_devices_trust ON devices(trust_level);")
+                    # --- Phase 5.1 (Graph & Workspace): workspace_entities table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS workspace_entities (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          workspace_id INTEGER NOT NULL,
+                          entity_id TEXT NOT NULL,
+                          entity_type TEXT NOT NULL,
+                          added_at TEXT NOT NULL,
+                          score REAL DEFAULT 1.0,
+                          role TEXT DEFAULT 'support_file',
+                          last_seen_ts TEXT,
+                          FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_workspace_entities_ws ON workspace_entities(workspace_id);")
+                    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_entities_unique ON workspace_entities(workspace_id, entity_id, entity_type);")
 
-            # --- Phase 7 (Long-Term Memory): memory_facts table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS memory_facts (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  fact_type TEXT NOT NULL,
-                  key TEXT NOT NULL UNIQUE,
-                  value_json TEXT NOT NULL DEFAULT '{}',
-                  confidence REAL NOT NULL DEFAULT 0.5,
-                  source TEXT NOT NULL DEFAULT 'system',
-                  created_at TEXT NOT NULL,
-                  updated_at TEXT NOT NULL
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_facts_type ON memory_facts(fact_type);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_facts_key ON memory_facts(key);")
+                    # Migrations for Phase 5.1
+                    for col, col_def in [("score", "REAL DEFAULT 1.0"), ("role", "TEXT DEFAULT 'support_file'"), ("last_seen_ts", "TEXT")]:
+                        try:
+                            cur.execute(f"ALTER TABLE workspace_entities ADD COLUMN {col} {col_def}")
+                        except sqlite3.OperationalError:
+                            pass
 
-            # --- Phase 7 (Structured Sync): sync_state table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS sync_state (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  direction TEXT NOT NULL CHECK(direction IN ('outgoing','incoming')),
-                  device_id TEXT NOT NULL,
-                  category TEXT NOT NULL,
-                  data_json TEXT NOT NULL DEFAULT '{}',
-                  ts TEXT NOT NULL,
-                  status TEXT NOT NULL DEFAULT 'pending'
-                         CHECK(status IN ('pending','completed','conflict','error'))
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_state_device ON sync_state(device_id);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_state_category ON sync_state(category);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_state_ts ON sync_state(ts);")
+                    # --- Phase 5.1 (Graph & Workspace): workspace_activity table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS workspace_activity (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          workspace_id INTEGER NOT NULL,
+                          event_type TEXT NOT NULL,
+                          entity_id TEXT NOT NULL,
+                          ts TEXT NOT NULL,
+                          FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_workspace_activity_ws ON workspace_activity(workspace_id);")
 
-            # --- Phase 7 (Clipboard Continuity): clipboard_state table ---
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS clipboard_state (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  device_id TEXT NOT NULL,
-                  content_type TEXT NOT NULL DEFAULT 'text'
-                               CHECK(content_type IN ('text','file_ref')),
-                  content TEXT NOT NULL,
-                  metadata TEXT DEFAULT '{}',
-                  ts TEXT NOT NULL
-                );
-                """
-            )
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_clipboard_state_device ON clipboard_state(device_id);")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_clipboard_state_ts ON clipboard_state(ts);")
+                    # --- Phase 6 (System Intelligence): coordinator_state table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS coordinator_state (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          ts TEXT NOT NULL,
+                          active_workspace_id INTEGER,
+                          active_app TEXT DEFAULT '',
+                          cpu_load REAL DEFAULT 0.0,
+                          memory_usage REAL DEFAULT 0.0,
+                          recent_activity_level INTEGER DEFAULT 0,
+                          metadata TEXT DEFAULT '{}'
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_coordinator_state_ts ON coordinator_state(ts);")
 
-            self._conn.commit()
+                    # --- Phase 6 (Time Travel): time_travel_snapshots table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS time_travel_snapshots (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          path TEXT NOT NULL,
+                          snapshot_path TEXT NOT NULL,
+                          workspace_id INTEGER,
+                          created_at TEXT NOT NULL,
+                          size_bytes INTEGER,
+                          metadata TEXT DEFAULT '{}'
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_tt_snapshots_path ON time_travel_snapshots(path);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_tt_snapshots_created ON time_travel_snapshots(created_at);")
+
+                    # --- Phase 7 (Cross-Device Continuity): devices table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS devices (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          device_id TEXT NOT NULL UNIQUE,
+                          device_name TEXT NOT NULL,
+                          device_role TEXT NOT NULL DEFAULT 'desktop'
+                                      CHECK(device_role IN ('desktop','laptop','server')),
+                          trust_level INTEGER NOT NULL DEFAULT 0,
+                          first_seen TEXT NOT NULL,
+                          last_seen TEXT NOT NULL,
+                          sync_enabled BOOLEAN DEFAULT 0
+                        );
+                        """
+                    )
+                    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_device_id ON devices(device_id);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_devices_trust ON devices(trust_level);")
+
+                    # --- Phase 7 (Long-Term Memory): memory_facts table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS memory_facts (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          fact_type TEXT NOT NULL,
+                          key TEXT NOT NULL UNIQUE,
+                          value_json TEXT NOT NULL DEFAULT '{}',
+                          confidence REAL NOT NULL DEFAULT 0.5,
+                          source TEXT NOT NULL DEFAULT 'system',
+                          created_at TEXT NOT NULL,
+                          updated_at TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_facts_type ON memory_facts(fact_type);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_memory_facts_key ON memory_facts(key);")
+
+                    # --- Phase 7 (Structured Sync): sync_state table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS sync_state (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          direction TEXT NOT NULL CHECK(direction IN ('outgoing','incoming')),
+                          device_id TEXT NOT NULL,
+                          category TEXT NOT NULL,
+                          data_json TEXT NOT NULL DEFAULT '{}',
+                          ts TEXT NOT NULL,
+                          status TEXT NOT NULL DEFAULT 'pending'
+                                 CHECK(status IN ('pending','completed','conflict','error'))
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_state_device ON sync_state(device_id);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_state_category ON sync_state(category);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_state_ts ON sync_state(ts);")
+
+                    # --- Phase 7 (Clipboard Continuity): clipboard_state table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS clipboard_state (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          device_id TEXT NOT NULL,
+                          content_type TEXT NOT NULL DEFAULT 'text'
+                                       CHECK(content_type IN ('text','file_ref')),
+                          content TEXT NOT NULL,
+                          metadata TEXT DEFAULT '{}',
+                          ts TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_clipboard_state_device ON clipboard_state(device_id);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_clipboard_state_ts ON clipboard_state(ts);")
+
+                    # --- Phase 8B (Intelligent Suggestions): suggestion_feedback table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS suggestion_feedback (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          suggestion_type TEXT NOT NULL,
+                          suggestion_id TEXT NOT NULL DEFAULT '',
+                          action TEXT NOT NULL CHECK(action IN ('accepted','dismissed','snoozed')),
+                          source_rule TEXT DEFAULT '',
+                          confidence_score REAL DEFAULT 0.0,
+                          ts TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_suggestion_feedback_type ON suggestion_feedback(suggestion_type);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_suggestion_feedback_ts ON suggestion_feedback(ts);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_suggestion_feedback_action ON suggestion_feedback(action);")
+
+                    # --- Phase 8C (Personalization): memory_facts column migrations ---
+                    for col, col_def in [
+                        ("usage_count", "INTEGER DEFAULT 0"),
+                        ("last_used", "TEXT DEFAULT ''"),
+                        ("decay_factor", "REAL DEFAULT 0.95"),
+                    ]:
+                        try:
+                            cur.execute(f"ALTER TABLE memory_facts ADD COLUMN {col} {col_def}")
+                        except sqlite3.OperationalError:
+                            pass
+
+                    # --- Phase 9 (Sync Reliability): sync_cursor table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS sync_cursor (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          device_id TEXT NOT NULL UNIQUE,
+                          last_synced_event_id INTEGER DEFAULT 0,
+                          last_sync_ts TEXT NOT NULL,
+                          sync_success_count INTEGER DEFAULT 0,
+                          sync_failure_count INTEGER DEFAULT 0
+                        );
+                        """
+                    )
+                    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_cursor_device ON sync_cursor(device_id);")
+
+                    # --- Phase 9 (Conflict Resolution): sync_conflicts table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS sync_conflicts (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          device_id TEXT NOT NULL,
+                          category TEXT NOT NULL,
+                          conflict_type TEXT NOT NULL,
+                          local_data TEXT DEFAULT '{}',
+                          remote_data TEXT DEFAULT '{}',
+                          resolution TEXT NOT NULL,
+                          ts TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_conflicts_device ON sync_conflicts(device_id);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_conflicts_ts ON sync_conflicts(ts);")
+
+                    # --- Phase 9 (Retry Logic): sync_retry_queue table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS sync_retry_queue (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          device_id TEXT NOT NULL,
+                          category TEXT NOT NULL,
+                          data_json TEXT NOT NULL DEFAULT '{}',
+                          direction TEXT NOT NULL CHECK(direction IN ('outgoing','incoming')),
+                          retry_count INTEGER DEFAULT 0,
+                          max_retries INTEGER DEFAULT 5,
+                          next_retry_ts TEXT NOT NULL,
+                          status TEXT NOT NULL DEFAULT 'pending'
+                                 CHECK(status IN ('pending','in_progress','completed','failed_permanent')),
+                          error_message TEXT DEFAULT '',
+                          created_at TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_retry_status ON sync_retry_queue(status);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_retry_next ON sync_retry_queue(next_retry_ts);")
+
+                    # --- Phase 9 (Device Trust): devices column migrations ---
+                    for col, col_def in [
+                        ("sync_categories", "TEXT DEFAULT '{}'"),
+                    ]:
+                        try:
+                            cur.execute(f"ALTER TABLE devices ADD COLUMN {col} {col_def}")
+                        except sqlite3.OperationalError:
+                            pass
+
+                    self._conn.commit()
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower() and i < 9:
+                    time.sleep(1)
+                    continue
+                raise
 
 
     # ————— Metrics helpers —————
@@ -2056,27 +2176,36 @@ class EventLogger:
 
 
     def _insert(self, ev: Event) -> None:
-        with self._lock:
-            cur = self._conn.cursor()
-            cur.execute(
-                "INSERT INTO events(timestamp, source, event, metadata, cpu, mem, net_in, net_out) VALUES (?,?,?,?,?,?,?,?)",
-                (
-                    ev.timestamp,
-                    ev.source,
-                    ev.event,
-                    json.dumps(ev.metadata, ensure_ascii=False),
-                    ev.cpu,
-                    ev.mem,
-                    ev.net_in,
-                    ev.net_out,
-                ),
-            )
-            with contextlib.suppress(sqlite3.OperationalError):
-                cur.execute(
-                    "INSERT INTO events_fts(rowid, event, metadata) VALUES (last_insert_rowid(), ?, ?)",
-                    (ev.event, json.dumps(ev.metadata, ensure_ascii=False)),
-                )
-            self._conn.commit()
+        import time
+        for i in range(10):
+            try:
+                with self._lock:
+                    cur = self._conn.cursor()
+                    cur.execute(
+                        "INSERT INTO events(timestamp, source, event, metadata, cpu, mem, net_in, net_out) VALUES (?,?,?,?,?,?,?,?)",
+                        (
+                            ev.timestamp,
+                            ev.source,
+                            ev.event,
+                            json.dumps(ev.metadata, ensure_ascii=False),
+                            ev.cpu,
+                            ev.mem,
+                            ev.net_in,
+                            ev.net_out,
+                        ),
+                    )
+                    with contextlib.suppress(sqlite3.OperationalError):
+                        cur.execute(
+                            "INSERT INTO events_fts(rowid, event, metadata) VALUES (last_insert_rowid(), ?, ?)",
+                            (ev.event, json.dumps(ev.metadata, ensure_ascii=False)),
+                        )
+                    self._conn.commit()
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower() and i < 9:
+                    time.sleep(0.5)
+                    continue
+                raise
 
     def _mirror_jsonl(self, ev: Event) -> None:
         if not self.jsonl_path:

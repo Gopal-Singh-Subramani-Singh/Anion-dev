@@ -249,18 +249,41 @@ class AnionIntentService:
         except Exception as e:
             logger.warning(f"Could not reach Workspace service: {e}")
 
-        # 4. Phase 7: Fetch relevant memory facts
+        # 4. Phase 7+8C: Fetch relevant memory facts with enhanced formatting
         memory_text = ""
         try:
             mem_srv = self.bus.get("org.anion.v1.Memory")
-            facts_json = mem_srv.GetRelevantFacts(query, 5)
+            facts_json = mem_srv.GetRelevantFacts(query, 8)
             import json as _json2
             facts = _json2.loads(facts_json) if facts_json else []
             if facts:
                 fact_lines = []
                 for f in facts:
-                    fact_lines.append(f"- [{f.get('fact_type', '')}] {f.get('key', '')}: {f.get('value_json', '{}')}")
+                    conf = float(f.get('confidence', 0))
+                    usage = int(f.get('usage_count', 0) or 0)
+                    conf_label = "high" if conf >= 0.7 else ("medium" if conf >= 0.4 else "low")
+                    usage_label = f" (used {usage}x)" if usage > 0 else ""
+                    fact_lines.append(
+                        f"- [{f.get('fact_type', '')}] {f.get('key', '')}: "
+                        f"{f.get('value_json', '{}')[:200]} "
+                        f"[confidence: {conf_label}{usage_label}]"
+                    )
                 memory_text = "User memory facts:\n" + "\n".join(fact_lines)
+
+                # Phase 8C: Inject suggestion response patterns if available
+                for f in facts:
+                    if f.get("fact_type") == "suggestion_response_pattern":
+                        try:
+                            patterns = _json2.loads(f.get("value_json", "{}"))
+                            if patterns:
+                                pattern_lines = []
+                                for stype, stats in patterns.items():
+                                    rate = stats.get("accept_rate", 0.5)
+                                    pattern_lines.append(f"  - {stype}: accept rate {rate:.0%}")
+                                if pattern_lines:
+                                    memory_text += "\n\nUser suggestion preferences:\n" + "\n".join(pattern_lines)
+                        except Exception:
+                            pass
         except Exception as e:
             logger.warning(f"Could not reach Memory service: {e}")
 

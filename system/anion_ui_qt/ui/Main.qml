@@ -1288,7 +1288,7 @@ Window {
         } // End Workspace Tab
 
         // ════════════════════════════════════════
-        // TAB 5: SUGGESTIONS
+        // TAB 5: SUGGESTIONS (Phase 8B+8C)
         // ════════════════════════════════════════
         Flickable {
             contentHeight: sugCol.implicitHeight + 40
@@ -1312,7 +1312,7 @@ Window {
                         anchors.fill: parent; anchors.margins: 14; spacing: 10
 
                         Text { text: "💡"; font.pixelSize: 18 }
-                        Text { text: "COORDINATOR SUGGESTIONS"; color: "#fbbf24"; font.pixelSize: 12; font.bold: true; font.letterSpacing: 1 }
+                        Text { text: "INTELLIGENT SUGGESTIONS"; color: "#fbbf24"; font.pixelSize: 12; font.bold: true; font.letterSpacing: 1 }
                         Item { Layout.fillWidth: true }
                         Text { text: sugFeedList.count > 0 ? sugFeedList.count + " suggestions" : "None"; color: "#4a6090"; font.pixelSize: 10 }
 
@@ -1328,7 +1328,7 @@ Window {
                 // ── Suggestion List ──
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.min(400, Math.max(120, sugFeedList.count * 72 + 50))
+                    Layout.preferredHeight: Math.min(500, Math.max(120, sugFeedList.count * 110 + 50))
                     radius: 12; color: "#0a0f1a"; border.color: "#141e35"
 
                     Item {
@@ -1337,58 +1337,162 @@ Window {
 
                         ListView {
                             id: sugFeedList; anchors.fill: parent; clip: true
-                            model: suggestionFeedModel; spacing: 6
+                            model: suggestionFeedModel; spacing: 8
 
                             delegate: Rectangle {
-                                width: sugFeedList.width; height: sugDel.implicitHeight + 20; radius: 10
-                                color: "#080c16"; border.color: sugType === "workspace_resume" ? "#0a2a3a" : (sugType === "clipboard" ? "#2a1a0a" : "#0c1420")
+                                width: sugFeedList.width; height: sugDel.implicitHeight + 22; radius: 12
+                                color: "#080c16"
+                                border.color: sugType === "idle_workspace_resume" || sugType === "resume_workspace" ? "#0a2a3a"
+                                    : (sugType === "clipboard_available" ? "#2a1a0a"
+                                    : (sugType === "suggest_snapshot" ? "#1a0a2a"
+                                    : "#0c1420"))
+                                border.width: sugConfidence > 0.6 ? 1 : 0
 
                                 ColumnLayout {
                                     id: sugDel
-                                    anchors.fill: parent; anchors.margins: 10; spacing: 6
+                                    anchors.fill: parent; anchors.margins: 12; spacing: 8
 
+                                    // ── Row 1: Type Badge + Confidence + Timestamp + Actions ──
                                     RowLayout {
                                         Layout.fillWidth: true; spacing: 8
 
+                                        // Type badge
                                         Rectangle {
-                                            width: sugTypeLbl.width + 14; height: 20; radius: 10
-                                            color: sugType === "workspace_resume" ? "#0a1a2a" : (sugType === "clipboard" ? "#1a1a0a" : "#0a0a1a")
+                                            width: sugTypeLbl.width + 14; height: 22; radius: 11
+                                            color: sugType === "idle_workspace_resume" || sugType === "resume_workspace" ? "#0a1a2a"
+                                                : (sugType === "clipboard_available" ? "#1a1a0a"
+                                                : (sugType === "suggest_snapshot" ? "#1a0a1a"
+                                                : (sugType === "suggest_cleanup" ? "#0a1a0a"
+                                                : "#0a0a1a")))
                                             Text {
                                                 id: sugTypeLbl; anchors.centerIn: parent
-                                                text: sugType.toUpperCase().replace("_", " ")
-                                                color: sugType === "workspace_resume" ? "#22d3ee" : (sugType === "clipboard" ? "#fbbf24" : "#a855f7")
-                                                font.pixelSize: 8; font.bold: true
+                                                text: sugType.toUpperCase().replace(/_/g, " ")
+                                                color: sugType === "idle_workspace_resume" || sugType === "resume_workspace" ? "#22d3ee"
+                                                    : (sugType === "clipboard_available" ? "#fbbf24"
+                                                    : (sugType === "suggest_snapshot" ? "#a855f7"
+                                                    : (sugType === "suggest_cleanup" ? "#00ff88"
+                                                    : "#6a8ac0")))
+                                                font.pixelSize: 7; font.bold: true; font.letterSpacing: 0.3
+                                            }
+                                        }
+
+                                        // Confidence badge
+                                        Rectangle {
+                                            width: 56; height: 22; radius: 11
+                                            color: sugConfidence >= 0.7 ? "#0a1a10" : (sugConfidence >= 0.4 ? "#1a1a0a" : "#0a0a0a")
+                                            border.color: sugConfidence >= 0.7 ? "#00ff88" : (sugConfidence >= 0.4 ? "#fbbf24" : "#4a6090")
+                                            border.width: 1
+
+                                            RowLayout {
+                                                anchors.centerIn: parent; spacing: 3
+                                                Rectangle {
+                                                    width: 6; height: 6; radius: 3
+                                                    color: sugConfidence >= 0.7 ? "#00ff88" : (sugConfidence >= 0.4 ? "#fbbf24" : "#4a6090")
+                                                }
+                                                Text {
+                                                    text: (sugConfidence * 100).toFixed(0) + "%"
+                                                    color: sugConfidence >= 0.7 ? "#00ff88" : (sugConfidence >= 0.4 ? "#fbbf24" : "#4a6090")
+                                                    font.pixelSize: 8; font.bold: true
+                                                }
                                             }
                                         }
 
                                         Text { text: sugTs; color: "#2a4060"; font.pixelSize: 9 }
                                         Item { Layout.fillWidth: true }
 
+                                        // ── Action Buttons ──
+
+                                        // Accept
                                         Rectangle {
-                                            width: 24; height: 24; radius: 12; color: "#1a0a0a"
-                                            Text { anchors.centerIn: parent; text: "✕"; color: "#ff4444"; font.pixelSize: 10 }
-                                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.dismissSuggestion(index) }
+                                            width: 28; height: 28; radius: 14; color: "#0a1a10"
+                                            border.color: "#00ff88"; border.width: 1; opacity: 0.8
+                                            Text { anchors.centerIn: parent; text: "✓"; color: "#00ff88"; font.pixelSize: 12; font.bold: true }
+                                            MouseArea {
+                                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                hoverEnabled: true
+                                                onEntered: parent.opacity = 1.0
+                                                onExited: parent.opacity = 0.8
+                                                onClicked: backend.acceptSuggestion(index)
+                                            }
+                                            Behavior on opacity { NumberAnimation { duration: 150 } }
+                                        }
+
+                                        // Snooze
+                                        Rectangle {
+                                            width: 28; height: 28; radius: 14; color: "#0a0a1a"
+                                            border.color: "#4a8cff"; border.width: 1; opacity: 0.8
+                                            Text { anchors.centerIn: parent; text: "💤"; font.pixelSize: 10 }
+                                            MouseArea {
+                                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                hoverEnabled: true
+                                                onEntered: parent.opacity = 1.0
+                                                onExited: parent.opacity = 0.8
+                                                onClicked: backend.snoozeSuggestion(index)
+                                            }
+                                            Behavior on opacity { NumberAnimation { duration: 150 } }
+                                        }
+
+                                        // Dismiss
+                                        Rectangle {
+                                            width: 28; height: 28; radius: 14; color: "#1a0a0a"
+                                            border.color: "#ff4444"; border.width: 1; opacity: 0.6
+                                            Text { anchors.centerIn: parent; text: "✕"; color: "#ff4444"; font.pixelSize: 11 }
+                                            MouseArea {
+                                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                hoverEnabled: true
+                                                onEntered: parent.opacity = 1.0
+                                                onExited: parent.opacity = 0.6
+                                                onClicked: backend.dismissSuggestion(index)
+                                            }
+                                            Behavior on opacity { NumberAnimation { duration: 150 } }
                                         }
                                     }
 
+                                    // ── Row 2: Message ──
                                     Text {
                                         Layout.fillWidth: true; text: sugMessage
                                         color: "#b0c8e8"; font.pixelSize: 11; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
                                     }
 
+                                    // ── Row 3: Source Rule + Workspace/Device badges ──
                                     RowLayout {
                                         Layout.fillWidth: true; spacing: 8
-                                        visible: sugWsId > 0 || sugDevId.length > 0
 
+                                        // Source rule explanation
+                                        Rectangle {
+                                            visible: sugRule.length > 0
+                                            width: ruleLblText.width + 12; height: 18; radius: 9
+                                            color: "#06080c"
+                                            Text {
+                                                id: ruleLblText; anchors.centerIn: parent
+                                                text: "⚙ " + sugRule.replace(/_/g, " ")
+                                                color: "#3a5a80"; font.pixelSize: 8
+                                            }
+                                        }
+
+                                        // Workspace resume button
                                         Rectangle {
                                             visible: sugWsId > 0
                                             width: resumeBtn.width + 16; height: 24; radius: 12
                                             color: "#0a1a2a"; border.color: "#22d3ee"
-                                            Text { id: resumeBtn; anchors.centerIn: parent; text: "▶ Resume"; color: "#22d3ee"; font.pixelSize: 9; font.bold: true }
+                                            Text { id: resumeBtn; anchors.centerIn: parent; text: "▶ Resume WS"; color: "#22d3ee"; font.pixelSize: 9; font.bold: true }
                                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.resumeWorkspace(sugWsId) }
                                         }
 
-                                        Text { visible: sugDevId.length > 0; text: "Device: " + sugDevId; color: "#3a5a80"; font.pixelSize: 9 }
+                                        Text { visible: sugDevId.length > 0; text: "📱 " + sugDevId; color: "#3a5a80"; font.pixelSize: 9 }
+
+                                        Item { Layout.fillWidth: true }
+
+                                        // Confidence bar (visual)
+                                        Rectangle {
+                                            width: 60; height: 4; radius: 2; color: "#0c1420"
+                                            Rectangle {
+                                                width: parent.width * Math.min(1.0, sugConfidence)
+                                                height: parent.height; radius: 2
+                                                color: sugConfidence >= 0.7 ? "#00ff88" : (sugConfidence >= 0.4 ? "#fbbf24" : "#4a6090")
+                                                Behavior on width { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+                                            }
+                                        }
                                     }
                                 }
                             }

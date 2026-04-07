@@ -884,11 +884,11 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             ok = _workspace_engine.unpin_workspace()
             return {"ok": ok, "data": {"unpinned": ok}}
 
-        # ── Phase 8A: Coordinator Suggestions ──
+        # ── Phase 8B+8C: Coordinator Suggestions (Scored) ──
 
         elif op == "coordinator_suggestions":
             limit = int(payload.get("limit") or 20)
-            # Pull suggestion events from CT events table
+            # Pull suggestion events from CT events table (backward compat)
             import sqlite3
             dbp = str(getattr(logger, "db_path", DEFAULT_DB))
             con = sqlite3.connect(os.path.expanduser(dbp))
@@ -897,7 +897,7 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             try:
                 cur.execute(
                     """SELECT id, timestamp, event, metadata FROM events
-                       WHERE source='system' AND (event LIKE '%suggestion%' OR event LIKE '%nudge%' OR event LIKE '%workspace.%')
+                       WHERE source='system' AND event='system.suggestion_generated'
                        ORDER BY id DESC LIMIT ?""",
                     (limit,)
                 )
@@ -909,17 +909,156 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
                     except Exception:
                         pass
                     rows.append({
-                        "type": meta.get("kind") or meta.get("subsystem") or r["event"],
-                        "message": meta.get("title") or meta.get("detail") or r["event"],
+                        "type": meta.get("type") or meta.get("kind") or r["event"],
+                        "message": meta.get("message") or meta.get("detail") or r["event"],
                         "ts": (r["timestamp"] or "").replace("T", " ").split("+")[0],
                         "workspace_id": int(meta.get("workspace_id") or 0),
                         "device_id": str(meta.get("device_id") or ""),
+                        "confidence_score": float(meta.get("confidence") or 0.0),
+                        "source_rule": str(meta.get("source_rule") or ""),
+                        "suggestion_id": str(meta.get("suggestion_id") or ""),
                     })
             except Exception:
                 rows = []
             finally:
                 con.close()
             return {"ok": True, "data": {"suggestions": rows}}
+
+        elif op == "coordinator_scored_suggestions":
+            # Phase 8B: Fresh scored suggestions from coordinator engine
+            limit = int(payload.get("limit") or 10)
+            try:
+                from anion_coordinator import CoordinatorEngine
+                _coord_engine = CoordinatorEngine(logger, None)
+                # Use bus=None — coordinator will use local DB queries only
+                scored = _coord_engine.get_scored_suggestions(limit)
+                return {"ok": True, "data": {"suggestions": scored}}
+            except Exception as e:
+                return {"ok": True, "data": {"suggestions": [], "error": str(e)}}
+
+        elif op == "suggestion_feedback":
+            # Phase 8B: Record user feedback on a suggestion
+            suggestion_id = str(payload.get("suggestion_id") or "")
+            suggestion_type = str(payload.get("suggestion_type") or "")
+            action = str(payload.get("action") or "dismissed")
+            source_rule = str(payload.get("source_rule") or "")
+            confidence_score = float(payload.get("confidence_score") or 0.0)
+
+            if action not in ("accepted", "dismissed", "snoozed"):
+                return {"ok": False, "error": "Invalid action. Must be: accepted, dismissed, snoozed"}
+
+            now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(dt, 'datetime') else ""
+            try:
+                import datetime as dt
+                now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except Exception:
+                import time as _t
+                now = _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime())
+
+            import sqlite3
+            dbp = str(getattr(logger, "db_path", DEFAULT_DB))
+            con = sqlite3.connect(os.path.expanduser(dbp))
+            cur = con.cursor()
+            try:
+                cur.execute(
+                    """INSERT INTO suggestion_feedback
+                       (suggestion_type, suggestion_id, action, source_rule, confidence_score, ts)
+                       VALUES (?,?,?,?,?,?)""",
+                    (suggestion_type, suggestion_id, action, source_rule, confidence_score, now)
+                )
+                con.commit()
+            except Exception:
+                pass
+            finally:
+                con.close()
+
+            # Also log as event for observability
+            logger.log_event("system", f"suggestion.{action}", {
+                "suggestion_id": suggestion_id,
+                "suggestion_type": suggestion_type,
+                "action": action,
+            })
+            return {"ok": True, "data": {"recorded": True}}
+
+        # ── Phase 8C: Memory Operations ──
+
+        elif op == "memory_facts_list":
+            fact_type = str(payload.get("fact_type") or "")
+            limit = int(payload.get("limit") or 20)
+            import sqlite3
+            dbp = str(getattr(logger, "db_path", DEFAULT_DB))
+            con = sqlite3.connect(os.path.expanduser(dbp))
+            con.row_factory = sqlite3.Row
+            cur = con.cursor()
+            try:
+                if fact_type:
+                    cur.execute(
+                        "SELECT * FROM memory_facts WHERE fact_type=? ORDER BY updated_at DESC LIMIT ?",
+                        (fact_type, limit)
+                    )
+                else:
+                    cur.execute(
+                        "SELECT * FROM memory_facts ORDER BY updated_at DESC LIMIT ?",
+                        (limit,)
+                    )
+                rows = [dict(r) for r in cur.fetchall()]
+            except Exception:
+                rows = []
+            finally:
+                con.close()
+            return {"ok": True, "data": {"facts": rows}}
+
+        elif op == "memory_derive":
+            try:
+                from anion_memory import MemoryEngine
+                mem_engine = MemoryEngine(logger)
+                derived = mem_engine.derive_facts()
+                return {"ok": True, "data": {"derived": derived}}
+            except Exception as e:
+                return {"ok": False, "error": f"Derivation failed: {e}"}
+
+        elif op == "memory_touch":
+            fact_id = int(payload.get("fact_id") or 0)
+            if not fact_id:
+                return {"ok": False, "error": "memory_touch: fact_id required"}
+            try:
+                import datetime as dt
+                now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except Exception:
+                import time as _t
+                now = _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime())
+
+            import sqlite3
+            dbp = str(getattr(logger, "db_path", DEFAULT_DB))
+            con = sqlite3.connect(os.path.expanduser(dbp))
+            cur = con.cursor()
+            try:
+                cur.execute(
+                    """UPDATE memory_facts
+                       SET usage_count = COALESCE(usage_count, 0) + 1,
+                           last_used = ?,
+                           updated_at = ?
+                       WHERE id = ?""",
+                    (now, now, fact_id)
+                )
+                ok = cur.rowcount > 0
+                con.commit()
+            except Exception:
+                ok = False
+            finally:
+                con.close()
+            return {"ok": ok, "data": {"touched": ok}}
+
+        elif op == "memory_decay":
+            max_age_days = int(payload.get("max_age_days") or 30)
+            try:
+                from anion_memory import MemoryEngine
+                mem_engine = MemoryEngine(logger)
+                affected = mem_engine.apply_decay(max_age_days)
+                return {"ok": True, "data": {"affected": affected}}
+            except Exception as e:
+                return {"ok": False, "error": f"Decay failed: {e}"}
+
 
         # ── Phase 8A: Context Snapshots ──
 
@@ -1101,11 +1240,17 @@ class UnixSocketServer:
                 req = json.loads(data.decode("utf-8"))
             except Exception:
                 resp = {"ok": False, "error": "Invalid JSON"}
-                conn.sendall(json.dumps(resp).encode("utf-8"))
+                try:
+                    conn.sendall(json.dumps(resp).encode("utf-8"))
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
                 return
 
             resp = handle_request(req, self.logger)
-            conn.sendall(json.dumps(resp).encode("utf-8"))
+            try:
+                conn.sendall(json.dumps(resp).encode("utf-8"))
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
 
 def main() -> None:

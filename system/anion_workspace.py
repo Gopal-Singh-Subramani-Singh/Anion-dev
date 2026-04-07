@@ -469,14 +469,17 @@ class WorkspaceEngine:
                 return ws["id"]
         return 0
 
-    # ── Phase 7: Remote Workspace Methods ──
+    # ── Phase 9: Enhanced Remote Workspace Methods ──
 
     def list_remote_workspaces(self) -> List[Dict]:
-        """List workspaces from trusted remote devices via sync_state."""
+        """List workspaces from trusted remote devices via sync_state.
+        Includes device metadata: role, last_seen, last_active_ts.
+        """
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute(
-                """SELECT s.device_id, s.data_json, s.ts, d.device_name
+                """SELECT s.device_id, s.data_json, s.ts,
+                          d.device_name, d.device_role, d.last_seen, d.trust_level
                    FROM sync_state s
                    LEFT JOIN devices d ON s.device_id = d.device_id
                    WHERE s.category='workspace_metadata' AND s.direction='incoming' AND s.status='completed'
@@ -486,7 +489,17 @@ class WorkspaceEngine:
             seen = set()
             for row in cur.fetchall():
                 try:
-                    data = json.loads(row["data_json"]) if isinstance(row["data_json"], str) else row["data_json"]
+                    raw = row["data_json"]
+                    if isinstance(raw, str):
+                        parsed = json.loads(raw)
+                        # Handle enriched format from Phase 9 sync
+                        if isinstance(parsed, dict) and "_original" in parsed:
+                            data = json.loads(parsed["_original"])
+                        else:
+                            data = parsed
+                    else:
+                        data = raw
+
                     if isinstance(data, list):
                         for ws in data:
                             key = (row["device_id"], ws.get("id"))
@@ -494,14 +507,17 @@ class WorkspaceEngine:
                                 seen.add(key)
                                 ws["device_id"] = row["device_id"]
                                 ws["device_name"] = row["device_name"] or row["device_id"]
+                                ws["device_role"] = row["device_role"] or "desktop"
+                                ws["device_last_seen"] = row["last_seen"] or ""
                                 ws["sync_ts"] = row["ts"]
+                                ws["trust_level"] = row["trust_level"] or 0
                                 results.append(ws)
                 except Exception:
                     continue
             return results
 
     def get_remote_workspace(self, device_id: str, workspace_id: int) -> Dict:
-        """Get specific remote workspace info."""
+        """Get specific remote workspace info with device metadata."""
         remotes = self.list_remote_workspaces()
         for ws in remotes:
             if ws.get("device_id") == device_id and ws.get("id") == workspace_id:
@@ -509,12 +525,13 @@ class WorkspaceEngine:
         return {}
 
     def resume_remote_workspace(self, device_id: str, workspace_id: int, max_files: int = 10) -> Dict:
-        """Resume a remote workspace: open local files that match remote entities."""
+        """Resume a remote workspace with structured summary.
+        Returns: files_available, files_missing, total_files, unresolved reasons.
+        """
         remote_ws = self.get_remote_workspace(device_id, workspace_id)
         if not remote_ws:
             return {"error": "Remote workspace not found"}
 
-        # Try to find matching local workspace
         ws_name = remote_ws.get("name", "Remote Workspace")
 
         # Get file entities from remote workspace sync data
@@ -531,7 +548,15 @@ class WorkspaceEngine:
         entity_ids = []
         if row:
             try:
-                data = json.loads(row["data_json"]) if isinstance(row["data_json"], str) else row["data_json"]
+                raw = row["data_json"]
+                if isinstance(raw, str):
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, dict) and "_original" in parsed:
+                        data = json.loads(parsed["_original"])
+                    else:
+                        data = parsed
+                else:
+                    data = raw
                 if isinstance(data, list):
                     for ws in data:
                         if ws.get("id") == workspace_id:
@@ -539,22 +564,29 @@ class WorkspaceEngine:
             except Exception:
                 pass
 
-        # Open locally available files
+        # Build structured summary
         opened = []
         unresolved = []
+        unresolved_reasons = {}
         for fp in entity_ids[:max_files]:
             if os.path.isfile(fp):
-                try:
-                    subprocess.Popen(
-                        ["xdg-open", fp],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL
-                    )
-                    opened.append(fp)
-                except Exception:
+                if os.access(fp, os.R_OK):
+                    try:
+                        subprocess.Popen(
+                            ["xdg-open", fp],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL
+                        )
+                        opened.append(fp)
+                    except Exception:
+                        unresolved.append(fp)
+                        unresolved_reasons[fp] = "permission_denied"
+                else:
                     unresolved.append(fp)
+                    unresolved_reasons[fp] = "permission_denied"
             else:
                 unresolved.append(fp)
+                unresolved_reasons[fp] = "not_found"
 
         self.logger.log_event("system", "workspace.remote_resumed", {
             "device_id": device_id, "workspace_id": workspace_id,
@@ -567,7 +599,39 @@ class WorkspaceEngine:
             "name": ws_name,
             "opened": opened,
             "unresolved": unresolved,
+            "unresolved_reasons": unresolved_reasons,
+            "summary": {
+                "files_available": len(opened),
+                "files_missing": len(unresolved),
+                "total_files": len(entity_ids),
+            },
         }
+
+    # ── Phase 9: Workspace Identity Stability ──
+
+    def workspace_exists_locally(self, name: str, entity_ids: List[str] = None) -> int:
+        """Check if a workspace with the same name or overlapping entities already exists.
+        Returns workspace ID if found, 0 otherwise.
+        """
+        # Check by name first
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute(
+                "SELECT id FROM workspaces WHERE name=? AND status='active' LIMIT 1",
+                (name,)
+            )
+            row = cur.fetchone()
+            if row:
+                return row["id"]
+
+        # Check by entity overlap
+        if entity_ids:
+            seed = [{"entity_id": eid, "entity_type": "file"} for eid in entity_ids]
+            overlap_id = self._get_overlapping_workspace(seed, threshold=0.5)
+            if overlap_id:
+                return overlap_id
+
+        return 0
 
 
 class AnionWorkspaceService:

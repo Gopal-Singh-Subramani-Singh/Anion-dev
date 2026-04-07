@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """
-Anion Phase 7: Clipboard Continuity Service
+Anion Phase 9: Clipboard Continuity Service
 
-Syncs latest clipboard item across trusted devices.
-Supports text and file references (metadata only).
+Syncs clipboard across trusted devices with:
+  - Clipboard history (last N entries per device)
+  - Content deduplication via hash
+  - Size enforcement & safety validation
+  - Configurable limits
 
 D-Bus: org.anion.v1.ClipboardSync
 """
 
 import datetime as dt
+import hashlib
 import json
 import os
 import subprocess
 import sys
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 import gi
 gi.require_version('GLib', '2.0')
@@ -30,8 +34,14 @@ def _iso_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-# Max clipboard content size for sync (64KB)
+# Max clipboard content size for sync (64KB default)
 MAX_CLIPBOARD_SIZE = 65536
+
+# Max history entries per device
+MAX_HISTORY_PER_DEVICE = 20
+
+# Dedup window (seconds)
+CLIPBOARD_DEDUP_WINDOW_S = 60
 
 # Config path
 CLIPBOARD_CONFIG_PATH = os.path.expanduser("~/.anion/clipboard_config.json")
@@ -45,6 +55,7 @@ def load_clipboard_config() -> Dict:
         "enabled": False,
         "excluded_apps": DEFAULT_EXCLUDED_APPS,
         "max_size": MAX_CLIPBOARD_SIZE,
+        "max_history_per_device": MAX_HISTORY_PER_DEVICE,
     }
     if os.path.isfile(CLIPBOARD_CONFIG_PATH):
         try:
@@ -62,8 +73,18 @@ def save_clipboard_config(config: Dict):
         json.dump(config, f, indent=2)
 
 
+def _content_hash(content: str) -> str:
+    """SHA256 hash of clipboard content for deduplication."""
+    return hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _sanitize_content(content: str) -> str:
+    """Strip null bytes and ensure valid UTF-8."""
+    return content.replace("\x00", "").encode("utf-8", errors="replace").decode("utf-8")
+
+
 class ClipboardSyncEngine:
-    """Core clipboard sync logic."""
+    """Core clipboard sync logic with history and deduplication."""
 
     def __init__(self, logger: EventLogger):
         self.logger = logger
@@ -83,7 +104,6 @@ class ClipboardSyncEngine:
         content = ""
         content_type = "text"
 
-        # Try wl-paste (Wayland) first, then xclip (X11)
         for cmd in [["wl-paste", "--no-newline"], ["xclip", "-selection", "clipboard", "-o"]]:
             try:
                 result = subprocess.run(
@@ -98,7 +118,6 @@ class ClipboardSyncEngine:
         if not content:
             return {"content": "", "content_type": "text", "size": 0}
 
-        # Check if it looks like a file reference
         if content.startswith("/") and "\n" not in content and os.path.exists(content.strip()):
             content_type = "file_ref"
 
@@ -110,7 +129,6 @@ class ClipboardSyncEngine:
 
     def set_clipboard(self, content: str, content_type: str = "text") -> bool:
         """Set local clipboard content."""
-        # Try wl-copy (Wayland) first, then xclip (X11)
         for cmd in [["wl-copy"], ["xclip", "-selection", "clipboard"]]:
             try:
                 proc = subprocess.run(
@@ -124,8 +142,13 @@ class ClipboardSyncEngine:
 
     def store_clipboard_state(self, device_id: str, content: str,
                               content_type: str = "text", metadata: str = "{}") -> Dict:
-        """Store a clipboard entry from a device."""
+        """Store a clipboard entry from a device with dedup and history limit."""
         max_size = self.config.get("max_size", MAX_CLIPBOARD_SIZE)
+
+        # Sanitize content
+        content = _sanitize_content(content)
+
+        # Size check
         if len(content) > max_size:
             self.logger.log_event("system", "clipboard.rejected", {
                 "device_id": device_id, "reason": "exceeds_size_limit",
@@ -135,6 +158,14 @@ class ClipboardSyncEngine:
 
         if content_type not in ("text", "file_ref"):
             return {"ok": False, "error": f"Invalid content_type: {content_type}"}
+
+        # Dedup check: same content from same device within window
+        chash = _content_hash(content)
+        if self._is_duplicate(device_id, chash):
+            self.logger.log_event("system", "clipboard.duplicate_skipped", {
+                "device_id": device_id, "content_hash": chash[:16],
+            })
+            return {"ok": True, "status": "duplicate_skipped"}
 
         now = _iso_now()
         with self.logger._lock:
@@ -147,11 +178,46 @@ class ClipboardSyncEngine:
             clip_id = cur.lastrowid
             self.logger._conn.commit()
 
+        # Enforce history limit per device
+        self._trim_history(device_id)
+
         self.logger.log_event("system", "clipboard.synced", {
             "device_id": device_id, "content_type": content_type,
             "size": len(content), "clip_id": clip_id,
         })
         return {"ok": True, "clip_id": clip_id, "ts": now}
+
+    def _is_duplicate(self, device_id: str, content_hash: str) -> bool:
+        """Check if identical content was stored recently for this device."""
+        cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=CLIPBOARD_DEDUP_WINDOW_S)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute(
+                """SELECT content FROM clipboard_state
+                   WHERE device_id=? AND ts >= ?
+                   ORDER BY ts DESC LIMIT 5""",
+                (device_id, cutoff)
+            )
+            for row in cur.fetchall():
+                if _content_hash(row["content"]) == content_hash:
+                    return True
+        return False
+
+    def _trim_history(self, device_id: str):
+        """Keep only the last N entries per device."""
+        max_history = self.config.get("max_history_per_device", MAX_HISTORY_PER_DEVICE)
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute(
+                """SELECT id FROM clipboard_state WHERE device_id=?
+                   ORDER BY ts DESC LIMIT -1 OFFSET ?""",
+                (device_id, max_history)
+            )
+            old_ids = [r["id"] for r in cur.fetchall()]
+            if old_ids:
+                placeholders = ",".join(["?"] * len(old_ids))
+                cur.execute(f"DELETE FROM clipboard_state WHERE id IN ({placeholders})", old_ids)
+                self.logger._conn.commit()
 
     def get_latest_remote_clipboard(self, exclude_device_id: str = "") -> Dict:
         """Get the most recent clipboard entry from a remote device."""
@@ -168,6 +234,46 @@ class ClipboardSyncEngine:
             if row:
                 return dict(row)
         return {}
+
+    # ── Phase 9: Clipboard History ──
+
+    def get_clipboard_history(self, device_id: str, limit: int = 20) -> List[Dict]:
+        """Get clipboard history for a specific device."""
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute(
+                """SELECT id, device_id, content_type,
+                          SUBSTR(content, 1, 200) AS content_preview,
+                          LENGTH(content) AS content_size, ts
+                   FROM clipboard_state WHERE device_id=?
+                   ORDER BY ts DESC LIMIT ?""",
+                (device_id, limit)
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_all_clipboard_history(self, limit: int = 50) -> List[Dict]:
+        """Get clipboard history across all devices."""
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute(
+                """SELECT c.id, c.device_id, c.content_type,
+                          SUBSTR(c.content, 1, 200) AS content_preview,
+                          LENGTH(c.content) AS content_size, c.ts,
+                          d.device_name
+                   FROM clipboard_state c
+                   LEFT JOIN devices d ON c.device_id = d.device_id
+                   ORDER BY c.ts DESC LIMIT ?""",
+                (limit,)
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def set_max_size(self, max_size: int) -> bool:
+        """Update the max clipboard size limit."""
+        if max_size < 1024 or max_size > 1048576:  # 1KB to 1MB
+            return False
+        self.config["max_size"] = max_size
+        save_clipboard_config(self.config)
+        return True
 
     def sync_clipboard(self, local_device_id: str) -> Dict:
         """Capture current clipboard and store as sync entry."""
@@ -202,7 +308,7 @@ class ClipboardSyncEngine:
                 return {"ok": False, "error": "Device is not trusted"}
 
         result = self.store_clipboard_state(device_id, content, content_type)
-        if result.get("ok"):
+        if result.get("ok") and result.get("status") != "duplicate_skipped":
             self.logger.log_event("system", "clipboard.received", {
                 "device_id": device_id, "content_type": content_type,
                 "size": len(content),
@@ -235,6 +341,19 @@ class AnionClipboardSyncService:
           <arg type='b' name='result' direction='out'/>
         </method>
         <method name='IsEnabled'>
+          <arg type='b' name='result' direction='out'/>
+        </method>
+        <method name='GetClipboardHistory'>
+          <arg type='s' name='device_id' direction='in'/>
+          <arg type='i' name='limit' direction='in'/>
+          <arg type='s' name='result' direction='out'/>
+        </method>
+        <method name='GetAllClipboardHistory'>
+          <arg type='i' name='limit' direction='in'/>
+          <arg type='s' name='result' direction='out'/>
+        </method>
+        <method name='SetMaxSize'>
+          <arg type='i' name='max_size' direction='in'/>
           <arg type='b' name='result' direction='out'/>
         </method>
         <signal name='ClipboardSynced'>
@@ -277,9 +396,18 @@ class AnionClipboardSyncService:
     def IsEnabled(self) -> bool:
         return self.engine.enabled
 
+    def GetClipboardHistory(self, device_id: str, limit: int) -> str:
+        return json.dumps(self.engine.get_clipboard_history(device_id, limit))
+
+    def GetAllClipboardHistory(self, limit: int) -> str:
+        return json.dumps(self.engine.get_all_clipboard_history(limit))
+
+    def SetMaxSize(self, max_size: int) -> bool:
+        return self.engine.set_max_size(max_size)
+
 
 def main():
-    print("[anion-clipboard-sync] Starting...")
+    print("[anion-clipboard-sync] Starting (Phase 9)...")
     sys_path = os.path.dirname(os.path.abspath(__file__))
     if sys_path not in sys.path:
         sys.path.insert(0, sys_path)
@@ -291,7 +419,7 @@ def main():
     bus = SessionBus()
     bus.publish("org.anion.v1.ClipboardSync", service)
 
-    logger.log_event("system", "clipboard_sync.started", {})
+    logger.log_event("system", "clipboard_sync.started", {"version": "9"})
     print("[anion-clipboard-sync] D-Bus service org.anion.v1.ClipboardSync started.")
 
     loop = GLib.MainLoop()

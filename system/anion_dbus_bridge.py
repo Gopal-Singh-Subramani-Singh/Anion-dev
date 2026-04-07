@@ -39,6 +39,7 @@ SERVICES = {
     "sync":        "org.anion.v1.Sync",
     "coordinator": "org.anion.v1.Coordinator",
     "memory":      "org.anion.v1.Memory",
+    "clipboard_sync": "org.anion.v1.ClipboardSync",
 }
 
 
@@ -409,6 +410,84 @@ class DBusBridge:
             self._invalidate("memory")
             return []
 
+    def list_facts(self, fact_type: str = "", limit: int = 20) -> List[Dict]:
+        proxy = self._get_proxy("memory")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.ListFacts(fact_type, limit)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("memory")
+            return []
+
+    def derive_facts(self) -> List[Dict]:
+        proxy = self._get_proxy("memory")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.DeriveFacts()
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("memory")
+            return []
+
+    def touch_fact(self, fact_id: int) -> bool:
+        proxy = self._get_proxy("memory")
+        if not proxy:
+            return False
+        try:
+            return proxy.TouchFact(fact_id)
+        except Exception:
+            self._invalidate("memory")
+            return False
+
+    def apply_decay(self, max_age_days: int = 30) -> int:
+        proxy = self._get_proxy("memory")
+        if not proxy:
+            return 0
+        try:
+            return proxy.ApplyDecay(max_age_days)
+        except Exception:
+            self._invalidate("memory")
+            return 0
+
+    # ─── Coordinator (Phase 8B) ───
+
+    def get_scored_suggestions(self, limit: int = 10) -> List[Dict]:
+        proxy = self._get_proxy("coordinator")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.GetScoredSuggestions(limit)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("coordinator")
+            return []
+
+    def dismiss_suggestion(self, suggestion_id: str, suggestion_type: str, action: str = "dismissed") -> bool:
+        proxy = self._get_proxy("coordinator")
+        if not proxy:
+            return False
+        try:
+            return proxy.DismissSuggestion(suggestion_id, suggestion_type, action)
+        except Exception:
+            self._invalidate("coordinator")
+            return False
+
+    def accept_suggestion(self, suggestion_id: str, suggestion_type: str) -> bool:
+        proxy = self._get_proxy("coordinator")
+        if not proxy:
+            return False
+        try:
+            return proxy.AcceptSuggestion(suggestion_id, suggestion_type)
+        except Exception:
+            self._invalidate("coordinator")
+            return False
+
     # ─── Utility ───
 
     def is_available(self, key: str) -> bool:
@@ -418,3 +497,130 @@ class DBusBridge:
     def available_services(self) -> List[str]:
         """Return a list of service keys that are currently reachable."""
         return [k for k in SERVICES if self.is_available(k)]
+
+    # ─── Phase 9: Sync Debug & Observability ───
+
+    def get_sync_debug(self) -> Dict:
+        proxy = self._get_proxy("sync")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetSyncDebug()
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("sync")
+            return {}
+
+    def get_conflict_log(self, limit: int = 20) -> List[Dict]:
+        proxy = self._get_proxy("sync")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.GetConflictLog(limit)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("sync")
+            return []
+
+    def get_sync_cursor(self, device_id: str) -> Dict:
+        proxy = self._get_proxy("sync")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetSyncCursor(device_id)
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("sync")
+            return {}
+
+    def force_resync(self, device_id: str, category: str) -> Dict:
+        proxy = self._get_proxy("sync")
+        if not proxy:
+            return {"error": "Sync service unavailable"}
+        try:
+            raw = proxy.ForceResync(device_id, category)
+            return self._safe_json(raw)
+        except Exception as e:
+            self._invalidate("sync")
+            return {"error": str(e)}
+
+    # ─── Phase 9: Clipboard History ───
+
+    def get_clipboard_history(self, device_id: str, limit: int = 20) -> List[Dict]:
+        proxy = self._get_proxy("clipboard_sync")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.GetClipboardHistory(device_id, limit)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("clipboard_sync")
+            return []
+
+    def get_all_clipboard_history(self, limit: int = 50) -> List[Dict]:
+        proxy = self._get_proxy("clipboard_sync")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.GetAllClipboardHistory(limit)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("clipboard_sync")
+            return []
+
+    def set_max_size(self, max_size: int) -> bool:
+        proxy = self._get_proxy("clipboard_sync")
+        if not proxy:
+            return False
+        try:
+            return proxy.SetMaxSize(max_size)
+        except Exception:
+            self._invalidate("clipboard_sync")
+            return False
+
+    # ─── Phase 9: Device Trust & Category Controls ───
+
+    def set_trust_level(self, device_id: str, level: int) -> bool:
+        proxy = self._get_proxy("devices")
+        if not proxy:
+            return False
+        try:
+            return proxy.SetTrustLevel(device_id, level)
+        except Exception:
+            self._invalidate("devices")
+            return False
+
+    def limit_device(self, device_id: str) -> bool:
+        proxy = self._get_proxy("devices")
+        if not proxy:
+            return False
+        try:
+            return proxy.LimitDevice(device_id)
+        except Exception:
+            self._invalidate("devices")
+            return False
+
+    def get_device_sync_categories(self, device_id: str) -> Dict:
+        proxy = self._get_proxy("devices")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetDeviceSyncCategories(device_id)
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("devices")
+            return {}
+
+    def set_device_sync_categories(self, device_id: str, categories_json: str) -> bool:
+        proxy = self._get_proxy("devices")
+        if not proxy:
+            return False
+        try:
+            return proxy.SetDeviceSyncCategories(device_id, categories_json)
+        except Exception:
+            self._invalidate("devices")
+            return False
+

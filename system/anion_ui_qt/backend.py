@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass
-from typing import Any, Dict, List, Callable
+from typing import Any, Dict, List, Callable, Optional
 import psutil
 from collections import deque
 import time
@@ -805,13 +805,20 @@ class SuggestionRow:
     workspace_id: int = 0
     device_id: str = ""
     dismissed: bool = False
+    # Phase 8B+8C additions
+    confidence_score: float = 0.0
+    source_rule: str = ""
+    suggestion_id: str = ""
 
 class SuggestionListModel(QAbstractListModel):
-    TypeRole    = Qt.UserRole + 1
-    MessageRole = Qt.UserRole + 2
-    TsRole      = Qt.UserRole + 3
-    WsIdRole    = Qt.UserRole + 4
-    DevIdRole   = Qt.UserRole + 5
+    TypeRole       = Qt.UserRole + 1
+    MessageRole    = Qt.UserRole + 2
+    TsRole         = Qt.UserRole + 3
+    WsIdRole       = Qt.UserRole + 4
+    DevIdRole      = Qt.UserRole + 5
+    ConfidenceRole = Qt.UserRole + 6
+    RuleRole       = Qt.UserRole + 7
+    SugIdRole      = Qt.UserRole + 8
 
     def __init__(self):
         super().__init__()
@@ -819,11 +826,14 @@ class SuggestionListModel(QAbstractListModel):
 
     def roleNames(self):
         return {
-            self.TypeRole:    b"sugType",
-            self.MessageRole: b"sugMessage",
-            self.TsRole:      b"sugTs",
-            self.WsIdRole:    b"sugWsId",
-            self.DevIdRole:   b"sugDevId",
+            self.TypeRole:       b"sugType",
+            self.MessageRole:    b"sugMessage",
+            self.TsRole:         b"sugTs",
+            self.WsIdRole:       b"sugWsId",
+            self.DevIdRole:      b"sugDevId",
+            self.ConfidenceRole: b"sugConfidence",
+            self.RuleRole:       b"sugRule",
+            self.SugIdRole:      b"sugId",
         }
 
     def rowCount(self, parent=QModelIndex()):
@@ -833,11 +843,14 @@ class SuggestionListModel(QAbstractListModel):
         if not index.isValid():
             return None
         it = self._items[index.row()]
-        if role == self.TypeRole:    return it.suggestion_type
-        if role == self.MessageRole: return it.message
-        if role == self.TsRole:      return it.ts
-        if role == self.WsIdRole:    return it.workspace_id
-        if role == self.DevIdRole:   return it.device_id
+        if role == self.TypeRole:       return it.suggestion_type
+        if role == self.MessageRole:    return it.message
+        if role == self.TsRole:         return it.ts
+        if role == self.WsIdRole:       return it.workspace_id
+        if role == self.DevIdRole:      return it.device_id
+        if role == self.ConfidenceRole: return float(it.confidence_score)
+        if role == self.RuleRole:       return it.source_rule
+        if role == self.SugIdRole:      return it.suggestion_id
         return None
 
     def set_items(self, rows: List[Dict[str, Any]]):
@@ -849,6 +862,9 @@ class SuggestionListModel(QAbstractListModel):
                 ts=str(r.get("ts") or ""),
                 workspace_id=int(r.get("workspace_id") or 0),
                 device_id=str(r.get("device_id") or ""),
+                confidence_score=float(r.get("confidence_score") or r.get("confidence") or 0.0),
+                source_rule=str(r.get("source_rule") or ""),
+                suggestion_id=str(r.get("suggestion_id") or r.get("id") or ""),
             ))
         self.beginResetModel()
         self._items = items
@@ -859,6 +875,11 @@ class SuggestionListModel(QAbstractListModel):
             self.beginRemoveRows(QModelIndex(), idx, idx)
             self._items.pop(idx)
             self.endRemoveRows()
+
+    def get_item_at(self, idx: int) -> Optional[SuggestionRow]:
+        if 0 <= idx < len(self._items):
+            return self._items[idx]
+        return None
 
 
 @dataclass
@@ -4302,9 +4323,73 @@ class AnionBackend(QObject):
 
     @Slot(int)
     def dismissSuggestion(self, index: int) -> None:
-        """Dismiss a suggestion from the feed."""
+        """Dismiss a suggestion from the feed and record feedback."""
+        item = self._suggestion_feed_model.get_item_at(index)
         self._suggestion_feed_model.dismiss_at(index)
         self.suggestionFeedChanged.emit()
+        # Record feedback asynchronously
+        if item:
+            def fn():
+                return self._call("suggestion_feedback", {
+                    "suggestion_id": item.suggestion_id,
+                    "suggestion_type": item.suggestion_type,
+                    "action": "dismissed",
+                    "source_rule": item.source_rule,
+                    "confidence_score": item.confidence_score,
+                }, timeout=5.0)
+            self._start_worker(fn, lambda r: None, lambda e: None)
+
+    @Slot(int)
+    def acceptSuggestion(self, index: int) -> None:
+        """Accept a suggestion and record positive feedback."""
+        item = self._suggestion_feed_model.get_item_at(index)
+        if not item:
+            return
+        # Record feedback
+        def fn():
+            return self._call("suggestion_feedback", {
+                "suggestion_id": item.suggestion_id,
+                "suggestion_type": item.suggestion_type,
+                "action": "accepted",
+                "source_rule": item.source_rule,
+                "confidence_score": item.confidence_score,
+            }, timeout=5.0)
+        self._start_worker(fn, lambda r: None, lambda e: None)
+        # Execute the action based on suggestion type
+        if item.suggestion_type in ("resume_workspace", "idle_workspace_resume",
+                                     "remote_workspace_available") and getattr(item, 'workspace_id', 0):
+            self.resumeWorkspace(item.workspace_id)
+        else:
+            # Route all generic/AI suggestions to the Intent Engine!
+            query = f"Execute action for suggestion type '{item.suggestion_type}'. Context: {item.message}"
+            # Also emit that we are planning it
+            self.notificationTriggered.emit(f"Planning suggestion: {item.suggestion_type}...")
+            self.createIntentPlan(query)
+
+        # Remove from feed
+        self._suggestion_feed_model.dismiss_at(index)
+        self.suggestionFeedChanged.emit()
+
+        if item.suggestion_type in ("resume_workspace", "idle_workspace_resume", "remote_workspace_available"):
+            self.notificationTriggered.emit(f"Suggestion accepted: {item.suggestion_type}")
+
+    @Slot(int)
+    def snoozeSuggestion(self, index: int) -> None:
+        """Snooze a suggestion (hide temporarily) and record feedback."""
+        item = self._suggestion_feed_model.get_item_at(index)
+        self._suggestion_feed_model.dismiss_at(index)
+        self.suggestionFeedChanged.emit()
+        # Record feedback
+        if item:
+            def fn():
+                return self._call("suggestion_feedback", {
+                    "suggestion_id": item.suggestion_id,
+                    "suggestion_type": item.suggestion_type,
+                    "action": "snoozed",
+                    "source_rule": item.source_rule,
+                    "confidence_score": item.confidence_score,
+                }, timeout=5.0)
+            self._start_worker(fn, lambda r: None, lambda e: None)
 
     # ── Intent / Plan Approval Slots ──
 
@@ -4316,7 +4401,7 @@ class AnionBackend(QObject):
             return
         self._set_status("Creating plan...")
         def fn():
-            return self._call("intent_v1", {"query": q}, timeout=30.0)
+            return self._call("intent_v1", {"text": q}, timeout=30.0)
         def done(resp):
             if not resp.get("ok"):
                 self.errorToast.emit(f"Plan creation failed: {resp.get('error', 'unknown')}")
