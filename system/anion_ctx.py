@@ -169,6 +169,22 @@ class AnionContextService:
         # Last hash for per-window dedup
         self._last_hash_by_app: Dict[str, str] = {}
 
+        # Phase 1 Hardening: Signal deduplication
+        self._last_emitted_snapshot_id: Optional[int] = None
+
+        # Phase 1 Hardening: Debounce layer for AT-SPI burst events
+        self._debounce_interval_ms = 500
+        self._debounce_timers: Dict[str, int] = {}  # app_key -> GLib source_id
+        self._debounce_pending: Dict[str, tuple] = {}  # app_key -> (app_name, title, text, role)
+        self._debounce_lock = threading.Lock()
+
+        # Phase 1 Hardening: Fallback polling state
+        self._fallback_polling = False
+        self._fallback_timer_id: Optional[int] = None
+
+        # Phase 1 Hardening: Registered AT-SPI listeners for cleanup
+        self._registered_listeners: list = []
+
     # ── helpers ──
 
     def _iso_now(self) -> str:
@@ -247,7 +263,35 @@ class AnionContextService:
 
     # ── Snapshot creation ──
 
+    def record_snapshot_debounced(self, app_name: str, window_title: str, text: str, role: str):
+        """Debounced entry point — coalesces rapid AT-SPI events per app."""
+        if not self.enabled or not self.logger:
+            return
+        if self._is_excluded(app_name, window_title):
+            return
+
+        app_key = app_name.lower()
+        with self._debounce_lock:
+            self._debounce_pending[app_key] = (app_name, window_title, text, role)
+            # Cancel any existing debounce timer for this app
+            old_timer = self._debounce_timers.get(app_key)
+            if old_timer is not None:
+                GLib.source_remove(old_timer)
+            # Schedule the actual snapshot after debounce interval
+            timer_id = GLib.timeout_add(self._debounce_interval_ms, self._debounce_fire, app_key)
+            self._debounce_timers[app_key] = timer_id
+
+    def _debounce_fire(self, app_key: str) -> bool:
+        """Called after debounce interval — fires the actual snapshot."""
+        with self._debounce_lock:
+            self._debounce_timers.pop(app_key, None)
+            pending = self._debounce_pending.pop(app_key, None)
+        if pending:
+            self.record_snapshot(*pending)
+        return False  # Don't repeat
+
     def record_snapshot(self, app_name: str, window_title: str, text: str, role: str):
+        t0 = time.monotonic()
         if not self.enabled or not self.logger:
             return
         if self._is_excluded(app_name, window_title):
@@ -292,6 +336,16 @@ class AnionContextService:
             snapshot_id = cur.lastrowid
             self.logger._conn.commit()
 
+        latency_ms = (time.monotonic() - t0) * 1000
+
+        # Emit context.updated observability event
+        self.logger.log_event("system", "context.updated", {
+            "snapshot_id": snapshot_id,
+            "ts": ts,
+            "active_app": app_name,
+            "latency_ms": round(latency_ms, 2),
+        })
+
         self.logger.log_event("system", "ctx.snapshot_created", {
             "snapshot_id": snapshot_id,
             "ts": ts,
@@ -299,7 +353,17 @@ class AnionContextService:
             "snippet_hash": text_hash,
             "linked_file_id": linked_file_id,
         })
-        self.ContextSnapshotCreated(snapshot_id, ts)
+
+        # Signal deduplication: don't emit the same snapshot_id twice
+        if self._last_emitted_snapshot_id != snapshot_id:
+            self._last_emitted_snapshot_id = snapshot_id
+            self.ContextSnapshotCreated(snapshot_id, ts)
+            # Emit signal observability event
+            self.logger.log_event("system", "context.signal_emitted", {
+                "snapshot_id": snapshot_id,
+                "signal": "ContextSnapshotCreated",
+                "latency_ms": round(latency_ms, 2),
+            })
 
     def handle_focus_change(self, app_name: str, window_title: str):
         if not self.enabled or not self.logger:
@@ -440,7 +504,8 @@ def _handle_text_event(acc):
     if role in _TEXT_ROLES and role != 'password text':
         text = _safe_get_text(acc)
         if text and text.strip():
-            service_instance.record_snapshot(app_name, window_title, text, role)
+            # Use debounced entry point for burst coalescing
+            service_instance.record_snapshot_debounced(app_name, window_title, text, role)
 
 
 def on_focus_changed(event):
@@ -485,6 +550,48 @@ def on_selection_changed(event):
 
 
 # ---------------------------------------------------------------------------
+# Fallback polling (when AT-SPI is unavailable or crashes)
+# ---------------------------------------------------------------------------
+import subprocess as _subproc
+
+def _fallback_poll_tick() -> bool:
+    """Fallback: capture active window title via xdotool when AT-SPI is unavailable."""
+    if not service_instance or not service_instance.logger:
+        return True
+    try:
+        result = _subproc.run(
+            ["xdotool", "getactivewindow", "getwindowname"],
+            capture_output=True, text=True, timeout=3,
+        )
+        title = (result.stdout or "").strip()
+        if title:
+            # Extract app name from title heuristically
+            app_name = title.split(" - ")[-1].strip() if " - " in title else "Unknown"
+            service_instance.handle_focus_change(app_name, title)
+            # Record a minimal snapshot
+            service_instance.record_snapshot(app_name, title, title, "fallback_poll")
+    except FileNotFoundError:
+        pass  # xdotool not installed — silent degrade
+    except Exception as e:
+        print(f"[anion-ctx] Fallback poll error: {e}")
+    return True  # keep timer
+
+
+def _start_fallback_polling(svc: 'AnionContextService'):
+    """Switch to polling mode when AT-SPI is unavailable."""
+    if svc._fallback_polling:
+        return
+    svc._fallback_polling = True
+    svc._fallback_timer_id = GLib.timeout_add(5000, _fallback_poll_tick)
+    if svc.logger:
+        svc.logger.log_event("system", "context.fallback_polling", {
+            "reason": "atspi_unavailable",
+            "poll_interval_ms": 5000,
+        })
+    print("[anion-ctx] Switched to fallback polling mode (5s interval).")
+
+
+# ---------------------------------------------------------------------------
 # Background prune timer
 # ---------------------------------------------------------------------------
 def _prune_tick():
@@ -497,6 +604,43 @@ def _prune_tick():
         except Exception as e:
             print(f"[anion-ctx] Prune error: {e}")
     return True  # keep timer running
+
+
+# ---------------------------------------------------------------------------
+# Listener cleanup
+# ---------------------------------------------------------------------------
+def _cleanup_listeners(svc: 'AnionContextService'):
+    """Deregister all AT-SPI listeners to prevent subscription leaks."""
+    if not HAS_PYATSPI:
+        return
+    for handler, event_type in svc._registered_listeners:
+        try:
+            pyatspi.Registry.deregisterEventListener(handler, event_type)
+        except Exception:
+            pass
+    svc._registered_listeners.clear()
+    # Cancel any debounce timers
+    with svc._debounce_lock:
+        for timer_id in svc._debounce_timers.values():
+            try:
+                GLib.source_remove(timer_id)
+            except Exception:
+                pass
+        svc._debounce_timers.clear()
+        svc._debounce_pending.clear()
+    # Cancel fallback timer
+    if svc._fallback_timer_id is not None:
+        try:
+            GLib.source_remove(svc._fallback_timer_id)
+        except Exception:
+            pass
+        svc._fallback_timer_id = None
+
+
+def _register_listener(svc: 'AnionContextService', handler, event_type: str):
+    """Register an AT-SPI listener and track it for cleanup."""
+    pyatspi.Registry.registerEventListener(handler, event_type)
+    svc._registered_listeners.append((handler, event_type))
 
 
 # ---------------------------------------------------------------------------
@@ -521,18 +665,40 @@ def main():
 
     if HAS_PYATSPI:
         try:
-            pyatspi.Registry.registerEventListener(on_focus_changed, "object:state-changed:focused")
-            pyatspi.Registry.registerEventListener(on_text_changed, "object:text-changed:insert")
-            pyatspi.Registry.registerEventListener(on_text_changed, "object:text-changed:delete")
-            pyatspi.Registry.registerEventListener(on_caret_moved, "object:text-caret-moved")
-            pyatspi.Registry.registerEventListener(on_selection_changed, "object:text-selection-changed")
+            _register_listener(service_instance, on_focus_changed, "object:state-changed:focused")
+            _register_listener(service_instance, on_text_changed, "object:text-changed:insert")
+            _register_listener(service_instance, on_text_changed, "object:text-changed:delete")
+            _register_listener(service_instance, on_caret_moved, "object:text-caret-moved")
+            _register_listener(service_instance, on_selection_changed, "object:text-selection-changed")
             print("[anion-ctx] Registered AT-SPI2 listeners (focus, text-changed, caret, selection).")
-            GLib.MainLoop().run()
+
+            loop = GLib.MainLoop()
+            try:
+                loop.run()
+            except KeyboardInterrupt:
+                print("[anion-ctx] Stopping...")
+            finally:
+                _cleanup_listeners(service_instance)
         except Exception as e:
-            print(f"[anion-ctx] Failed to start AT-SPI registry loop: {e}")
+            print(f"[anion-ctx] AT-SPI registration failed: {e}. Switching to fallback polling.")
+            _start_fallback_polling(service_instance)
+            loop = GLib.MainLoop()
+            try:
+                loop.run()
+            except KeyboardInterrupt:
+                print("[anion-ctx] Stopping...")
+            finally:
+                _cleanup_listeners(service_instance)
     else:
-        print("[anion-ctx] WARNING: pyatspi not found. AT-SPI2 text capture is disabled.")
-        GLib.MainLoop().run()
+        print("[anion-ctx] WARNING: pyatspi not found. Using fallback polling.")
+        _start_fallback_polling(service_instance)
+        loop = GLib.MainLoop()
+        try:
+            loop.run()
+        except KeyboardInterrupt:
+            print("[anion-ctx] Stopping...")
+        finally:
+            _cleanup_listeners(service_instance)
 
 
 if __name__ == "__main__":

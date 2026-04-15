@@ -980,6 +980,28 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             })
             return {"ok": True, "data": {"recorded": True}}
 
+        # ── Phase 1 Hardening: Event Feedback ──
+
+        elif op == "event_feedback":
+            event_id = payload.get("event_id")
+            user_action = str(payload.get("user_action") or "").strip()
+            correction_text = str(payload.get("correction_text") or "").strip()
+
+            if event_id is None:
+                return {"ok": False, "error": "event_feedback: event_id is required"}
+
+            try:
+                result = logger.record_feedback(
+                    event_id=int(event_id),
+                    user_action=user_action,
+                    correction_text=correction_text,
+                )
+                return {"ok": True, "data": result}
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+            except Exception as e:
+                return {"ok": False, "error": f"event_feedback failed: {e}"}
+
         # ── Phase 8C: Memory Operations ──
 
         elif op == "memory_facts_list":

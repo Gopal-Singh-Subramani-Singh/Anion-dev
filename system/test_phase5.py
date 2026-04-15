@@ -188,11 +188,11 @@ def test_activate_workspace():
     ws1 = engine.create_workspace("WS 1")
     ws2 = engine.create_workspace("WS 2")
 
-    engine.activate_workspace(ws1["id"])
+    engine.activate_workspace(ws1["id"], force=True)
     active = engine.get_active_workspace()
     assert active["id"] == ws1["id"]
 
-    engine.activate_workspace(ws2["id"])
+    engine.activate_workspace(ws2["id"], force=True)
     active = engine.get_active_workspace()
     assert active["id"] == ws2["id"]
 

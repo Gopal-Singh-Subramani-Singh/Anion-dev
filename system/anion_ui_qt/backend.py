@@ -646,6 +646,8 @@ class SummaryModel(QAbstractListModel):
 
     def clear(self):
         self.set_items([])
+
+class UndoHintModel(QAbstractListModel):
     CommandRole = Qt.UserRole + 1
 
     def __init__(self) -> None:
@@ -671,6 +673,80 @@ class SummaryModel(QAbstractListModel):
 
     def set_items(self, hints: List[str]) -> None:
         items = [UndoHint(command=str(h)) for h in (hints or []) if str(h).strip()]
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+
+# ── Phase 10 Triage Model ──
+
+@dataclass
+class TriageItemRow:
+    item_type: str = ""        # "duplicate", "old_file", "temp_file", "suggestion", "action"
+    path: str = ""
+    message: str = ""
+    size: int = 0
+    detail: str = ""
+    action_id: int = 0
+    group_hash: str = ""
+    status: str = ""
+
+class TriageItemModel(QAbstractListModel):
+    TypeRole     = Qt.UserRole + 1
+    PathRole     = Qt.UserRole + 2
+    MessageRole  = Qt.UserRole + 3
+    SizeRole     = Qt.UserRole + 4
+    DetailRole   = Qt.UserRole + 5
+    ActionIdRole = Qt.UserRole + 6
+    GroupRole    = Qt.UserRole + 7
+    StatusRole   = Qt.UserRole + 8
+
+    def __init__(self):
+        super().__init__()
+        self._items: List[TriageItemRow] = []
+
+    def roleNames(self):
+        return {
+            self.TypeRole:     b"triageType",
+            self.PathRole:     b"triagePath",
+            self.MessageRole:  b"triageMessage",
+            self.SizeRole:     b"triageSize",
+            self.DetailRole:   b"triageDetail",
+            self.ActionIdRole: b"triageActionId",
+            self.GroupRole:    b"triageGroup",
+            self.StatusRole:   b"triageStatus",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        it = self._items[index.row()]
+        if role == self.TypeRole:     return it.item_type
+        if role == self.PathRole:     return it.path
+        if role == self.MessageRole:  return it.message
+        if role == self.SizeRole:     return it.size
+        if role == self.DetailRole:   return it.detail
+        if role == self.ActionIdRole: return it.action_id
+        if role == self.GroupRole:    return it.group_hash
+        if role == self.StatusRole:   return it.status
+        return None
+
+    def set_items(self, rows: List[Dict[str, Any]]):
+        items = []
+        for r in (rows or []):
+            items.append(TriageItemRow(
+                item_type=str(r.get("type") or r.get("item_type") or ""),
+                path=str(r.get("path") or r.get("source_path") or ""),
+                message=str(r.get("message") or ""),
+                size=int(r.get("size") or r.get("waste_bytes") or 0),
+                detail=str(r.get("detail") or r.get("days_unused") or ""),
+                action_id=int(r.get("action_id") or r.get("id") or 0),
+                group_hash=str(r.get("group_hash") or r.get("group") or ""),
+                status=str(r.get("status") or ""),
+            ))
         self.beginResetModel()
         self._items = items
         self.endResetModel()
@@ -1106,6 +1182,8 @@ class AnionBackend(QObject):
     contextSnapshotsChanged = Signal()
     activeWorkspaceInfoChanged = Signal()
     pendingPlanChanged = Signal()
+    # Phase 10 signals
+    triageModelChanged = Signal()
 
 
     def __init__(self, sock_path: str = DEFAULT_SOCK) -> None:
@@ -1147,6 +1225,9 @@ class AnionBackend(QObject):
         self._active_workspace_id = 0
         self._pending_plan_id = ""
         self._pending_plan_data = {}
+
+        # ── Phase 10: Triage model ──
+        self._triage_model = TriageItemModel()
 
         # ── Phase 8A: D-Bus bridge ──
         self._dbus_bridge = DBusBridge() if HAS_DBUS_BRIDGE else None
@@ -4539,4 +4620,103 @@ class AnionBackend(QObject):
             self._set_preview("\n".join(lines))
         def err(msg):
             self.errorToast.emit(f"Snapshot error: {msg}")
+        self._start_worker(fn, done, err)
+
+    # ── Phase 10: Triage Properties & Slots ──
+
+    @Property(QObject, notify=triageModelChanged, constant=False)
+    def triageModel(self):
+        return self._triage_model
+
+    @Slot()
+    def startTriageScan(self) -> None:
+        """Trigger a triage scan via D-Bus bridge."""
+        if not self._dbus_bridge:
+            self.errorToast.emit("D-Bus bridge not available")
+            return
+        def fn():
+            return self._dbus_bridge.start_triage_scan()
+        def done(results):
+            if isinstance(results, list) and results:
+                ok_count = sum(1 for r in results if isinstance(r, dict) and r.get("ok"))
+                self._set_status(f"Triage scan done: {ok_count} paths scanned")
+                # Auto-refresh triage data after scan
+                self.refreshTriageData()
+            else:
+                self._set_status("Triage scan: no results")
+        def err(msg):
+            self.errorToast.emit(f"Triage scan error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot()
+    def refreshTriageData(self) -> None:
+        """Fetch cleanup suggestions and populate the triage model."""
+        if not self._dbus_bridge:
+            return
+        def fn():
+            suggestions = self._dbus_bridge.get_cleanup_suggestions()
+            actions = self._dbus_bridge.list_triage_actions(20, "executed")
+            items = []
+            for s in (suggestions or []):
+                items.append({
+                    "type": s.get("type", "suggestion"),
+                    "message": s.get("message", ""),
+                    "size": (s.get("data") or {}).get("waste_bytes", 0),
+                    "detail": str((s.get("data") or {}).get("count", "")),
+                })
+            for a in (actions or []):
+                items.append({
+                    "type": "action",
+                    "path": a.get("source_path", ""),
+                    "message": f"{a.get('action_type', '')} → {os.path.basename(a.get('source_path', ''))}",
+                    "id": a.get("id", 0),
+                    "status": a.get("status", ""),
+                })
+            return items
+        def done(items):
+            if isinstance(items, list):
+                self._triage_model.set_items(items)
+                self.triageModelChanged.emit()
+        def err(msg):
+            pass  # Silent
+        self._start_worker(fn, done, err)
+
+    @Slot(str, str)
+    def resolveDuplicates(self, group_json: str, strategy: str) -> None:
+        """Resolve a duplicate group via D-Bus."""
+        if not self._dbus_bridge:
+            self.errorToast.emit("D-Bus bridge not available")
+            return
+        def fn():
+            import json as _json
+            group = _json.loads(group_json) if group_json else []
+            return self._dbus_bridge.resolve_duplicates(group, strategy or "keep_newest")
+        def done(result):
+            if isinstance(result, dict):
+                if result.get("ok"):
+                    self._set_status(f"Resolved duplicates: kept {os.path.basename(result.get('kept', ''))}")
+                    self.refreshTriageData()
+                else:
+                    self.errorToast.emit(result.get("error", "Dedup failed"))
+        def err(msg):
+            self.errorToast.emit(f"Dedup error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot(int)
+    def undoTriageAction(self, action_id: int) -> None:
+        """Undo a triage action via D-Bus."""
+        if not self._dbus_bridge:
+            self.errorToast.emit("D-Bus bridge not available")
+            return
+        def fn():
+            return self._dbus_bridge.undo_triage_action(action_id)
+        def done(result):
+            if isinstance(result, dict):
+                if result.get("ok"):
+                    self._set_status(f"Undone action #{action_id}")
+                    self.refreshTriageData()
+                else:
+                    self.errorToast.emit(result.get("error", "Undo failed"))
+        def err(msg):
+            self.errorToast.emit(f"Undo error: {msg}")
         self._start_worker(fn, done, err)

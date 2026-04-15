@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Anion OS – Context Engine MVP • Unified Event Logger (+ Summarizer & Maintenance)
+Anion OS  Context Engine MVP • Unified Event Logger (+ Summarizer & Maintenance)
 
 Single-file, dependency-light Python module that:
 - Logs events to SQLite (primary) with optional JSONL mirroring.
@@ -760,6 +760,94 @@ class EventLogger:
         return deleted
 
     # -------------------------------------------------------------------------
+    # Phase 1 Hardening: Event Feedback
+    # -------------------------------------------------------------------------
+
+    _FEEDBACK_DEDUP_WINDOW_SEC = 30
+    _FEEDBACK_MAX_CORRECTION_LEN = 2000
+
+    def record_feedback(
+        self,
+        event_id: int,
+        user_action: str,
+        correction_text: str = "",
+    ) -> dict:
+        """
+        Record user feedback on an event.
+
+        Validates:
+          - event_id references a real event (referential integrity)
+          - user_action is one of: positive, negative, correction
+          - correction_text is sanitized (stripped, max 2000 chars, no null bytes)
+          - deduplication: same (event_id, user_action) within 30s window is rejected
+
+        Emits: feedback.recorded event on success.
+        Returns: the feedback row as a dict, or raises ValueError on invalid input.
+        """
+        import re as _re
+
+        # --- Validate user_action ---
+        valid_actions = {"positive", "negative", "correction"}
+        user_action = (user_action or "").strip().lower()
+        if user_action not in valid_actions:
+            raise ValueError(f"Invalid user_action: {user_action!r}. Must be one of {valid_actions}")
+
+        # --- Validate event_id references a real event ---
+        event_id = int(event_id)
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute("SELECT id FROM events WHERE id = ?", (event_id,))
+            if not cur.fetchone():
+                raise ValueError(f"event_id {event_id} does not reference a valid event")
+
+        # --- Sanitize correction_text ---
+        correction_text = (correction_text or "").strip()
+        # Remove null bytes and control characters (except newline/tab)
+        correction_text = _re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', correction_text)
+        correction_text = correction_text[:self._FEEDBACK_MAX_CORRECTION_LEN]
+
+        # --- Deduplication: reject same (event_id, user_action) within window ---
+        now = _iso_now()
+        cutoff = (
+            dt.datetime.now(tz=dt.timezone.utc) - dt.timedelta(seconds=self._FEEDBACK_DEDUP_WINDOW_SEC)
+        ).strftime(ISO_FMT)
+
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "SELECT id FROM event_feedback WHERE event_id = ? AND user_action = ? AND created_at >= ?",
+                (event_id, user_action, cutoff),
+            )
+            if cur.fetchone():
+                raise ValueError(f"Duplicate feedback: (event_id={event_id}, action={user_action}) within {self._FEEDBACK_DEDUP_WINDOW_SEC}s window")
+
+            # --- Insert ---
+            cur.execute(
+                """INSERT INTO event_feedback(event_id, user_action, correction_text, created_at)
+                   VALUES (?, ?, ?, ?)""",
+                (event_id, user_action, correction_text, now),
+            )
+            feedback_id = cur.lastrowid
+            self._conn.commit()
+
+        # --- Emit observability event ---
+        self.log_event("system", "feedback.recorded", {
+            "feedback_id": feedback_id,
+            "event_id": event_id,
+            "user_action": user_action,
+            "has_correction": bool(correction_text),
+            "ts": now,
+        })
+
+        return {
+            "id": feedback_id,
+            "event_id": event_id,
+            "user_action": user_action,
+            "correction_text": correction_text,
+            "created_at": now,
+        }
+
+    # -------------------------------------------------------------------------
     # Phase 6: Planner Layer — Goal Steps
     # -------------------------------------------------------------------------
 
@@ -1186,9 +1274,6 @@ class EventLogger:
 
     def backfill_file_summaries(self, model: str = "llama3.2:3b", max_files: int = 50) -> int:
         """Phase 4 semantic FS: Generate AI summaries for indexed files missing them."""
-        import urllib.request
-        _OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
-        
         with self._lock:
             cur = self._conn.cursor()
             cur.execute("SELECT path, text FROM file_vecs WHERE summary = '' LIMIT ?", (max_files,))
@@ -1200,6 +1285,13 @@ class EventLogger:
         updated = 0
         system_prompt = "You are a senior developer. Summarize the purpose of this file in 1 short sentence based on its content. Do not describe the code line-by-line. Focus on intent."
         
+        # Phase 4: Use centralized OllamaGateway
+        try:
+            from anion_ollama import get_gateway
+            gateway = get_gateway()
+        except Exception:
+            gateway = None
+
         for row in rows:
             path, text = row[0], row[1]
             if len(text) > 4000:
@@ -1209,21 +1301,24 @@ class EventLogger:
             summary = "Summary generation failed."
             
             try:
-                body = json.dumps({
-                    "model": model,
-                    "system": system_prompt,
-                    "prompt": prompt,
-                    "stream": False,
-                    "options": {"temperature": 0.1, "num_predict": 50},
-                }).encode("utf-8")
-                req = urllib.request.Request(_OLLAMA_URL, data=body, headers={"Content-Type": "application/json"}, method="POST")
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    raw = json.loads(resp.read().decode("utf-8", errors="replace"))
-                if "response" in raw:
-                    summary = raw["response"].strip()
-                    # Clean up common LLM prefixes
-                    if summary.lower().startswith("this file "):
-                        summary = summary[10].upper() + summary[11:]
+                if gateway:
+                    result = gateway.generate(
+                        prompt=prompt,
+                        model=model,
+                        system_prompt=system_prompt,
+                        options={"temperature": 0.1, "num_predict": 50},
+                        timeout=8,
+                        use_cache=True,
+                    )
+                    if result.ok and not result.fallback_used and result.output:
+                        summary = result.output.strip()
+                        # Clean up common LLM prefixes
+                        if summary.lower().startswith("this file "):
+                            summary = summary[10].upper() + summary[11:]
+                    else:
+                        continue
+                else:
+                    continue
             except Exception as e:
                 print(f"[backfill] Failed for {path}: {e}")
                 continue
@@ -2037,6 +2132,84 @@ class EventLogger:
                         except sqlite3.OperationalError:
                             pass
 
+                    # --- Phase 10 (Triage & Maintenance): triage_scans table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS triage_scans (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          path TEXT NOT NULL,
+                          started_at TEXT NOT NULL,
+                          completed_at TEXT,
+                          files_scanned INTEGER DEFAULT 0,
+                          duplicates_found INTEGER DEFAULT 0,
+                          suggestions_generated INTEGER DEFAULT 0,
+                          status TEXT NOT NULL DEFAULT 'running'
+                                 CHECK(status IN ('running','completed','failed')),
+                          metadata TEXT DEFAULT '{}'
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_scans_path ON triage_scans(path);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_scans_status ON triage_scans(status);")
+
+                    # --- Phase 10 (Triage & Maintenance): triage_file_cache table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS triage_file_cache (
+                          path TEXT PRIMARY KEY,
+                          sha256 TEXT NOT NULL,
+                          phash TEXT DEFAULT '',
+                          size INTEGER NOT NULL,
+                          mtime REAL NOT NULL,
+                          atime REAL DEFAULT 0.0,
+                          file_type TEXT DEFAULT 'unknown',
+                          category TEXT DEFAULT '',
+                          scanned_at TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_cache_sha256 ON triage_file_cache(sha256);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_cache_phash ON triage_file_cache(phash);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_cache_type ON triage_file_cache(file_type);")
+
+                    # --- Phase 10 (Triage & Maintenance): triage_actions table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS triage_actions (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          action_type TEXT NOT NULL
+                                      CHECK(action_type IN ('move','trash','tag','group','link','restore')),
+                          source_path TEXT NOT NULL,
+                          dest_path TEXT DEFAULT '',
+                          metadata TEXT DEFAULT '{}',
+                          status TEXT NOT NULL DEFAULT 'pending'
+                                 CHECK(status IN ('pending','executed','undone','failed')),
+                          created_at TEXT NOT NULL,
+                          executed_at TEXT,
+                          undone_at TEXT
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_actions_status ON triage_actions(status);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_actions_type ON triage_actions(action_type);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_actions_created ON triage_actions(created_at);")
+
+                    # --- Phase 1 Hardening: event_feedback table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS event_feedback (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          event_id INTEGER NOT NULL,
+                          user_action TEXT NOT NULL CHECK(user_action IN ('positive','negative','correction')),
+                          correction_text TEXT DEFAULT '',
+                          created_at TEXT NOT NULL,
+                          FOREIGN KEY(event_id) REFERENCES events(id) ON DELETE CASCADE
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_event_feedback_event ON event_feedback(event_id);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_event_feedback_created ON event_feedback(created_at);")
+
                     self._conn.commit()
                 return
             except sqlite3.OperationalError as e:
@@ -2446,11 +2619,26 @@ def watch_processes(logger: EventLogger, interval: float = 3.0, name_filters: Op
 # ————— Phase 2: Summarizer scaffolding —————
 
 class LocalSummarizer:
-    """Local LLM wrapper using `ollama` if present; otherwise a heuristic fallback."""
+    """Local LLM wrapper using OllamaGateway (Phase 4 hardened); otherwise a heuristic fallback."""
     def __init__(self, model: str = "qwen2.5-coder:3b") -> None:
         self.model = model
 
     def generate(self, prompt: str) -> str:
+        # Phase 4: Route through centralized OllamaGateway
+        try:
+            from anion_ollama import get_gateway
+            gateway = get_gateway()
+            result = gateway.generate(
+                prompt=prompt,
+                model=self.model,
+                timeout=30,
+                use_cache=True,
+            )
+            if result.ok and not result.fallback_used and result.output:
+                return result.output
+        except Exception:
+            pass
+        # Fallback: try CLI directly
         try:
             if shutil.which("ollama"):
                 proc = subprocess.run(
@@ -2459,36 +2647,30 @@ class LocalSummarizer:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     check=False,
+                    timeout=30,
                 )
                 out = proc.stdout.decode("utf-8", errors="ignore").strip()
                 if out:
                     return out
         except Exception:
             pass
-        # Fallback: compress text
+        # Heuristic fallback: compress text
         return "".join([l.strip() for l in textwrap.wrap(prompt.replace(" ", " ")[0:1000], width=100)])
 class Embedder:
+    """Embedding client using OllamaGateway (Phase 4 hardened) with CLI fallback."""
     def __init__(self, model: str = "nomic-embed-text:latest") -> None:
         self.model = model
 
     def _http_embed(self, text: str):
-        import json as _json
-        from urllib import request
-        payload = _json.dumps({"model": self.model, "prompt": text}).encode("utf-8")
-        req = request.Request("http://127.0.0.1:11434/api/embeddings",
-                              data=payload, headers={"Content-Type": "application/json"})
+        """Phase 4: Route through centralized OllamaGateway."""
         try:
-            with request.urlopen(req, timeout=30) as resp:
-                body = resp.read().decode("utf-8", errors="ignore")
-            obj = _json.loads(body)
-            if isinstance(obj, dict):
-                if "embedding" in obj and isinstance(obj["embedding"], list):
-                    return [float(x) for x in obj["embedding"]]
-                if "embeddings" in obj and obj["embeddings"]:
-                    v = obj["embeddings"][0]
-                    if isinstance(v, list): return [float(x) for x in v]
+            from anion_ollama import get_gateway
+            gateway = get_gateway()
+            result = gateway.embed(text=text, model=self.model, timeout=10)
+            if result.ok and result.vector:
+                return result.vector
         except Exception:
-            return None
+            pass
         return None
 
     def _cli_embed(self, text: str):
@@ -2496,7 +2678,8 @@ class Embedder:
             if not shutil.which("ollama"):
                 return None
             proc = subprocess.run(["ollama", "embed", "-m", self.model, text],
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                                  timeout=15)
             out = proc.stdout.decode("utf-8", errors="ignore").strip()
             if not out: return None
             try:

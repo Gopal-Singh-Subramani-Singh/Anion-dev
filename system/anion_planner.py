@@ -377,30 +377,31 @@ def _ollama_decompose(goal_text: str, context: str, model: str) -> Optional[List
     """
     Call Ollama to decompose the goal into steps.
     Returns a list of step dicts or None if Ollama is unavailable / returns bad JSON.
+    Phase 4: Routes through centralized OllamaGateway for timeout/fallback/observability.
     """
     ctx_block = f"\n\nContext (recent system activity):\n{context}\n" if context else ""
     prompt = (
         f"Goal: {goal_text}{ctx_block}\n\n"
         "Produce the step array now."
     )
-    body = json.dumps({
-        "model": model,
-        "system": _DECOMPOSE_SYSTEM,
-        "prompt": prompt,
-        "stream": False,
-        "options": {"temperature": 0.1, "num_predict": 800},
-    }).encode("utf-8")
 
     try:
-        req = urllib.request.Request(
-            _OLLAMA_URL,
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
+        from anion_ollama import get_gateway
+        gateway = get_gateway()
+        result = gateway.generate(
+            prompt=prompt,
+            model=model,
+            system_prompt=_DECOMPOSE_SYSTEM,
+            options={"temperature": 0.1, "num_predict": 800},
+            timeout=20,
+            use_cache=False,  # Goal decomposition is unique per call
         )
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
-        response_text = (raw.get("response") or "").strip()
+
+        if not result.ok or result.fallback_used:
+            print(f"[planner] Ollama decompose unavailable: {result.fallback_reason or result.error}", file=sys.stderr)
+            return None
+
+        response_text = result.output.strip()
         # Strip accidental markdown fences
         response_text = re.sub(r'^```[a-z]*\s*', '', response_text, flags=re.MULTILINE)
         response_text = re.sub(r'```\s*$', '', response_text, flags=re.MULTILINE)

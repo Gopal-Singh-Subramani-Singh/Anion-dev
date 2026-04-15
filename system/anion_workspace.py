@@ -10,10 +10,12 @@ import collections
 import datetime as dt
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
-from typing import Dict, List
+import threading
+from typing import Dict, List, Optional
 
 import gi
 gi.require_version('GLib', '2.0')
@@ -39,6 +41,14 @@ def _hours_ago(hours: int) -> str:
 class WorkspaceEngine:
     """Core workspace operations on the shared SQLite database."""
 
+    # Phase 1 Hardening: Performance safeguards
+    MAX_FILES_PER_CYCLE = 500
+    DETECTION_TIMEOUT_SEC = 10.0
+
+    # Phase 1 Hardening: Noise filter — ignore system/temp/hidden paths
+    _NOISE_PREFIXES = ('/tmp', '/proc', '/sys', '/dev', '/run', '/snap', '/var/tmp')
+    _NOISE_SEGMENTS = {'.cache', '.local', '.config', '__pycache__', 'node_modules', '.git'}
+
     def __init__(self, logger: EventLogger, graph: GraphEngine):
         self.logger = logger
         self.graph = graph
@@ -50,16 +60,55 @@ class WorkspaceEngine:
         self.switch_cooldown_seconds = 300  # 5 minutes
         self.edge_decay_rate = 0.95
 
+        # Phase 1 Hardening: Background detection lock
+        self._detect_lock = threading.Lock()
+
+        # Phase 1 Hardening: origin column migration
+        self._migrate_origin_column()
+
+    # ── Schema Migration ──
+
+    def _migrate_origin_column(self):
+        """Add origin column to workspaces if it doesn't exist."""
+        try:
+            with self.logger._lock:
+                cur = self.logger._conn.cursor()
+                cur.execute("ALTER TABLE workspaces ADD COLUMN origin TEXT DEFAULT 'user'")
+                self.logger._conn.commit()
+        except sqlite3.OperationalError:
+            pass  # Column already exists
+
+    # ── Noise Filtering ──
+
+    def _is_noise_path(self, path: str) -> bool:
+        """Return True if a file path looks like system noise (not real user work)."""
+        if not path:
+            return True
+        for prefix in self._NOISE_PREFIXES:
+            if path.startswith(prefix):
+                return True
+        parts = path.split('/')
+        for seg in parts:
+            if seg in self._NOISE_SEGMENTS:
+                return True
+            # Dotfiles at top level (e.g. ~/.bashrc) are noise for workspace grouping
+            if seg.startswith('.') and len(seg) > 1 and '/' not in seg:
+                # Allow dotfiles inside user project directories
+                pass
+        return False
+
     # ── CRUD ──
 
-    def create_workspace(self, name: str, seed_entities: List[Dict[str, str]] = None) -> Dict:
+    def create_workspace(self, name: str, seed_entities: List[Dict[str, str]] = None,
+                         origin: str = 'user') -> Dict:
         now = _iso_now()
+        origin = origin if origin in ('user', 'auto') else 'user'
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute(
-                """INSERT INTO workspaces(name, created_at, updated_at, last_active_ts, is_active, metadata, active_score, is_pinned, status)
-                   VALUES (?,?,?,?,0,'{}',0.0,0,'active')""",
-                (name, now, now, now)
+                """INSERT INTO workspaces(name, created_at, updated_at, last_active_ts, is_active, metadata, active_score, is_pinned, status, origin)
+                   VALUES (?,?,?,?,0,'{}',0.0,0,'active',?)""",
+                (name, now, now, now, origin)
             )
             ws_id = cur.lastrowid
             if seed_entities:
@@ -75,8 +124,15 @@ class WorkspaceEngine:
                         )
             self.logger._conn.commit()
 
-        self.logger.log_event("system", "workspace.created", {"workspace_id": ws_id, "name": name})
-        return {"id": ws_id, "name": name, "created_at": now, "entities": seed_entities or []}
+        event_name = "workspace.auto_created" if origin == 'auto' else "workspace.created"
+        self.logger.log_event("system", event_name, {
+            "workspace_id": ws_id,
+            "name": name,
+            "origin": origin,
+            "entity_count": len(seed_entities or []),
+            "reasoning": f"Auto-detected cluster of {len(seed_entities or [])} co-occurring entities" if origin == 'auto' else "User-created workspace",
+        })
+        return {"id": ws_id, "name": name, "created_at": now, "origin": origin, "entities": seed_entities or []}
 
     def list_workspaces(self) -> List[Dict]:
         with self.logger._lock:
@@ -350,67 +406,118 @@ class WorkspaceEngine:
     # ── Workspace Detection & Scoring (Clustering) ──
 
     def detect_workspaces(self, hours: int = 24, min_weight: float = 1.0, min_cluster_size: int = 2) -> List[Dict]:
-        """Detect workspace clusters, score active status, prune inactive workspaces."""
+        """Detect workspace clusters, score active status, prune inactive workspaces.
+        
+        Phase 1 Hardening:
+          - Noise filtering (system paths excluded)
+          - File existence verification (race condition safety)
+          - Max files cap per cycle
+          - Timeout enforcement
+          - Idempotency via overlap detection + name match
+        """
         now = time.time()
         if now - self._detect_cache_ts < self._detect_cache_ttl:
             return self.list_workspaces()
 
-        # 1. Decay all active scores
-        self._decay_active_scores()
+        # Acquire detection lock (non-blocking — skip if already running)
+        if not self._detect_lock.acquire(blocking=False):
+            return self.list_workspaces()
 
-        # 2. Cluster new graph items
-        since_ts = _hours_ago(hours)
-        adj = self.graph.get_connected_entities(since_ts=since_ts, min_weight=min_weight)
+        t0 = time.monotonic()
+        try:
+            # 1. Decay all active scores
+            self._decay_active_scores()
 
-        if adj:
-            visited = set()
-            clusters = []
-            for node in adj:
-                if node in visited:
-                    continue
-                component = set()
-                queue = collections.deque([node])
-                while queue:
-                    current = queue.popleft()
-                    if current in visited:
+            # 2. Cluster new graph items
+            since_ts = _hours_ago(hours)
+            adj = self.graph.get_connected_entities(since_ts=since_ts, min_weight=min_weight)
+
+            # Performance safeguard: cap graph nodes
+            if adj and len(adj) > self.MAX_FILES_PER_CYCLE:
+                # Keep only the most connected nodes
+                sorted_nodes = sorted(adj.keys(), key=lambda k: len(adj[k]), reverse=True)
+                truncated = set(sorted_nodes[:self.MAX_FILES_PER_CYCLE])
+                adj = {k: v & truncated for k, v in adj.items() if k in truncated}
+
+            if adj:
+                visited = set()
+                clusters = []
+                for node in adj:
+                    # Timeout check
+                    if time.monotonic() - t0 > self.DETECTION_TIMEOUT_SEC:
+                        print(f"[anion-workspace] Detection timeout after {self.DETECTION_TIMEOUT_SEC}s")
+                        self.logger.log_event("system", "workspace.detection_timeout", {
+                            "elapsed_sec": round(time.monotonic() - t0, 2),
+                            "nodes_processed": len(visited),
+                        })
+                        break
+
+                    if node in visited:
                         continue
-                    visited.add(current)
-                    component.add(current)
-                    for neighbor in adj.get(current, set()):
-                        if neighbor not in visited:
-                            queue.append(neighbor)
-                if len(component) >= min_cluster_size:
-                    clusters.append(component)
+                    component = set()
+                    queue = collections.deque([node])
+                    while queue:
+                        current = queue.popleft()
+                        if current in visited:
+                            continue
+                        visited.add(current)
+                        component.add(current)
+                        for neighbor in adj.get(current, set()):
+                            if neighbor not in visited:
+                                queue.append(neighbor)
+                    if len(component) >= min_cluster_size:
+                        clusters.append(component)
 
-            for cluster in clusters:
-                entity_ids = []
-                seed_entities = []
-                for key in cluster:
-                    parts = key.split(":", 1)
-                    if len(parts) == 2:
-                        etype, eid = parts
-                        entity_ids.append(eid)
-                        seed_entities.append({"entity_id": eid, "entity_type": etype, "score": 1.0})
+                for cluster in clusters:
+                    entity_ids = []
+                    seed_entities = []
+                    for key in cluster:
+                        parts = key.split(":", 1)
+                        if len(parts) == 2:
+                            etype, eid = parts
+                            # Phase 1 Hardening: Noise filtering
+                            if etype == 'file' and self._is_noise_path(eid):
+                                continue
+                            # Phase 1 Hardening: Race condition — verify file still exists
+                            if etype == 'file' and not os.path.exists(eid):
+                                continue
+                            entity_ids.append(eid)
+                            seed_entities.append({"entity_id": eid, "entity_type": etype, "score": 1.0})
 
-                overlap_id = self._get_overlapping_workspace(seed_entities)
-                if overlap_id:
-                    # Increment active score for overlapped workspace instead of recreating
-                    self._increment_workspace_score(overlap_id, 1.0)
-                    # Add unmapped entities
-                    for ent in seed_entities:
-                        self.add_to_workspace(overlap_id, ent['entity_id'], ent['entity_type'], 0.1)
-                else:
-                    name = self.auto_name(entity_ids)
-                    ws = self.create_workspace(name, seed_entities)
-                    self._increment_workspace_score(ws['id'], 5.0)  # Initial boost
+                    # Skip clusters that became too small after filtering
+                    if len(seed_entities) < min_cluster_size:
+                        continue
 
-        # 3. Attempt to strictly set active workspace based on max active_score
-        self._evaluate_active_switch()
+                    overlap_id = self._get_overlapping_workspace(seed_entities)
+                    if overlap_id:
+                        # Increment active score for overlapped workspace instead of recreating
+                        self._increment_workspace_score(overlap_id, 1.0)
+                        # Add unmapped entities (handle IntegrityError gracefully)
+                        for ent in seed_entities:
+                            try:
+                                self.add_to_workspace(overlap_id, ent['entity_id'], ent['entity_type'], 0.1)
+                            except (sqlite3.IntegrityError, Exception):
+                                pass
+                    else:
+                        # Phase 1 Hardening: Also check name-based idempotency
+                        proposed_name = self.auto_name(entity_ids)
+                        existing_id = self.workspace_exists_locally(proposed_name, entity_ids)
+                        if existing_id:
+                            self._increment_workspace_score(existing_id, 1.0)
+                        else:
+                            ws = self.create_workspace(proposed_name, seed_entities, origin='auto')
+                            self._increment_workspace_score(ws['id'], 5.0)  # Initial boost
 
-        # 4. Final Archival
-        self._archive_inactive()
+            # 3. Attempt to strictly set active workspace based on max active_score
+            self._evaluate_active_switch()
 
-        self._detect_cache_ts = now
+            # 4. Final Archival
+            self._archive_inactive()
+
+            self._detect_cache_ts = now
+        finally:
+            self._detect_lock.release()
+
         return self.list_workspaces()
 
     def _decay_active_scores(self):
@@ -468,6 +575,57 @@ class WorkspaceEngine:
             if overlap / max(len(new_ids), len(existing_ids)) > threshold:
                 return ws["id"]
         return 0
+
+    # ── Phase 1 Hardening: Undo Safety ──
+
+    def revert_auto_workspace(self, ws_id: int) -> Dict:
+        """
+        Revert (fully delete) an auto-created workspace.
+        Only works on workspaces with origin='auto'.
+        User-created workspaces are protected.
+        
+        Returns: {"reverted": True/False, "reason": str}
+        """
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute("SELECT id, name, origin FROM workspaces WHERE id = ?", (ws_id,))
+            row = cur.fetchone()
+
+        if not row:
+            return {"reverted": False, "reason": "Workspace not found"}
+
+        ws_name = row[1] if hasattr(row, '__getitem__') else row['name']
+        ws_origin = row[2] if hasattr(row, '__getitem__') else row['origin']
+
+        # Safely handle missing origin column (pre-migration workspaces)
+        if ws_origin is None:
+            ws_origin = 'user'
+
+        if ws_origin != 'auto':
+            return {"reverted": False, "reason": f"Cannot revert user-created workspace (origin={ws_origin})"}
+
+        # Collect entity info for the event before deleting
+        entities = []
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute("SELECT entity_id, entity_type FROM workspace_entities WHERE workspace_id = ?", (ws_id,))
+            entities = [(r[0], r[1]) for r in cur.fetchall()]
+
+            # Delete entities, activity, then workspace
+            cur.execute("DELETE FROM workspace_entities WHERE workspace_id = ?", (ws_id,))
+            cur.execute("DELETE FROM workspace_activity WHERE workspace_id = ?", (ws_id,))
+            cur.execute("DELETE FROM workspaces WHERE id = ?", (ws_id,))
+            self.logger._conn.commit()
+
+        # Emit observability event
+        self.logger.log_event("system", "workspace.auto_reverted", {
+            "workspace_id": ws_id,
+            "name": ws_name,
+            "entities_removed": len(entities),
+            "reasoning": f"User reverted auto-created workspace '{ws_name}' with {len(entities)} entities",
+        })
+
+        return {"reverted": True, "workspace_id": ws_id, "name": ws_name, "entities_removed": len(entities)}
 
     # ── Phase 9: Enhanced Remote Workspace Methods ──
 
@@ -814,11 +972,18 @@ class AnionWorkspaceService:
 
 
 def _detect_tick(engine: WorkspaceEngine) -> bool:
-    """Periodically run workspace detection."""
-    try:
-        engine.detect_workspaces()
-    except Exception as e:
-        print(f"[anion-workspace] Detection error: {e}")
+    """Periodically run workspace detection in a background thread with timeout."""
+    def _run():
+        try:
+            engine.detect_workspaces()
+        except Exception as e:
+            print(f"[anion-workspace] Detection error: {e}")
+
+    t = threading.Thread(target=_run, daemon=True, name="anion-ws-detect")
+    t.start()
+    t.join(timeout=engine.DETECTION_TIMEOUT_SEC + 2)  # Allow extra margin
+    if t.is_alive():
+        print(f"[anion-workspace] Detection thread exceeded timeout, will be cleaned up.")
     return True
 
 
@@ -839,7 +1004,7 @@ def main():
     logger.log_event("system", "workspace.started", {})
     print("[anion-workspace] D-Bus service org.anion.v1.Workspace started.")
 
-    # Run detection every 60 seconds internally
+    # Run detection every 60 seconds internally (in background thread)
     GLib.timeout_add(60_000, _detect_tick, engine)
 
     loop = GLib.MainLoop()

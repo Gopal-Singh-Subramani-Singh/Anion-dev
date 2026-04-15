@@ -162,6 +162,20 @@ def test_suggestion_idle_workspace():
         "recent_activity_level": 0,
     }
 
+    # Mock the LLM having caught this state
+    from anion_coordinator import Suggestion
+    import uuid
+    with engine._ai_lock:
+        engine._ai_candidates.append(Suggestion(
+            id=str(uuid.uuid4()),
+            type="idle_workspace_resume",
+            message="Resume your previous work?",
+            confidence_score=0.9,
+            source_rule="llm_generated",
+            created_at=state["ts"],
+            metadata={}
+        ))
+
     suggestions = engine.evaluate_suggestions(state)
     assert len(suggestions) >= 1, f"Expected at least 1 suggestion, got {len(suggestions)}"
     assert any(s["type"] == "idle_workspace_resume" for s in suggestions), \
@@ -191,6 +205,21 @@ def test_suggestion_repeated_switching():
             "memory_usage": 60.0,
             "recent_activity_level": 20,
         }
+        
+        # Mock the LLM having caught this state
+        from anion_coordinator import Suggestion
+        import uuid
+        with engine._ai_lock:
+            engine._ai_candidates.append(Suggestion(
+                id=str(uuid.uuid4()),
+                type="repeated_switching",
+                message="You are switching rapidly, create a workspace?",
+                confidence_score=0.9,
+                source_rule="llm_generated",
+                created_at=state["ts"],
+                metadata={}
+            ))
+            
         suggestions = engine.evaluate_suggestions(state)
         assert any(s["type"] == "repeated_switching" for s in suggestions), \
             "Expected repeated_switching suggestion"

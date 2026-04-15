@@ -55,6 +55,11 @@ SUGGESTION_TYPES = (
     "remote_workspace_available",
     "repeated_switching",
     "idle_workspace_resume",
+    # Phase 10: Triage & Maintenance
+    "duplicate_cleanup",
+    "organize_files",
+    "old_file_cleanup",
+    "snapshot_before_cleanup",
 )
 
 
@@ -241,6 +246,11 @@ class CoordinatorEngine:
         "suggest_cleanup": 3600,
         "open_related_files": 600,
         "remote_workspace_available": 300,
+        # Phase 10: Triage & Maintenance
+        "duplicate_cleanup": 7200,
+        "organize_files": 7200,
+        "old_file_cleanup": 7200,
+        "snapshot_before_cleanup": 3600,
     }
 
     def __init__(self, logger: EventLogger, bus, max_visible: int = 8):
@@ -434,6 +444,10 @@ class CoordinatorEngine:
         cross_device = self._generate_cross_device_suggestions(state)
         candidates.extend(cross_device)
 
+        # ── Phase 10: Triage & maintenance suggestions ──
+        triage_suggestions = self._generate_triage_suggestions(state)
+        candidates.extend(triage_suggestions)
+
         # ── Score all candidates ──
         for s in candidates:
             s.confidence_score = self._scorer.score(
@@ -553,6 +567,44 @@ class CoordinatorEngine:
         except Exception:
             pass
         return None
+
+    def _generate_triage_suggestions(self, state: Dict) -> List[Suggestion]:
+        """Phase 10: Generate triage-based suggestions by querying the Triage service."""
+        suggestions = []
+        try:
+            triage_srv = self.bus.get("org.anion.v1.Triage")
+            raw = triage_srv.GetCleanupSuggestions("[]")
+            triage_data = json.loads(raw) if raw else []
+            for item in triage_data:
+                if not isinstance(item, dict):
+                    continue
+                stype = item.get("type", "organize_files")
+                msg = item.get("message", "Triage suggestion")
+                suggestions.append(Suggestion(
+                    id=str(uuid.uuid4()),
+                    type=stype,
+                    message=msg,
+                    confidence_score=0.5,
+                    source_rule="triage_engine",
+                    created_at=_iso_now(),
+                    metadata=item.get("data", {}),
+                ))
+
+                # If duplicates found, also suggest snapshot
+                if stype == "duplicate_cleanup":
+                    suggestions.append(Suggestion(
+                        id=str(uuid.uuid4()),
+                        type="snapshot_before_cleanup",
+                        message="Create a snapshot before cleaning up duplicates",
+                        confidence_score=0.4,
+                        source_rule="triage_safety",
+                        created_at=_iso_now(),
+                        metadata={"reason": "pre_cleanup_safety"},
+                    ))
+        except Exception:
+            # Triage service not available — silently skip
+            pass
+        return suggestions
 
     def _filter_suggestions(self, candidates: List[Suggestion]) -> List[Suggestion]:
         """Apply cooldown, dedup, and min-score filter."""

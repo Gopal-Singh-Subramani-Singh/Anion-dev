@@ -40,6 +40,7 @@ SERVICES = {
     "coordinator": "org.anion.v1.Coordinator",
     "memory":      "org.anion.v1.Memory",
     "clipboard_sync": "org.anion.v1.ClipboardSync",
+    "triage":      "org.anion.v1.Triage",
 }
 
 
@@ -622,5 +623,132 @@ class DBusBridge:
             return proxy.SetDeviceSyncCategories(device_id, categories_json)
         except Exception:
             self._invalidate("devices")
+            return False
+
+    # ─── Phase 10: Triage & Maintenance ───
+
+    def start_triage_scan(self, paths: List[str] = None) -> List[Dict]:
+        proxy = self._get_proxy("triage")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.StartScan(json.dumps(paths or []))
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else [result]
+        except Exception:
+            self._invalidate("triage")
+            return []
+
+    def get_duplicates(self, paths: List[str] = None) -> Dict:
+        proxy = self._get_proxy("triage")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetDuplicates(json.dumps(paths or []))
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("triage")
+            return {}
+
+    def get_near_duplicates(self, paths: List[str] = None) -> List:
+        proxy = self._get_proxy("triage")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.GetNearDuplicates(json.dumps(paths or []))
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("triage")
+            return []
+
+    def get_cleanup_suggestions(self, paths: List[str] = None) -> List[Dict]:
+        proxy = self._get_proxy("triage")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.GetCleanupSuggestions(json.dumps(paths or []))
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("triage")
+            return []
+
+    def resolve_duplicates(self, group: List[str], strategy: str = "keep_newest") -> Dict:
+        proxy = self._get_proxy("triage")
+        if not proxy:
+            return {"error": "Triage service unavailable"}
+        try:
+            raw = proxy.ResolveDuplicates(json.dumps(group), strategy)
+            return self._safe_json(raw)
+        except Exception as e:
+            self._invalidate("triage")
+            return {"error": str(e)}
+
+    def list_trash(self, days: int = 30) -> List[Dict]:
+        proxy = self._get_proxy("triage")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.ListTrash(days)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("triage")
+            return []
+
+    def restore_from_trash(self, action_id: int) -> Dict:
+        proxy = self._get_proxy("triage")
+        if not proxy:
+            return {"error": "Triage service unavailable"}
+        try:
+            raw = proxy.RestoreFromTrash(action_id)
+            return self._safe_json(raw)
+        except Exception as e:
+            self._invalidate("triage")
+            return {"error": str(e)}
+
+    def undo_triage_action(self, action_id: int) -> Dict:
+        proxy = self._get_proxy("triage")
+        if not proxy:
+            return {"error": "Triage service unavailable"}
+        try:
+            raw = proxy.UndoAction(action_id)
+            return self._safe_json(raw)
+        except Exception as e:
+            self._invalidate("triage")
+            return {"error": str(e)}
+
+    def list_triage_actions(self, limit: int = 50, status: str = "") -> List[Dict]:
+        proxy = self._get_proxy("triage")
+        if not proxy:
+            return []
+        try:
+            raw = proxy.ListActions(limit, status)
+            result = self._safe_json(raw)
+            return result if isinstance(result, list) else []
+        except Exception:
+            self._invalidate("triage")
+            return []
+
+    def get_triage_config(self) -> Dict:
+        proxy = self._get_proxy("triage")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetConfig()
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("triage")
+            return {}
+
+    def set_triage_config(self, config: Dict) -> bool:
+        proxy = self._get_proxy("triage")
+        if not proxy:
+            return False
+        try:
+            return proxy.SetConfig(json.dumps(config))
+        except Exception:
+            self._invalidate("triage")
             return False
 

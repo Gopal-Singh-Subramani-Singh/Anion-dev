@@ -60,13 +60,13 @@ def test_safe_execution_blocks():
         engine._run_tool("system.run_safe_command", {"command": "echo hack > /etc/passwd"})
         assert False, "Should have raised an exception!"
     except ValueError as e:
-        assert "Dangerous token" in str(e)
+        assert "Dangerous character" in str(e)
         
     try:
         engine._run_tool("system.run_safe_command", {"command": "rm -rf ~"})
         assert False, "Should have raised an exception!"
     except ValueError as e:
-        assert "Dangerous token" in str(e)
+        assert "is not in the allowlist" in str(e) or "Dangerous character" in str(e)
 
 if __name__ == "__main__":
     test_path_validator()

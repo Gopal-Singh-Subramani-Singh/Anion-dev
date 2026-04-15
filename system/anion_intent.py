@@ -15,7 +15,8 @@ from gi.repository import GLib
 from pydbus import SessionBus
 from pydbus.generic import signal
 
-from anion_exec import ExecutionEngine
+import time
+from anion_exec import ExecutionEngine, ConfidenceRouter
 
 import sqlite3
 import shlex
@@ -30,7 +31,7 @@ DB_PATH = os.path.expanduser("~/.anion_intents.db")
 SYSTEM_PROMPT = """You are Anion OS Intent Planner. Given a user query, you must Output a valid JSON plan matching this exact schema:
 {
   "intent": "Short summary of the user's intent",
-  "intent_class": "one of: filesystem, search, system, open, status",
+  "intent_class": "one of: filesystem, search, system, open, status, triage",
   "steps": [
     {
       "tool": "Tool name",
@@ -48,6 +49,11 @@ Available Tools:
 - snapshot.create(path: string)
 - snapshot.restore(snapshot_id: integer)
 - snapshot.list(path: string)
+- triage.start_scan(paths: string)
+- triage.move_to_trash(path: string)
+- triage.resolve_duplicates(group_hash: string, strategy: string)
+- triage.restore_from_trash(action_id: integer)
+- triage.undo_action(action_id: integer)
 
 Output ONLY the raw JSON, no markdown, no other text.
 """
@@ -74,6 +80,18 @@ class AnionIntentService:
         </method>
         <method name='GetPlanStatus'>
           <arg type='s' name='plan_id' direction='in'/>
+          <arg type='s' name='result' direction='out'/>
+        </method>
+        <method name='ExplainAction'>
+          <arg type='s' name='action_id' direction='in'/>
+          <arg type='s' name='result' direction='out'/>
+        </method>
+        <method name='RollbackAction'>
+          <arg type='s' name='action_id' direction='in'/>
+          <arg type='s' name='result' direction='out'/>
+        </method>
+        <method name='GetProcessContext'>
+          <arg type='i' name='pid' direction='in'/>
           <arg type='s' name='result' direction='out'/>
         </method>
         <signal name='PlanCreated'>
@@ -141,11 +159,11 @@ class AnionIntentService:
                 "intent_class": "status",
                 "steps": [{"tool": "system.run_safe_command", "args": {"command": "uptime"}}]
             }
-        elif ("folder" in lq or "directory" in lq) and "test_folder" in lq:
+        elif ("folder" in lq or "directory" in lq) and ("test_folder" in lq or "test_persist" in lq):
             return {
                 "intent": "Create a new folder (Hardcoded)",
                 "intent_class": "filesystem",
-                "steps": [{"tool": "fs.create_dir", "args": {"path": "/home/anion/test_folder"}}]
+                "steps": [{"tool": "fs.create_dir", "args": {"path": "/home/aniondev/test_folder"}}]
             }
 
         # Phase 6: Snapshot/revert intent routes
@@ -177,33 +195,75 @@ class AnionIntentService:
                 "steps": [{"tool": "snapshot.create", "args": {"path": target}}]
             }
 
-        prompt = f"Context:\n{context_text}\n\nSearch Results:\n{search_text}\n\nUser Query: {query}"
-        
-        body = json.dumps({
-            "model": DEFAULT_MODEL,
-            "system": SYSTEM_PROMPT,
-            "prompt": prompt,
-            "stream": False,
-            "options": {"temperature": 0.1}
-        }).encode("utf-8")
+        # Phase 10: Triage & cleanup intent routes
+        elif any(kw in lq for kw in ("clean up", "cleanup", "remove duplicates", "find duplicates", "dedup")):
+            import re as _re
+            path_match = _re.search(r'(?:clean|cleanup|duplicates?)\s+(?:in\s+|of\s+)?[\'"]?([/~][^\s\'"]+)', lq)
+            target = path_match.group(1) if path_match else "~/Downloads"
+            return {
+                "intent": f"Scan and clean up {target} (Hardcoded)",
+                "intent_class": "triage",
+                "steps": [
+                    {"tool": "triage.start_scan", "args": {"paths": target}},
+                ]
+            }
 
+        elif any(kw in lq for kw in ("organize files", "sort files", "group files", "tidy up")):
+            import re as _re
+            path_match = _re.search(r'(?:organize|sort|group|tidy)\s+(?:files?\s+)?(?:in\s+)?[\'"]?([/~][^\s\'"]+)', lq)
+            target = path_match.group(1) if path_match else "~/Downloads"
+            return {
+                "intent": f"Organize files in {target} (Hardcoded)",
+                "intent_class": "triage",
+                "steps": [
+                    {"tool": "triage.start_scan", "args": {"paths": target}},
+                ]
+            }
+
+        elif "undo" in lq and any(kw in lq for kw in ("triage", "cleanup", "trash", "last action")):
+            return {
+                "intent": "Undo last triage action (Hardcoded)",
+                "intent_class": "triage",
+                "steps": [
+                    {"tool": "triage.undo_action", "args": {"action_id": 0}},
+                ]
+            }
+
+        prompt = f"Context:\n{context_text}\n\nSearch Results:\n{search_text}\n\nUser Query: {query}"
+
+        # Phase 4: Route through centralized OllamaGateway
         try:
-            req = urllib.request.Request(OLLAMA_URL, data=body, headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=600) as resp:
-                raw_resp = json.loads(resp.read().decode("utf-8"))
-            content = raw_resp.get("response", "").strip()
-            
+            from anion_ollama import get_gateway
+            gateway = get_gateway(self.event_logger)
+            result = gateway.generate(
+                prompt=prompt,
+                model=DEFAULT_MODEL,
+                system_prompt=SYSTEM_PROMPT,
+                options={"temperature": 0.1},
+                timeout=30,  # Phase 4: bounded timeout (was 600s)
+                use_cache=False,  # Plans should not be cached — each query is unique
+            )
+
+            if not result.ok or result.fallback_used:
+                logger.warning(f"LLM generation unavailable (reason={result.fallback_reason or result.error}). Returning empty fallback plan.")
+                return {"intent": "Failed to create plan (AI unavailable)", "intent_class": "unknown", "steps": []}
+
+            content = result.output.strip()
+
             import re
             # Simple json extraction
             match = re.search(r"\{.*\}", content, re.DOTALL)
             if match:
                 content = match.group(0)
-            
+
             plan_data = json.loads(content)
             # basic validation
             if "intent" not in plan_data or "steps" not in plan_data:
                 raise ValueError("Invalid schema returned by LLM")
             return plan_data
+        except json.JSONDecodeError as e:
+            logger.error(f"LLM returned invalid JSON: {e}. Returning empty fallback.")
+            return {"intent": "Failed to create plan (invalid LLM output)", "intent_class": "unknown", "steps": []}
         except Exception as e:
             logger.error(f"Ollama generation failed: {e}. Returning empty fallback.")
             return {"intent": "Failed to create plan", "intent_class": "unknown", "steps": []}
@@ -293,10 +353,22 @@ class AnionIntentService:
         
         plan_id = str(uuid.uuid4())
         steps = plan_data.get("steps", [])
-        # Initialize step status
+        
+        # Calculate confidence and initialize step status
+        plan_confidence = 1.0
         for s in steps:
             s["status"] = "pending"
             s["output"] = ""
+            tool = s.get("tool", "")
+            args = s.get("args", {})
+            conf = ConfidenceRouter.compute_confidence(tool, args)
+            plan_confidence = min(plan_confidence, conf)
+
+        if not steps:
+            plan_confidence = 0.0
+
+        routing_mode = ConfidenceRouter.route(plan_confidence)
+        approved = (routing_mode == "auto")
 
         plan_record = {
             "id": plan_id,
@@ -304,17 +376,24 @@ class AnionIntentService:
             "intent": plan_data.get("intent", ""),
             "intent_class": plan_data.get("intent_class", "unknown"),
             "steps": steps,
-            "status": "CREATED",
-            "approved": False
+            "status": "APPROVED" if approved else "CREATED",
+            "approved": approved
         }
         
         cur = self.conn.cursor()
         cur.execute("INSERT INTO plans (id, query, intent, intent_class, steps_json, status, approved) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (plan_id, query, plan_record["intent"], plan_record["intent_class"], json.dumps(steps), "CREATED", False))
+                    (plan_id, query, plan_record["intent"], plan_record["intent_class"], json.dumps(steps), plan_record["status"], approved))
         self.conn.commit()
         
         if self.event_logger:
             self.event_logger.log_event("system", "intent.plan_created", {"plan_id": plan_id, "query": query})
+            self.event_logger.log_event("system", "intent.plan_routed", {
+                "plan_id": plan_id,
+                "confidence": plan_confidence,
+                "routing_mode": routing_mode
+            })
+            if approved:
+                self.event_logger.log_event("system", "intent.plan_approved", {"plan_id": plan_id, "reason": "auto_routed"})
             
         GLib.idle_add(self.PlanCreated, plan_id, query)
         
@@ -356,6 +435,9 @@ class AnionIntentService:
         cancel_event = threading.Event()
         self.active_executions[plan_id] = cancel_event
         
+        start_time = time.time()
+        if self.event_logger:
+            self.event_logger.log_event("system", "intent.execution_started", {"plan_id": plan_id})
         GLib.idle_add(self.ExecutionStarted, plan_id)
         
         def execution_callback(status, steps_final):
@@ -364,6 +446,13 @@ class AnionIntentService:
                         (status, json.dumps(steps_final), plan_id))
             self.conn.commit()
             self.active_executions.pop(plan_id, None)
+            latency_ms = int((time.time() - start_time) * 1000)
+            if self.event_logger:
+                self.event_logger.log_event("system", "intent.execution_finished", {
+                    "plan_id": plan_id,
+                    "status": status,
+                    "latency_ms": latency_ms
+                })
             GLib.idle_add(self.ExecutionFinished, plan_id, status)
 
         self.executor.execute_plan(plan, execution_callback, cancel_event)
@@ -384,6 +473,47 @@ class AnionIntentService:
             d["steps"] = json.loads(d["steps_json"])
             return json.dumps(d)
         return "{}"
+
+    def ExplainAction(self, action_id: str) -> str:
+        try:
+            if self.event_logger:
+                self.event_logger.log_event("system", "explain.requested", {"action_id": action_id})
+            res = self.executor.explain_action(action_id)
+            return json.dumps(res)
+        except Exception as e:
+            if self.event_logger:
+                self.event_logger.log_event("system", "intent.service_error", {"method": "ExplainAction", "reason": str(e)})
+                self.event_logger.log_event("system", "explain.error", {"action_id": action_id, "error": str(e)})
+            return json.dumps({"status": "not_found", "error": str(e), "incomplete": True})
+
+    def RollbackAction(self, action_id: str) -> str:
+        try:
+            if self.event_logger:
+                self.event_logger.log_event("system", "rollback.requested", {"action_id": action_id})
+            res = self.executor.rollback_action(action_id)
+            if self.event_logger and res.get("ok"):
+                self.event_logger.log_event("system", "rollback.completed", {"action_id": action_id, "result": res.get("result", "")})
+            elif self.event_logger:
+                self.event_logger.log_event("system", "rollback.failed", {"action_id": action_id, "error": res.get("error", "Unknown error")})
+            return json.dumps(res)
+        except Exception as e:
+            if self.event_logger:
+                self.event_logger.log_event("system", "intent.service_error", {"method": "RollbackAction", "reason": str(e)})
+                self.event_logger.log_event("system", "rollback.failed", {"action_id": action_id, "error": str(e)})
+            return json.dumps({"ok": False, "error": str(e)})
+
+    def GetProcessContext(self, pid: int) -> str:
+        try:
+            if self.event_logger:
+                self.event_logger.log_event("system", "process.context_requested", {"pid": pid})
+            res = self.executor.get_process_context(pid)
+            if not res.get("found"):
+                return json.dumps({"status": "not_found", "pid": pid, "found": False})
+            return json.dumps(res)
+        except Exception as e:
+            if self.event_logger:
+                self.event_logger.log_event("system", "intent.service_error", {"method": "GetProcessContext", "reason": str(e)})
+            return json.dumps({"status": "error", "error": str(e), "found": False})
 
 
 def main():

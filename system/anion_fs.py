@@ -781,20 +781,21 @@ def semantic_diff(old_path: str, new_path: str, model: str = "llama3.2:3b") -> D
     user_prompt = f"Changes:\n```diff\n{prompt_diff}\n```\nSummarize the purpose of this change."
 
     summary = "Diff generated (Ollama unavailable)."
+    # Phase 4: Route through centralized OllamaGateway
     try:
-        body = json.dumps({
-            "model": model,
-            "system": system_prompt,
-            "prompt": user_prompt,
-            "stream": False,
-            "options": {"temperature": 0.1, "num_predict": 100},
-        }).encode("utf-8")
-        req = urllib.request.Request(_OLLAMA_URL, data=body, headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
-        if "response" in raw:
-            summary = raw["response"].strip()
+        from anion_ollama import get_gateway
+        gateway = get_gateway()
+        result = gateway.generate(
+            prompt=user_prompt,
+            model=model,
+            system_prompt=system_prompt,
+            options={"temperature": 0.1, "num_predict": 100},
+            timeout=10,
+            use_cache=True,
+        )
+        if result.ok and not result.fallback_used and result.output:
+            summary = result.output.strip()
     except Exception:
-        pass # fallback to basic string
+        pass  # fallback to basic string
 
     return {"ok": True, "data": {"diff": diff_text[:10000], "summary": summary}}

@@ -3,11 +3,15 @@ import json
 import os
 import time
 import sys
+import pytest
 from pydbus import SessionBus
 
 def test_persistence_and_steps():
     bus = SessionBus()
-    intent_srv = bus.get("org.anion.v1.Intent")
+    try:
+        intent_srv = bus.get("org.anion.v1.Intent")
+    except Exception:
+        pytest.skip("org.anion.v1.Intent service is not running.")
     
     print("Testing CreatePlan (Persistence)...")
     res = intent_srv.CreatePlan("create a folder called test_persist")
@@ -40,7 +44,10 @@ def test_persistence_and_steps():
 
 def test_command_safety():
     bus = SessionBus()
-    intent_srv = bus.get("org.anion.v1.Intent")
+    try:
+        intent_srv = bus.get("org.anion.v1.Intent")
+    except Exception:
+        pytest.skip("org.anion.v1.Intent service is not running.")
     
     print("Testing Command Safety (Allowlist/Shlex)...")
     # This query will trigger a deterministic fallback in my logic for testing if needed, 
