@@ -37,8 +37,20 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 # ... (near your other imports)
 import fnmatch
-from watchdog.observers import Observer
-from watchdog.events import FileSystemEventHandler
+try:
+    from watchdog.observers import Observer
+    from watchdog.events import FileSystemEventHandler
+except ImportError:
+    # Auto-discovery of the local virtual environment
+    import sys, os
+    _venv_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".venv", "bin", "python3")
+    if os.path.exists(_venv_py) and sys.executable != _venv_py:
+        print(f"[env] watchdog not found in system python; re-executing with {_venv_py}...")
+        os.execv(_venv_py, [_venv_py] + sys.argv)
+    else:
+        print("Error: watchdog not found and local .venv not detected.", file=sys.stderr)
+        print("Please run: pip install watchdog", file=sys.stderr)
+        sys.exit(1)
 import shutil
 import subprocess
 import textwrap
