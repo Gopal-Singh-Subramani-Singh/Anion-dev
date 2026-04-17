@@ -265,7 +265,7 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
     TOP_DIRS_N = 8
     top_dirs_counter: Dict[str, int] = {}
     signals: List[str] = []
-    EXCLUDE_DIRS = {".git", ".venv", "__pycache__", ".mypy_cache", ".pytest_cache", "node_modules", "dist", "build"}
+    EXCLUDE_DIRS = {".git", ".venv", "__pycache__", ".mypy_cache", ".pytest_cache", "node_modules", "dist", "build", ".anion", "trash", "snapshots", ".anion_trash"}
     EXCLUDE_EXTS = {".pyc", ".pyo", ".so", ".o", ".a", ".bin"}
     t0 = time.time()
     by_role: Dict[str, int] = {}
@@ -277,6 +277,15 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
     RECENT_N = 12
     def _exists(root: str, name: str) -> bool:
         return os.path.exists(os.path.join(root, name))
+
+    # Phase 8 Resource Scaling
+    try:
+        from anion_resource_monitor import ResourceMonitor
+        rm = ResourceMonitor()
+        if rm.is_critical():
+            max_seconds = min(0.4, max_seconds)
+    except Exception:
+        pass
 
 
     for sig in ["README.md","README.txt","DAEMON_API.md","pyproject.toml","requirements.txt","setup.py","package.json","tsconfig.json",".git",".gitignore"]:
@@ -453,14 +462,11 @@ def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[
         if m in ("keyword", "name"):
             rows = logger.search_files_keyword(q, k=k)
         else:
-            # Phase 2: Use D-Bus Semantic Search if available
+            # Phase 2/8: Use DBusBridge Semantic Search
             try:
-                from pydbus import SessionBus
-                bus = SessionBus()
-                search_service = bus.get("org.anion.v1.Search")
-                res_str = search_service.Search(q, k)
-                import json
-                dbus_hits = json.loads(res_str)
+                from anion_dbus_bridge import DBusBridge
+                bridge = DBusBridge()
+                dbus_hits = bridge.search(q, k)
                 
                 # Transform dbus hits to match expected RPC schema
                 rows = []
@@ -736,8 +742,6 @@ def create_snapshot(path: str) -> Dict[str, Any]:
 import urllib.request
 import json
 import difflib
-
-_OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
 
 def semantic_diff(old_path: str, new_path: str, model: str = "llama3.2:3b") -> Dict[str, Any]:
     """

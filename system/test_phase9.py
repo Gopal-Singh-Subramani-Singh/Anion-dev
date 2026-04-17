@@ -18,7 +18,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from anion_ct import EventLogger
+from system.anion_ct import EventLogger
 
 # ── Test infrastructure ──
 
@@ -63,14 +63,14 @@ def get_test_logger():
 
 def get_test_sync_engine(logger):
     """Create SyncEngine with temp config to avoid touching ~/.anion/"""
-    from anion_sync import SyncEngine
+    from system.anion_sync import SyncEngine
     config_path = os.path.join(logger._test_tmpdir, "sync_config.json")
     return SyncEngine(logger, config_path=config_path)
 
 
 def get_test_clipboard_engine(logger):
     """Create ClipboardSyncEngine with temp config."""
-    from anion_clipboard_sync import ClipboardSyncEngine
+    from system.anion_clipboard_sync import ClipboardSyncEngine
     engine = ClipboardSyncEngine(logger)
     engine.config = {
         "enabled": False,
@@ -79,8 +79,8 @@ def get_test_clipboard_engine(logger):
         "max_history_per_device": 20,
     }
     # Override save to use tmpdir
-    import anion_clipboard_sync
-    anion_clipboard_sync.CLIPBOARD_CONFIG_PATH = os.path.join(logger._test_tmpdir, "clipboard_config.json")
+    import system.anion_clipboard_sync
+    system.anion_clipboard_sync.CLIPBOARD_CONFIG_PATH = os.path.join(logger._test_tmpdir, "clipboard_config.json")
     return engine
 
 
@@ -146,8 +146,8 @@ def test_devices_sync_categories_column():
 def test_sync_duplicate_detection():
     """Repeated sync of identical data does NOT create duplicates."""
     print("\n[idempotency] test_sync_duplicate_detection")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -170,8 +170,8 @@ def test_sync_duplicate_detection():
 def test_sync_different_data_not_deduped():
     """Different payloads are NOT treated as duplicates."""
     print("[idempotency] test_sync_different_data_not_deduped")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -198,7 +198,7 @@ def test_sync_different_data_not_deduped():
 def test_payload_hash_consistency():
     """Same content hashes identically."""
     print("[idempotency] test_payload_hash_consistency")
-    from anion_sync import SyncEngine
+    from system.anion_sync import SyncEngine
     logger = get_test_logger()
     sync = get_test_sync_engine(logger)
 
@@ -215,7 +215,7 @@ def test_payload_hash_consistency():
 
 def test_sync_cursor_initial_state():
     print("\n[cursor] test_sync_cursor_initial_state")
-    from anion_sync import SyncEngine
+    from system.anion_sync import SyncEngine
     logger = get_test_logger()
     sync = get_test_sync_engine(logger)
     cursor = sync.get_sync_cursor("nonexistent-device")
@@ -225,8 +225,8 @@ def test_sync_cursor_initial_state():
 
 def test_sync_cursor_updates_on_success():
     print("[cursor] test_sync_cursor_updates_on_success")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -246,8 +246,8 @@ def test_sync_cursor_updates_on_success():
 
 def test_sync_cursor_increments():
     print("[cursor] test_sync_cursor_increments")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -277,7 +277,7 @@ def test_sync_cursor_increments():
 
 def test_retry_enqueue():
     print("\n[retry] test_retry_enqueue")
-    from anion_sync import SyncEngine
+    from system.anion_sync import SyncEngine
     logger = get_test_logger()
     sync = get_test_sync_engine(logger)
 
@@ -294,7 +294,7 @@ def test_retry_enqueue():
 def test_retry_max_limit():
     """Retries that exceed max should be marked as failed_permanent."""
     print("[retry] test_retry_max_limit")
-    from anion_sync import SyncEngine
+    from system.anion_sync import SyncEngine
     logger = get_test_logger()
     sync = get_test_sync_engine(logger)
 
@@ -321,7 +321,7 @@ def test_retry_max_limit():
 def test_retry_exponential_backoff():
     """Retry should schedule next attempt with increasing delay."""
     print("[retry] test_retry_exponential_backoff")
-    from anion_sync import SyncEngine
+    from system.anion_sync import SyncEngine
     logger = get_test_logger()
     sync = get_test_sync_engine(logger)
 
@@ -358,8 +358,8 @@ def test_retry_exponential_backoff():
 def test_lww_remote_wins():
     """Newer remote data should win in LWW."""
     print("\n[conflict] test_lww_remote_wins")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -381,8 +381,8 @@ def test_lww_remote_wins():
 def test_conflict_log_populated():
     """Conflicts should be logged in sync_conflicts table."""
     print("[conflict] test_conflict_log_populated")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -404,9 +404,9 @@ def test_conflict_log_populated():
 def test_merge_memory_facts():
     """Memory facts should merge: max confidence, max usage_count."""
     print("[conflict] test_merge_memory_facts")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
-    from anion_memory import MemoryEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
+    from system.anion_memory import MemoryEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -448,9 +448,9 @@ def test_merge_memory_facts():
 def test_merge_new_fact():
     """Merging a fact that doesn't exist locally should insert it."""
     print("[conflict] test_merge_new_fact")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
-    from anion_memory import MemoryEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
+    from system.anion_memory import MemoryEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -480,8 +480,8 @@ def test_merge_new_fact():
 def test_append_deduplication():
     """Append strategy should deduplicate identical entries."""
     print("[conflict] test_append_deduplication")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -503,7 +503,7 @@ def test_append_deduplication():
 
 def test_clipboard_history_per_device():
     print("\n[clipboard] test_clipboard_history_per_device")
-    from anion_clipboard_sync import ClipboardSyncEngine
+    from system.anion_clipboard_sync import ClipboardSyncEngine
     logger = get_test_logger()
     engine = get_test_clipboard_engine(logger)
 
@@ -522,7 +522,7 @@ def test_clipboard_history_per_device():
 
 def test_clipboard_history_all_devices():
     print("[clipboard] test_clipboard_history_all_devices")
-    from anion_clipboard_sync import ClipboardSyncEngine
+    from system.anion_clipboard_sync import ClipboardSyncEngine
     logger = get_test_logger()
     engine = get_test_clipboard_engine(logger)
 
@@ -537,7 +537,7 @@ def test_clipboard_history_all_devices():
 def test_clipboard_dedup():
     """Identical content from same device within window should be deduped."""
     print("[clipboard] test_clipboard_dedup")
-    from anion_clipboard_sync import ClipboardSyncEngine
+    from system.anion_clipboard_sync import ClipboardSyncEngine
     logger = get_test_logger()
     engine = get_test_clipboard_engine(logger)
 
@@ -550,7 +550,7 @@ def test_clipboard_dedup():
 
 def test_clipboard_size_enforcement():
     print("[clipboard] test_clipboard_size_enforcement")
-    from anion_clipboard_sync import ClipboardSyncEngine
+    from system.anion_clipboard_sync import ClipboardSyncEngine
     logger = get_test_logger()
     engine = get_test_clipboard_engine(logger)
 
@@ -563,7 +563,7 @@ def test_clipboard_size_enforcement():
 def test_clipboard_history_trim():
     """History should be trimmed to max per device."""
     print("[clipboard] test_clipboard_history_trim")
-    from anion_clipboard_sync import ClipboardSyncEngine
+    from system.anion_clipboard_sync import ClipboardSyncEngine
     logger = get_test_logger()
     engine = get_test_clipboard_engine(logger)
     engine.config["max_history_per_device"] = 5  # Set low limit
@@ -579,7 +579,7 @@ def test_clipboard_history_trim():
 def test_clipboard_sanitization():
     """Null bytes should be stripped from content."""
     print("[clipboard] test_clipboard_sanitization")
-    from anion_clipboard_sync import ClipboardSyncEngine
+    from system.anion_clipboard_sync import ClipboardSyncEngine
     logger = get_test_logger()
     engine = get_test_clipboard_engine(logger)
 
@@ -595,7 +595,7 @@ def test_clipboard_sanitization():
 
 def test_clipboard_set_max_size():
     print("[clipboard] test_clipboard_set_max_size")
-    from anion_clipboard_sync import ClipboardSyncEngine
+    from system.anion_clipboard_sync import ClipboardSyncEngine
     logger = get_test_logger()
     engine = get_test_clipboard_engine(logger)
 
@@ -610,7 +610,7 @@ def test_clipboard_set_max_size():
 
 def test_device_three_tier_trust():
     print("\n[trust] test_device_three_tier_trust")
-    from anion_devices import DeviceEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
     engine = DeviceEngine(logger)
 
@@ -639,8 +639,8 @@ def test_device_three_tier_trust():
 def test_device_limited_trust_sync():
     """Limited trust devices can only sync metadata categories."""
     print("[trust] test_device_limited_trust_sync")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -670,8 +670,8 @@ def test_device_limited_trust_sync():
 def test_device_blocked_trust_sync():
     """Blocked devices (trust=0) cannot sync anything."""
     print("[trust] test_device_blocked_trust_sync")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -690,8 +690,8 @@ def test_device_blocked_trust_sync():
 def test_per_category_sync_controls():
     """Per-device category controls should override global settings."""
     print("[trust] test_per_category_sync_controls")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -712,7 +712,7 @@ def test_per_category_sync_controls():
 
 def test_get_device_sync_categories():
     print("[trust] test_get_device_sync_categories")
-    from anion_devices import DeviceEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
     engine = DeviceEngine(logger)
 
@@ -731,7 +731,7 @@ def test_get_device_sync_categories():
 
 def test_workspace_exists_locally():
     print("\n[workspace] test_workspace_exists_locally")
-    from anion_workspace import WorkspaceEngine
+    from system.anion_workspace import WorkspaceEngine
     logger = get_test_logger()
     engine = WorkspaceEngine(logger, graph=None)
 
@@ -755,9 +755,9 @@ def test_workspace_exists_locally():
 def test_remote_workspace_device_metadata():
     """Remote workspace listing should include device metadata."""
     print("[workspace] test_remote_workspace_device_metadata")
-    from anion_workspace import WorkspaceEngine
-    from anion_devices import DeviceEngine
-    from anion_sync import SyncEngine
+    from system.anion_workspace import WorkspaceEngine
+    from system.anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -782,9 +782,9 @@ def test_remote_workspace_device_metadata():
 def test_resume_remote_workspace_summary():
     """Resume should return structured summary."""
     print("[workspace] test_resume_remote_workspace_summary")
-    from anion_workspace import WorkspaceEngine
-    from anion_devices import DeviceEngine
-    from anion_sync import SyncEngine
+    from system.anion_workspace import WorkspaceEngine
+    from system.anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -817,7 +817,7 @@ def test_resume_remote_workspace_summary():
 
 def test_memory_merge_existing():
     print("\n[memory] test_memory_merge_existing")
-    from anion_memory import MemoryEngine
+    from system.anion_memory import MemoryEngine
     logger = get_test_logger()
     engine = MemoryEngine(logger)
 
@@ -837,7 +837,7 @@ def test_memory_merge_existing():
 
 def test_memory_merge_new():
     print("[memory] test_memory_merge_new")
-    from anion_memory import MemoryEngine
+    from system.anion_memory import MemoryEngine
     logger = get_test_logger()
     engine = MemoryEngine(logger)
 
@@ -853,7 +853,7 @@ def test_memory_merge_new():
 
 def test_memory_delete_synced():
     print("[memory] test_memory_delete_synced")
-    from anion_memory import MemoryEngine
+    from system.anion_memory import MemoryEngine
     logger = get_test_logger()
     engine = MemoryEngine(logger)
 
@@ -875,7 +875,7 @@ def test_memory_delete_synced():
 
 def test_sync_status_structure():
     print("\n[status] test_sync_status_structure")
-    from anion_sync import SyncEngine
+    from system.anion_sync import SyncEngine
     logger = get_test_logger()
     engine = get_test_sync_engine(logger)
 
@@ -895,8 +895,8 @@ def test_sync_status_structure():
 
 def test_sync_debug_dump():
     print("[status] test_sync_debug_dump")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -916,8 +916,8 @@ def test_sync_debug_dump():
 
 def test_force_resync():
     print("[status] test_force_resync")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -946,8 +946,8 @@ def test_force_resync():
 
 def test_sync_events_logged():
     print("\n[events] test_sync_events_logged")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -966,8 +966,8 @@ def test_sync_events_logged():
 
 def test_conflict_events_logged():
     print("[events] test_conflict_events_logged")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -987,7 +987,7 @@ def test_conflict_events_logged():
 
 def test_memory_merge_events_logged():
     print("[events] test_memory_merge_events_logged")
-    from anion_memory import MemoryEngine
+    from system.anion_memory import MemoryEngine
     logger = get_test_logger()
     engine = MemoryEngine(logger)
 
@@ -1002,7 +1002,7 @@ def test_memory_merge_events_logged():
 
 def test_device_trust_events_logged():
     print("[events] test_device_trust_events_logged")
-    from anion_devices import DeviceEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
     engine = DeviceEngine(logger)
 
@@ -1026,9 +1026,9 @@ def test_device_trust_events_logged():
 
 def test_coordinator_cross_device_suggestions():
     print("\n[integration] test_coordinator_cross_device_suggestions")
-    from anion_coordinator import CoordinatorEngine
-    from anion_devices import DeviceEngine
-    from anion_sync import SyncEngine
+    from system.anion_coordinator import CoordinatorEngine
+    from system.anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
     logger = get_test_logger()
 
     dev = DeviceEngine(logger)
@@ -1050,8 +1050,8 @@ def test_coordinator_cross_device_suggestions():
 def test_end_to_end_sync_flow():
     """Full flow: register device → trust → sync → verify cursor + log."""
     print("[integration] test_end_to_end_sync_flow")
-    from anion_sync import SyncEngine
-    from anion_devices import DeviceEngine
+    from system.anion_sync import SyncEngine
+    from system.anion_devices import DeviceEngine
     logger = get_test_logger()
 
     # 1. Register

@@ -57,7 +57,7 @@ def test_command_safety():
     # I'll try to execute a plan with 'rm -rf' via DBus if I could, but CreatePlan is the entry.
     # Let's test the ExecutionEngine directly in a script.
     
-    from anion_exec import ExecutionEngine
+    from system.anion_exec import ExecutionEngine
     engine = ExecutionEngine(bus=bus)
     
     print("  - Testing blocked command 'rm'...")

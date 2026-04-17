@@ -347,6 +347,39 @@ class DBusBridge:
             self._invalidate("coordinator")
             return {}
 
+    def get_system_health(self) -> Dict:
+        proxy = self._get_proxy("coordinator")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetSystemHealth()
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("coordinator")
+            return {}
+
+    def get_perf_report(self) -> Dict:
+        proxy = self._get_proxy("coordinator")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetPerfReport()
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("coordinator")
+            return {}
+
+    def get_behavior_state(self) -> Dict:
+        proxy = self._get_proxy("coordinator")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetBehaviorState()
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("coordinator")
+            return {}
+
     def get_suggestions(self, limit: int = 10) -> List[Dict]:
         proxy = self._get_proxy("coordinator")
         if not proxy:

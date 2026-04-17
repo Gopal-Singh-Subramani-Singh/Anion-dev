@@ -151,6 +151,81 @@ class _Worker(QRunnable):
 
 
 # -----------------------------
+# Phase 5 UI Hardening: Signal Coalescing
+# -----------------------------
+class CoalescingTimer:
+    """
+    Buffers rapid data updates and applies them in a single model reset.
+    Prevents UI thrashing when many events arrive in bursts.
+    Usage:
+        ct = CoalescingTimer(model.set_items, interval_ms=150)
+        ct.schedule(new_data)  # called many times rapidly
+        # → model.set_items(latest_data) called once after 150ms
+    """
+    def __init__(self, apply_fn: Callable, interval_ms: int = 150):
+        self._apply_fn = apply_fn
+        self._timer = QTimer()
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(interval_ms)
+        self._timer.timeout.connect(self._flush)
+        self._pending = None
+
+    def schedule(self, data):
+        """Buffer data for coalesced application."""
+        self._pending = data
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def _flush(self):
+        """Apply the latest buffered data."""
+        if self._pending is not None:
+            try:
+                self._apply_fn(self._pending)
+            except Exception:
+                pass  # model safety — never crash the UI loop
+            self._pending = None
+
+    def force_flush(self):
+        """Immediately apply pending data (for tab switches)."""
+        self._timer.stop()
+        self._flush()
+
+
+# -----------------------------
+# Phase 5 UI Hardening: Execution State Machine
+# -----------------------------
+class ExecutionState:
+    """Strict lifecycle for intent/plan execution visualization."""
+    CREATED = "created"
+    APPROVED = "approved"
+    EXECUTING = "executing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    REVERTED = "reverted"
+    VALID = {CREATED, APPROVED, EXECUTING, COMPLETED, FAILED, REVERTED}
+
+    # Map free-form daemon status strings → canonical states
+    _ALIASES = {
+        "CREATED": CREATED, "created": CREATED, "planned": CREATED,
+        "PENDING": CREATED, "pending": CREATED, "new": CREATED,
+        "APPROVED": APPROVED, "approved": APPROVED,
+        "EXECUTING": EXECUTING, "executing": EXECUTING, "running": EXECUTING,
+        "in_progress": EXECUTING, "active": EXECUTING,
+        "COMPLETED": COMPLETED, "completed": COMPLETED, "done": COMPLETED,
+        "success": COMPLETED, "succeeded": COMPLETED,
+        "FAILED": FAILED, "failed": FAILED, "error": FAILED,
+        "REVERTED": REVERTED, "reverted": REVERTED, "undone": REVERTED,
+        "rolled_back": REVERTED,
+    }
+
+    @classmethod
+    def normalize(cls, raw: str) -> str:
+        """Normalize a free-form status string to a canonical state."""
+        raw = (raw or "").strip()
+        return cls._ALIASES.get(raw, cls.CREATED)
+
+
+# -----------------------------
 # List Models for QML
 # -----------------------------
 @dataclass
@@ -520,6 +595,8 @@ class ActivityModel(QAbstractListModel):
                     meta=_short_meta(r.get("metadata")),
                 )
             )
+        # Phase 5.1: Cap to 100 most recent events
+        items = items[:100]
         self.beginResetModel()
         self._items = items
         self.endResetModel()
@@ -816,6 +893,8 @@ class WorkspaceListModel(QAbstractListModel):
                 active_score=float(r.get("active_score") or 0.0),
                 entity_count=len(r.get("entities") or []),
             ))
+        # Phase 5.1: Cap to 50 workspaces
+        items = items[:50]
         self.beginResetModel()
         self._items = items
         self.endResetModel()
@@ -868,6 +947,8 @@ class WorkspaceEntityModel(QAbstractListModel):
                 score=float(r.get("score") or 0.0),
                 role=str(r.get("role") or "support_file"),
             ))
+        # Phase 5.1: Cap to 200 entities
+        items = items[:200]
         self.beginResetModel()
         self._items = items
         self.endResetModel()
@@ -881,10 +962,11 @@ class SuggestionRow:
     workspace_id: int = 0
     device_id: str = ""
     dismissed: bool = False
-    # Phase 8B+8C additions
     confidence_score: float = 0.0
     source_rule: str = ""
     suggestion_id: str = ""
+    # Phase 5.1 Explainability
+    explanation: str = ""
 
 class SuggestionListModel(QAbstractListModel):
     TypeRole       = Qt.UserRole + 1
@@ -895,6 +977,7 @@ class SuggestionListModel(QAbstractListModel):
     ConfidenceRole = Qt.UserRole + 6
     RuleRole       = Qt.UserRole + 7
     SugIdRole      = Qt.UserRole + 8
+    ExplainRole    = Qt.UserRole + 9
 
     def __init__(self):
         super().__init__()
@@ -910,6 +993,7 @@ class SuggestionListModel(QAbstractListModel):
             self.ConfidenceRole: b"sugConfidence",
             self.RuleRole:       b"sugRule",
             self.SugIdRole:      b"sugId",
+            self.ExplainRole:    b"sugExplain",
         }
 
     def rowCount(self, parent=QModelIndex()):
@@ -927,23 +1011,59 @@ class SuggestionListModel(QAbstractListModel):
         if role == self.ConfidenceRole: return float(it.confidence_score)
         if role == self.RuleRole:       return it.source_rule
         if role == self.SugIdRole:      return it.suggestion_id
+        if role == self.ExplainRole:    return it.explanation
         return None
 
-    def set_items(self, rows: List[Dict[str, Any]]):
+    def set_items(self, rows: List[Dict[str, Any]], active_ws_id: int = 0):
         items = []
+        seen = set()
+        now = time.time()
+        SUGGESTION_TTL = 3600 # 1 hour
+        active_ws = active_ws_id
+        
         for r in (rows or []):
-            items.append(SuggestionRow(
-                suggestion_type=str(r.get("type") or ""),
-                message=str(r.get("message") or ""),
-                ts=str(r.get("ts") or ""),
-                workspace_id=int(r.get("workspace_id") or 0),
-                device_id=str(r.get("device_id") or ""),
-                confidence_score=float(r.get("confidence_score") or r.get("confidence") or 0.0),
-                source_rule=str(r.get("source_rule") or ""),
-                suggestion_id=str(r.get("suggestion_id") or r.get("id") or ""),
-            ))
+            try:
+                # 1. Deduplication
+                sug_id = str(r.get("suggestion_id") or r.get("id") or "")
+                if not sug_id or sug_id in seen:
+                    continue
+                
+                # 2. TTL Check (Part 1.2)
+                # If backend provides a numeric 'ts', we check age
+                row_ts = r.get("ts")
+                if isinstance(row_ts, (int, float)) and (now - row_ts) > SUGGESTION_TTL:
+                    continue
+                
+                # 3. Context/Workspace Binding (Part 1.3)
+                # Only show suggestions for the currently active workspace if workspace_id is provided
+                row_ws = int(r.get("workspace_id") or 0)
+                if row_ws > 0 and active_ws > 0 and row_ws != active_ws:
+                    continue
+
+                seen.add(sug_id)
+                items.append(SuggestionRow(
+                    suggestion_type=str(r.get("type") or ""),
+                    message=str(r.get("message") or ""),
+                    ts=str(r.get("ts") or ""),
+                    workspace_id=int(r.get("workspace_id") or 0),
+                    device_id=str(r.get("device_id") or ""),
+                    confidence_score=float(r.get("confidence_score") or r.get("confidence") or 0.0),
+                    source_rule=str(r.get("source_rule") or ""),
+                    suggestion_id=sug_id,
+                    explanation=str(r.get("explanation") or r.get("reasoning") or ""),
+                ))
+            except Exception:
+                continue
+        # Phase 5.1 Priority sort and truncate
+        items.sort(key=lambda x: x.confidence_score, reverse=True)
+        items = items[:20]
         self.beginResetModel()
         self._items = items
+        self.endResetModel()
+
+    def clear(self):
+        self.beginResetModel()
+        self._items = []
         self.endResetModel()
 
     def dismiss_at(self, idx: int):
@@ -967,6 +1087,8 @@ class IntentPlanRow:
     status: str = "CREATED"
     approved: bool = False
     steps_json: str = "[]"
+    explanation: str = ""
+    confidence: float = 0.0
 
 class IntentPlanModel(QAbstractListModel):
     PlanIdRole  = Qt.UserRole + 1
@@ -976,6 +1098,8 @@ class IntentPlanModel(QAbstractListModel):
     StatusRole  = Qt.UserRole + 5
     ApprovedRole = Qt.UserRole + 6
     StepsRole   = Qt.UserRole + 7
+    ExplainRole = Qt.UserRole + 8
+    ConfidenceRole = Qt.UserRole + 9
 
     def __init__(self):
         super().__init__()
@@ -990,6 +1114,8 @@ class IntentPlanModel(QAbstractListModel):
             self.StatusRole:   b"planStatus",
             self.ApprovedRole: b"planApproved",
             self.StepsRole:    b"planSteps",
+            self.ExplainRole:  b"planExplain",
+            self.ConfidenceRole: b"planConfidence",
         }
 
     def rowCount(self, parent=QModelIndex()):
@@ -1006,26 +1132,34 @@ class IntentPlanModel(QAbstractListModel):
         if role == self.StatusRole:   return it.status
         if role == self.ApprovedRole: return it.approved
         if role == self.StepsRole:    return it.steps_json
+        if role == self.ExplainRole:  return it.explanation
+        if role == self.ConfidenceRole: return it.confidence
         return None
 
     def set_items(self, rows: List[Dict[str, Any]]):
         items = []
         for r in (rows or []):
-            steps = r.get("steps") or r.get("steps_json") or []
-            if isinstance(steps, str):
-                try:
-                    steps = json.loads(steps)
-                except Exception:
-                    steps = []
-            items.append(IntentPlanRow(
-                plan_id=str(r.get("id") or r.get("plan_id") or ""),
-                query=str(r.get("query") or ""),
-                intent=str(r.get("intent") or ""),
-                intent_class=str(r.get("intent_class") or ""),
-                status=str(r.get("status") or "CREATED"),
-                approved=bool(r.get("approved")),
-                steps_json=json.dumps(steps) if isinstance(steps, list) else str(steps),
-            ))
+            try:
+                steps = r.get("steps") or r.get("steps_json") or []
+                if isinstance(steps, str):
+                    try:
+                        steps = json.loads(steps)
+                    except Exception:
+                        steps = []
+                items.append(IntentPlanRow(
+                    plan_id=str(r.get("id") or r.get("plan_id") or ""),
+                    query=str(r.get("query") or ""),
+                    intent=str(r.get("intent") or ""),
+                    intent_class=str(r.get("intent_class") or ""),
+                    status=ExecutionState.normalize(str(r.get("status") or "CREATED")),
+                    approved=bool(r.get("approved")),
+                    steps_json=json.dumps(steps) if isinstance(steps, list) else str(steps),
+                    explanation=str(r.get("explanation") or r.get("reasoning") or ""),
+                    confidence=float(r.get("confidence") or 0.0),
+                ))
+            except Exception as e:
+                print(f"Error parsing plan row: {e}")
+                continue
         self.beginResetModel()
         self._items = items
         self.endResetModel()
@@ -1184,6 +1318,8 @@ class AnionBackend(QObject):
     pendingPlanChanged = Signal()
     # Phase 10 signals
     triageModelChanged = Signal()
+    # Phase 5 UI Hardening signals
+    systemActivityChanged = Signal()
 
 
     def __init__(self, sock_path: str = DEFAULT_SOCK) -> None:
@@ -1196,6 +1332,17 @@ class AnionBackend(QObject):
         self._pinned_paths = [] # Added from instruction
         self._active_window_context = "Desktop"
         self._situation_bulletin = "Scanning system awareness..."
+
+        # ── Phase 5: Transparency layer ──
+        self._system_activity = ""  # "What is happening right now"
+
+        # ── Phase 5: Graceful degradation ──
+        self._service_health = {
+            "daemon": False,
+            "ollama": False,
+            "dbus": False,
+        }
+        self._was_disconnected = True  # Track reconnection for auto-refresh
 
         self._context_watcher = ContextWatcher()
         self._context_watcher.context_changed.connect(self._set_active_window_context)
@@ -1240,18 +1387,29 @@ class AnionBackend(QObject):
         self._llm_models = []
         self._embed_models = []
 
-        # Pollers
+        # ── Phase 5: Signal coalescing for high-frequency models ──
+        self._activity_coalescer = CoalescingTimer(self.activityModel.set_items, interval_ms=200)
+        
+        # Phase 5.1: Pass self._active_workspace_id as an extra argument to set_items
+        def _suggestion_setter(items):
+            self._suggestion_feed_model.set_items(items, active_ws_id=self._active_workspace_id)
+        
+        self._suggestion_coalescer = CoalescingTimer(_suggestion_setter, interval_ms=250)
+        self._context_snap_coalescer = CoalescingTimer(self._context_snapshot_model.set_items, interval_ms=300)
+        self._bulletin_coalescer = CoalescingTimer(self._apply_bulletin, interval_ms=500)
+
+        # Pollers (Phase 5: reduced intervals to prevent UI thrashing)
         self._activity_timer = QTimer(self)
-        self._activity_timer.setInterval(1200)
+        self._activity_timer.setInterval(3000)  # was 1200ms
 
         self._undo_timer = QTimer(self)
-        self._undo_timer.setInterval(2500)
+        self._undo_timer.setInterval(8000)  # was 2500ms
 
         self._goals_timer = QTimer(self)
-        self._goals_timer.setInterval(5000)
+        self._goals_timer.setInterval(15000)  # was 5000ms
 
         self._connect_timer = QTimer(self)
-        self._connect_timer.setInterval(1500)
+        self._connect_timer.setInterval(1500)  # keep — critical for daemon reconnection
 
         self._connect_timer.timeout.connect(self._ping_and_start)
         self._activity_timer.timeout.connect(self.refreshActivity)
@@ -1264,17 +1422,17 @@ class AnionBackend(QObject):
         self._proactive_timer.timeout.connect(self.refreshProactiveBulletin)
         self._proactive_timer.start()
 
-        # Phase 8A: D-Bus pollers
+        # Phase 8A: D-Bus pollers (Phase 5: reduced intervals)
         self._workspace_timer = QTimer(self)
-        self._workspace_timer.setInterval(5000)
+        self._workspace_timer.setInterval(12000)  # was 5000ms
         self._workspace_timer.timeout.connect(self.refreshWorkspaces)
 
         self._suggestion_timer = QTimer(self)
-        self._suggestion_timer.setInterval(10000)
+        self._suggestion_timer.setInterval(20000)  # was 10000ms
         self._suggestion_timer.timeout.connect(self.refreshSuggestionFeed)
 
         self._context_snap_timer = QTimer(self)
-        self._context_snap_timer.setInterval(8000)
+        self._context_snap_timer.setInterval(15000)  # was 8000ms
         self._context_snap_timer.timeout.connect(self.refreshContextSnapshots)
 
         self._connect_timer.start()
@@ -1288,6 +1446,13 @@ class AnionBackend(QObject):
         self._ram_text = "—"
         self._bat_text = "—"
         self._has_battery = False
+
+        # Phase 5.1 Dataset versioning timestamps
+        self._last_signal_ts = {
+            "suggestions": 0.0,
+            "plans": 0.0,
+            "activity": 0.0
+        }
 
         self._sys_timer = QTimer(self)
         self._sys_timer.setInterval(1000)
@@ -1303,6 +1468,9 @@ class AnionBackend(QObject):
         # optional: timeline uses existing activityModel (events_tail)
         self._timeline_enabled = False
 
+        # ── Phase 5: Start only tab-0 (Spotlight) pollers initially ──
+        self._activate_tab_timers(0)
+
     @Property(str, notify=situationBulletinChanged)
     def situationBulletin(self) -> str:
         return self._situation_bulletin
@@ -1311,6 +1479,77 @@ class AnionBackend(QObject):
         if self._situation_bulletin != text:
             self._situation_bulletin = text
             self.situationBulletinChanged.emit()
+
+    def _apply_bulletin(self, text: str):
+        """Called by the bulletin coalescer to apply the latest text."""
+        self._set_situation_bulletin(text if isinstance(text, str) else str(text))
+
+    # ── Phase 5: Transparency Layer ──
+
+    @Property(str, notify=systemActivityChanged)
+    def systemActivity(self) -> str:
+        return self._system_activity
+
+    def _set_system_activity(self, text: str):
+        """Set what the system is currently doing (shown in footer)."""
+        text = (text or "").strip()
+        if self._system_activity != text:
+            self._system_activity = text
+            self.systemActivityChanged.emit()
+
+    # ── Phase 5: Tab-Aware Timer Management ──
+
+    def _stop_all_tab_timers(self):
+        """Stop all tab-specific background pollers."""
+        for t in (self._activity_timer, self._undo_timer, self._goals_timer,
+                  self._workspace_timer, self._suggestion_timer,
+                  self._context_snap_timer):
+            t.stop()
+
+    def _activate_tab_timers(self, tab_idx: int):
+        """Start only the timers relevant to the active tab."""
+        self._stop_all_tab_timers()
+        if tab_idx == 0:  # Spotlight
+            self._activity_timer.start()
+            self._undo_timer.start()
+        elif tab_idx == 1:  # Goals
+            self._goals_timer.start()
+        elif tab_idx == 2:  # Memory
+            pass  # Memory is on-demand only
+        elif tab_idx == 3:  # Context
+            self._context_snap_timer.start()
+        elif tab_idx == 4:  # Workspace
+            self._workspace_timer.start()
+        elif tab_idx == 5:  # Suggestions
+            self._suggestion_timer.start()
+
+    # ── Phase 5: UI Event Logging ──
+
+    def _log_ui_event(self, event: str, meta: dict = None):
+        """Log a ui.* namespaced event to the daemon for observability."""
+        try:
+            self._call("events_log", {
+                "source": "ui",
+                "event": event,
+                "metadata": meta or {},
+            }, timeout=2.0)
+        except Exception:
+            pass  # Never crash the UI for logging
+
+    # ── Phase 5: Graceful Degradation ──
+
+    def _update_service_health(self, service: str, healthy: bool):
+        """Track service health and trigger recovery on reconnection."""
+        was_healthy = self._service_health.get(service, False)
+        self._service_health[service] = healthy
+        # Detect reconnection
+        if service == "daemon" and healthy and not was_healthy and self._was_disconnected:
+            self._was_disconnected = False
+            self.notificationTriggered.emit("✅ Daemon reconnected")
+            # Auto-refresh active tab data
+            self._activate_tab_timers(self._active_tab)
+        elif service == "daemon" and not healthy:
+            self._was_disconnected = True
 
     @Slot()
     def refreshProactiveBulletin(self) -> None:
@@ -2528,32 +2767,30 @@ class AnionBackend(QObject):
         return daemon_call(op, payload, sock_path=self.sock_path, timeout=timeout)
 
     def _ping_and_start(self) -> None:
+        # Only show connecting message if we are actively disconnected
+        if not self._service_health.get("daemon", False):
+            self._set_system_activity("Connecting to daemon…")
+            
         def fn():
             return self._call("ping", {}, timeout=1.2)
 
         def done(resp: Dict[str, Any]):
             if resp.get("ok"):
                 self._set_status("Daemon: connected")
-                self._connect_timer.stop()
-                self._activity_timer.start()
-                self._undo_timer.start()
-                self._goals_timer.start()
-                # Phase 8A: start D-Bus pollers
-                self._workspace_timer.start()
-                self._suggestion_timer.start()
-                self._context_snap_timer.start()
-                self.refreshActivity()
-                self.refreshUndo()
-                self.refreshGoals()
-                # Phase 8A: initial data fetch
-                self.refreshWorkspaces()
-                self.refreshSuggestionFeed()
-                self.refreshContextSnapshots()
+                # Phase 5: If we just reconnected, start timers
+                if not self._service_health.get("daemon", False):
+                    self._activate_tab_timers(self._active_tab)
+                    self._update_service_health("daemon", True)
+                    self._set_system_activity("")
             else:
                 self._set_status("Daemon: not reachable")
+                self._update_service_health("daemon", False)
+                self._set_system_activity("")
 
         def err(_msg: str):
             self._set_status("Daemon: not reachable")
+            self._update_service_health("daemon", False)
+            self._set_system_activity("")
 
         self._start_worker(fn, done, err)
 
@@ -2964,6 +3201,10 @@ class AnionBackend(QObject):
         if not t:
             self._set_intent_text("")
             return
+
+        self._set_system_activity("Processing intent…")
+        # Log safe telemetry (just length, not raw query)
+        self._log_ui_event("ui.intent_submitted", {"query_len": len(t)})
 
         # ----------------------------
         # NEW PHASE 8: Visual Screen Context Interception
@@ -3738,9 +3979,17 @@ class AnionBackend(QObject):
         def done(resp: Dict[str, Any]):
             if not resp.get("ok"):
                 return
+            
+            update_ts = time.time()
+            if update_ts < self._last_signal_ts["activity"]:
+                self._log_ui_event("ui.signal_ignored", {"reason": "stale_poll", "dataset": "activity"})
+                return
+            self._last_signal_ts["activity"] = update_ts
+
             data = resp.get("data") or {}
             rows = data.get("rows") or []
-            self.activityModel.set_items(rows)
+            # Phase 5: coalesce rapid activity updates
+            self._activity_coalescer.schedule(rows)
 
         def err(_msg: str):
             pass
@@ -3930,6 +4179,7 @@ class AnionBackend(QObject):
         self._current_model = new_model
         self.currentModelChanged.emit()
         self._set_status(f"Switching model → {new_model}…")
+        self._log_ui_event("ui.model_switched", {"old_model": old_model, "new_model": new_model})
 
         def fn():
             # 1) unload old model (best-effort)
@@ -3983,6 +4233,9 @@ class AnionBackend(QObject):
         if idx != self._active_tab:
             self._active_tab = idx
             self.activeTabChanged.emit()
+            # Phase 5: Tab-aware polling — only poll for the active tab
+            self._activate_tab_timers(idx)
+            self._log_ui_event("ui.tab_switched", {"tab": idx})
 
     @Slot()
     def refreshGoals(self) -> None:
@@ -4393,10 +4646,18 @@ class AnionBackend(QObject):
         def done(resp):
             if not isinstance(resp, dict) or not resp.get("ok"):
                 return
+            
+            update_ts = time.time()
+            if update_ts < self._last_signal_ts["suggestions"]:
+                self._log_ui_event("ui.signal_ignored", {"reason": "stale_poll", "dataset": "suggestions"})
+                return
+            self._last_signal_ts["suggestions"] = update_ts
+
             data = resp.get("data") or {}
             rows = data.get("suggestions") or data.get("rows") or []
             if isinstance(rows, list):
-                self._suggestion_feed_model.set_items(rows)
+                # Phase 5: coalesce rapid suggestion updates
+                self._suggestion_coalescer.schedule(rows)
                 self.suggestionFeedChanged.emit()
         def err(msg):
             pass  # Silent fail for background poller
@@ -4408,6 +4669,7 @@ class AnionBackend(QObject):
         item = self._suggestion_feed_model.get_item_at(index)
         self._suggestion_feed_model.dismiss_at(index)
         self.suggestionFeedChanged.emit()
+        self._log_ui_event("ui.suggestion_dismissed", {"type": item.suggestion_type if item else "unknown", "id": item.suggestion_id})
         # Record feedback asynchronously
         if item:
             def fn():
@@ -4426,6 +4688,7 @@ class AnionBackend(QObject):
         item = self._suggestion_feed_model.get_item_at(index)
         if not item:
             return
+        self._log_ui_event("ui.suggestion_accepted", {"type": item.suggestion_type})
         # Record feedback
         def fn():
             return self._call("suggestion_feedback", {
@@ -4509,6 +4772,7 @@ class AnionBackend(QObject):
         if not pid:
             return
         self._set_status("Approving plan...")
+        self._log_ui_event("ui.plan_approved", {"plan_id": pid})
         def fn():
             return self._call("preflight", {"plan_id": pid, "approve": True}, timeout=10.0)
         def done(resp):
@@ -4534,6 +4798,7 @@ class AnionBackend(QObject):
         if not pid:
             return
         self._set_status("Rejecting plan...")
+        self._log_ui_event("ui.plan_rejected", {"plan_id": pid})
         def fn():
             return self._call("preflight", {"plan_id": pid, "approve": False}, timeout=10.0)
         def done(resp):
@@ -4547,6 +4812,37 @@ class AnionBackend(QObject):
             self.errorToast.emit(f"Reject error: {msg}")
         self._start_worker(fn, done, err)
 
+    @Slot(str)
+    def requestExplanation(self, target_id: str) -> None:
+        """Trigger an explanation request for an action/suggestion."""
+        tid = (target_id or "").strip()
+        if not tid:
+            return
+        self._log_ui_event("ui.explain_requested", {"target_id": tid})
+        # Could fetch dynamically from backend if not pre-populated.
+        # For now, it relies on pre-populated explain fields.
+
+    @Slot(str, str)
+    def rollbackPlanStep(self, plan_id: str, step_id: str) -> None:
+        """Request a rollback for a specific plan step."""
+        pid = (plan_id or "").strip()
+        sid = (step_id or "").strip()
+        if not pid or not sid:
+            return
+        self._set_status(f"Rolling back step {sid}...")
+        self._log_ui_event("ui.rollback_requested", {"plan_id": pid, "step_id": sid})
+        def fn():
+            return self._call("plan_rollback_step", {"plan_id": pid, "step_id": sid}, timeout=15.0)
+        def done(resp):
+            if resp.get("ok"):
+                self.notificationTriggered.emit(f"Step {sid} reversed.")
+                # We expect the state engine to push a D-Bus signal updating the step to "reverted"
+            else:
+                self.errorToast.emit(f"Rollback failed: {resp.get('error', 'unknown')}")
+        def err(msg):
+            self.errorToast.emit(f"Rollback error: {msg}")
+        self._start_worker(fn, done, err)
+
     @Slot()
     def refreshPendingPlans(self) -> None:
         """Fetch recent plans from the daemon."""
@@ -4555,6 +4851,13 @@ class AnionBackend(QObject):
         def done(resp):
             if not isinstance(resp, dict) or not resp.get("ok"):
                 return
+            
+            update_ts = time.time()
+            if update_ts < self._last_signal_ts["plans"]:
+                self._log_ui_event("ui.signal_ignored", {"reason": "stale_poll", "dataset": "plans"})
+                return
+            self._last_signal_ts["plans"] = update_ts
+
             data = resp.get("data") or {}
             rows = data.get("plans") or data.get("rows") or []
             if isinstance(rows, list):
@@ -4584,7 +4887,8 @@ class AnionBackend(QObject):
             data = resp.get("data") or {}
             rows = data.get("snapshots") or data.get("rows") or []
             if isinstance(rows, list):
-                self._context_snapshot_model.set_items(rows)
+                # Phase 5: coalesce rapid snapshot updates
+                self._context_snap_coalescer.schedule(rows)
                 self.contextSnapshotsChanged.emit()
         def err(msg):
             pass  # Silent fail
@@ -4720,3 +5024,68 @@ class AnionBackend(QObject):
         def err(msg):
             self.errorToast.emit(f"Undo error: {msg}")
         self._start_worker(fn, done, err)
+
+    # ── Phase 6 Hardening: Semantic Layer Integration ──
+
+    @Slot(str, int, result=str)
+    def semanticRelatedFiles(self, file_path: str, limit: int = 10) -> str:
+        """Get files semantically related to a given file.
+
+        Safe: returns empty JSON array on any failure.
+        Never blocks the UI or crashes.
+        """
+        try:
+            if not self._dbus_bridge:
+                return "[]"
+            bus = self._dbus_bridge._bus
+            if not bus:
+                return "[]"
+            # Try to call the semantic service via D-Bus
+            try:
+                sem_srv = bus.get("org.anion.v1.Semantic")
+                return sem_srv.PivotSearch(file_path, limit)
+            except Exception:
+                return "[]"
+        except Exception:
+            return "[]"
+
+    @Slot(int, result=str)
+    def semanticContextFiles(self, limit: int = 10) -> str:
+        """Get files related to the current workspace context.
+
+        Safe: returns empty JSON array on any failure.
+        """
+        try:
+            ws_id = self._active_workspace_id
+            if not ws_id or not self._dbus_bridge:
+                return "[]"
+            bus = self._dbus_bridge._bus
+            if not bus:
+                return "[]"
+            try:
+                sem_srv = bus.get("org.anion.v1.Semantic")
+                return sem_srv.ContextualSearch(ws_id, limit)
+            except Exception:
+                return "[]"
+        except Exception:
+            return "[]"
+
+    @Slot(str, int, result=str)
+    def semanticSearch(self, query: str, limit: int = 10) -> str:
+        """Semantic search for files matching a query.
+
+        Safe: returns empty JSON array on any failure.
+        """
+        try:
+            if not query or not self._dbus_bridge:
+                return "[]"
+            bus = self._dbus_bridge._bus
+            if not bus:
+                return "[]"
+            try:
+                sem_srv = bus.get("org.anion.v1.Semantic")
+                return sem_srv.SemanticSearch(query, limit)
+            except Exception:
+                return "[]"
+        except Exception:
+            return "[]"

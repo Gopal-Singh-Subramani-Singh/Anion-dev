@@ -111,6 +111,60 @@ class GraphEngine:
             )
             return [dict(r) for r in cur.fetchall()]
 
+    def remove_edge(self, edge_id: int) -> bool:
+        """Remove a specific edge by ID. Returns True if removed."""
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute("DELETE FROM graph_edges WHERE id = ?", (edge_id,))
+            ok = cur.rowcount > 0
+            self.logger._conn.commit()
+        return ok
+
+    def remove_edges_for(self, entity_id: str, entity_type: str = "") -> int:
+        """Remove all edges involving an entity. Returns count removed."""
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            if entity_type:
+                cur.execute(
+                    """DELETE FROM graph_edges
+                       WHERE (src_id = ? AND src_type = ?)
+                       OR (dst_id = ? AND dst_type = ?)""",
+                    (entity_id, entity_type, entity_id, entity_type)
+                )
+            else:
+                cur.execute(
+                    "DELETE FROM graph_edges WHERE src_id = ? OR dst_id = ?",
+                    (entity_id, entity_id)
+                )
+            count = cur.rowcount
+            self.logger._conn.commit()
+        return count
+
+    def decay_edges(self, factor: float = 0.95, min_weight: float = 0.01) -> int:
+        """Decay all edge weights by factor. Remove edges below min_weight.
+        Returns total count of affected + removed edges."""
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute(
+                "UPDATE graph_edges SET weight = weight * ?",
+                (factor,)
+            )
+            affected = cur.rowcount
+            cur.execute(
+                "DELETE FROM graph_edges WHERE weight < ?",
+                (min_weight,)
+            )
+            removed = cur.rowcount
+            self.logger._conn.commit()
+        return affected + removed
+
+    def count_edges(self) -> int:
+        """Get total number of graph edges."""
+        with self.logger._lock:
+            cur = self.logger._conn.cursor()
+            cur.execute("SELECT COUNT(*) FROM graph_edges")
+            return cur.fetchone()[0]
+
     def get_connected_entities(self, since_ts: str = "", min_weight: float = 0.0) -> Dict[str, set]:
         """Get all entity connections within a time window and weight threshold.
         Returns adjacency dict: {entity_key: {related_entity_key, ...}}"""
@@ -148,6 +202,13 @@ class EventIngester:
         "intent.plan_created",
         "exec.completed",
         "exec.finished",
+        # Phase 6 Hardening: semantic and filesystem events
+        "semantic.file_tracked",
+        "semantic.file_updated",
+        "semantic.file_removed",
+        "fs.modified",
+        "fs.deleted",
+        "fs.created",
     }
 
     def __init__(self, graph: GraphEngine, logger: EventLogger):

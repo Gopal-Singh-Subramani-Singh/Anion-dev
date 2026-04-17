@@ -38,6 +38,37 @@ except ImportError:
     psutil = None
     HAS_PSUTIL = False
 
+# Phase 7 Hardening: Behavior system (fail-safe import)
+try:
+    from anion_behavior import BehaviorEngine
+    HAS_BEHAVIOR = True
+except ImportError:
+    BehaviorEngine = None
+    HAS_BEHAVIOR = False
+
+# Phase 8 Hardening: Resource awareness, circuit breakers, performance (fail-safe imports)
+try:
+    from anion_resource_monitor import ResourceMonitor
+    HAS_RESOURCE_MONITOR = True
+except ImportError:
+    ResourceMonitor = None
+    HAS_RESOURCE_MONITOR = False
+
+try:
+    from anion_circuit_breaker import ComponentGuard, SystemHealthRegistry
+    HAS_CIRCUIT_BREAKER = True
+except ImportError:
+    ComponentGuard = None
+    SystemHealthRegistry = None
+    HAS_CIRCUIT_BREAKER = False
+
+try:
+    from anion_perf import PerfTracer
+    HAS_PERF = True
+except ImportError:
+    PerfTracer = None
+    HAS_PERF = False
+
 
 def _iso_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -267,6 +298,41 @@ class CoordinatorEngine:
         self._ai_thread_running = True
         self._ai_thread = threading.Thread(target=self._ai_evaluation_loop, daemon=True)
         self._ai_thread.start()
+
+        # Phase 7 Hardening: Behavior engine (fail-safe init)
+        self._behavior: Optional[Any] = None
+        if HAS_BEHAVIOR:
+            try:
+                self._behavior = BehaviorEngine(logger)
+            except Exception:
+                self._behavior = None
+
+        # Phase 8 Hardening: Resource monitor (fail-safe init)
+        self._resource_monitor = None
+        if HAS_RESOURCE_MONITOR:
+            try:
+                self._resource_monitor = ResourceMonitor(logger)
+            except Exception:
+                self._resource_monitor = None
+
+        # Phase 8 Hardening: Circuit breakers for key subsystems (fail-safe init)
+        self._guards: Dict[str, Any] = {}
+        if HAS_CIRCUIT_BREAKER:
+            try:
+                for name in ("dbus_workspace", "dbus_context", "dbus_memory", "llm_suggestions"):
+                    guard = ComponentGuard(name, logger, failure_threshold=5, recovery_timeout_sec=60.0)
+                    self._guards[name] = guard
+                    SystemHealthRegistry().register(guard)
+            except Exception:
+                pass
+
+        # Phase 8 Hardening: Performance tracer (fail-safe init)
+        self._perf_tracer = None
+        if HAS_PERF:
+            try:
+                self._perf_tracer = PerfTracer(logger)
+            except Exception:
+                self._perf_tracer = None
 
     # ── State Aggregation ──
 
@@ -697,21 +763,77 @@ class CoordinatorEngine:
     # ── Periodic Tick ──
 
     def tick(self) -> Dict:
-        """Single coordinator tick: aggregate → store → suggest → emit."""
+        """Single coordinator tick: aggregate → store → suggest → behavior filter → emit."""
+        # Phase 8 Hardening: Instrument tick latency
+        _tick_t0 = time.time()
+
         state = self.aggregate_state()
         self.store_state(state)
-        suggestions = self.evaluate_suggestions(state)
+
+        # Phase 8 Hardening: Resource-aware deferral (fail-safe)
+        resource_state = None
+        if self._resource_monitor:
+            try:
+                resource_state = self._resource_monitor.sample()
+                load_level = resource_state.get("load_level", "nominal")
+                state["load_level"] = load_level
+                if load_level == "critical":
+                    # Skip suggestion generation under critical load
+                    suggestions = []
+                else:
+                    suggestions = self.evaluate_suggestions(state)
+            except Exception:
+                suggestions = self.evaluate_suggestions(state)
+        else:
+            suggestions = self.evaluate_suggestions(state)
+
+        # Phase 7 Hardening: behavior-aware filtering (fail-safe)
+        behavior_state = None
+        if self._behavior:
+            try:
+                behavior_result = self._behavior.tick(suggestions)
+                suggestions = behavior_result.get("visible", suggestions)
+                behavior_state = {
+                    "focus_state": behavior_result.get("focus_state", "active"),
+                    "suppressed_count": behavior_result.get("suppressed_count", 0),
+                    "queue_size": behavior_result.get("queue_size", 0),
+                    "released_count": len(behavior_result.get("released", [])),
+                }
+            except Exception:
+                pass  # fail-safe: suggestions unchanged
 
         try:
-            self.logger.log_event("system", "system.state_updated", {
+            log_meta = {
                 "cpu_load": state["cpu_load"],
                 "memory_usage": state["memory_usage"],
                 "activity_level": state["recent_activity_level"],
-            })
+            }
+            if behavior_state:
+                log_meta["behavior"] = behavior_state
+            if resource_state:
+                log_meta["load_level"] = resource_state.get("load_level", "nominal")
+            self.logger.log_event("system", "system.state_updated", log_meta)
         except Exception:
             pass
 
-        return {"state": state, "suggestions": suggestions}
+        # Phase 8 Hardening: Record tick latency
+        if self._perf_tracer:
+            try:
+                tick_ms = (time.time() - _tick_t0) * 1000.0
+                self._perf_tracer.record("coordinator.tick", tick_ms)
+            except Exception:
+                pass
+
+        result = {"state": state, "suggestions": suggestions}
+        if behavior_state:
+            result["behavior"] = behavior_state
+        if resource_state:
+            result["resource"] = {
+                "load_level": resource_state.get("load_level", "nominal"),
+                "cpu_percent": resource_state.get("cpu_percent", 0.0),
+                "memory_percent": resource_state.get("memory_percent", 0.0),
+            }
+        return result
 
     def get_recent_suggestions(self, limit: int = 10) -> List[Dict]:
         """Read recent suggestions from the events table."""
@@ -892,6 +1014,15 @@ class AnionCoordinatorService:
         <method name='Tick'>
           <arg type='s' name='result' direction='out'/>
         </method>
+        <method name='GetBehaviorState'>
+          <arg type='s' name='result' direction='out'/>
+        </method>
+        <method name='GetSystemHealth'>
+          <arg type='s' name='result' direction='out'/>
+        </method>
+        <method name='GetPerfReport'>
+          <arg type='s' name='result' direction='out'/>
+        </method>
         <signal name='StateUpdated'>
           <arg type='s' name='ts'/>
         </signal>
@@ -930,6 +1061,33 @@ class AnionCoordinatorService:
         for s in result.get("suggestions", []):
             GLib.idle_add(self.SuggestionGenerated, json.dumps(s))
         return json.dumps(result)
+
+    def GetBehaviorState(self) -> str:
+        """Return current behavior state (focus, suppressed count, patterns)."""
+        if self.engine._behavior:
+            try:
+                return json.dumps(self.engine._behavior.get_behavior_state())
+            except Exception:
+                pass
+        return json.dumps({"focus_state": "active", "suppressed_count": 0, "pattern_count": 0})
+
+    def GetSystemHealth(self) -> str:
+        """Phase 8: Return aggregated system health from circuit breakers."""
+        if HAS_CIRCUIT_BREAKER:
+            try:
+                return json.dumps(SystemHealthRegistry().get_system_health())
+            except Exception:
+                pass
+        return json.dumps({"overall_healthy": True, "components": {}})
+
+    def GetPerfReport(self) -> str:
+        """Phase 8: Return performance instrumentation report."""
+        if self.engine._perf_tracer:
+            try:
+                return json.dumps(self.engine._perf_tracer.get_perf_report())
+            except Exception:
+                pass
+        return json.dumps({"histograms": {}, "bottlenecks": [], "trace_count": 0})
 
 
 def _coordinator_tick(engine: CoordinatorEngine, service: AnionCoordinatorService) -> bool:

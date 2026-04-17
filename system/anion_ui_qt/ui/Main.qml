@@ -1330,6 +1330,10 @@ Window {
                     Layout.fillWidth: true
                     Layout.preferredHeight: Math.min(500, Math.max(120, sugFeedList.count * 110 + 50))
                     radius: 12; color: "#0a0f1a"; border.color: "#141e35"
+                    
+                    // Quiet Mode Priority Check: suppress visual focus if an intent is actively executing
+                    opacity: backend.systemActivity.length > 0 || backend.pendingPlanId.length > 0 ? 0.4 : 1.0
+                    Behavior on opacity { NumberAnimation { duration: 300 } }
 
                     Item {
                         anchors.fill: parent; anchors.margins: 12
@@ -1493,6 +1497,26 @@ Window {
                                                 Behavior on width { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
                                             }
                                         }
+                                        
+                                        property bool sugShowExplain: false
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            visible: sugExplain !== ""
+                                            Rectangle {
+                                                width: sugWhyText.implicitWidth + 12; height: 18; radius: 4; color: "#1a1a2e"
+                                                Text { id: sugWhyText; anchors.centerIn: parent; text: sugShowExplain ? "▼ Hide Reasoning" : "(?) Why?"; color: "#a855f7"; font.pixelSize: 9 }
+                                                MouseArea {
+                                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                    onClicked: { sugShowExplain = !sugShowExplain; if(sugShowExplain) backend.requestExplanation(sugId); }
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            visible: sugShowExplain && sugExplain !== ""
+                                            Layout.fillWidth: true; text: sugExplain ? sugExplain : "Explanation not available"
+                                            color: "#8a9ac0"; font.pixelSize: 10; wrapMode: Text.Wrap; font.italic: true
+                                        }
                                     }
                                 }
                             }
@@ -1563,10 +1587,60 @@ Window {
                                             color: "#6a8ac0"; font.pixelSize: 10; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
                                         }
 
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 4
+                                            property var stepArray: {
+                                                try { return JSON.parse(planSteps); } catch(e) { return []; }
+                                            }
+                                            Repeater {
+                                                model: stepArray
+                                                delegate: RowLayout {
+                                                    Layout.fillWidth: true
+                                                    Text { text: "• " + (modelData.cmd || modelData.command || modelData.type || "unknown"); color: "#8a9ac0"; font.pixelSize: 10; Layout.fillWidth: true; elide: Text.ElideRight }
+                                                    Text {
+                                                        text: (modelData.status || "pending").toUpperCase()
+                                                        color: modelData.status === "completed" ? "#00ff88" :
+                                                            (modelData.status === "failed" ? "#ff4444" :
+                                                            (modelData.status === "executing" ? "#ff9800" :
+                                                            (modelData.status === "reverted" ? "#4a8cff" : "#6a8ac0")))
+                                                        font.pixelSize: 9; font.bold: true
+                                                        SequentialAnimation on opacity {
+                                                            running: modelData.status === "executing"
+                                                            loops: Animation.Infinite
+                                                            NumberAnimation { from: 0.4; to: 1.0; duration: 600 }
+                                                            NumberAnimation { from: 1.0; to: 0.4; duration: 600 }
+                                                        }
+                                                    }
+                                                    Rectangle {
+                                                        visible: modelData.status === "completed" || modelData.status === "failed"
+                                                        width: 50; height: 16; radius: 4; color: "#1a0a0a"; border.color: "#4a8cff"
+                                                        Text { anchors.centerIn: parent; text: "Rollback"; color: "#4a8cff"; font.pixelSize: 8 }
+                                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.rollbackPlanStep(planId, modelData.id || "") }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Form state property stored cleanly in Item wrapper
+                                        property bool showExplain: false
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            visible: planExplain !== "" || planStatus === "failed"
+                                            Rectangle {
+                                                width: whyText.implicitWidth + 12; height: 18; radius: 4; color: "#1a1a2e"
+                                                Text { id: whyText; anchors.centerIn: parent; text: showExplain ? "▼ Hide Reasoning" : "(?) Why?"; color: "#a855f7"; font.pixelSize: 9 }
+                                                MouseArea {
+                                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                    onClicked: { showExplain = !showExplain; if(showExplain) backend.requestExplanation(planId); }
+                                                }
+                                            }
+                                        }
                                         Text {
-                                            Layout.fillWidth: true; text: planStatus
-                                            color: planStatus === "CREATED" ? "#fbbf24" : (planStatus === "approved" ? "#00ff88" : "#4a6090")
-                                            font.pixelSize: 9; font.bold: true
+                                            visible: showExplain
+                                            Layout.fillWidth: true; text: planExplain ? planExplain : "Explanation not available"
+                                            color: "#8a9ac0"; font.pixelSize: 10; wrapMode: Text.Wrap; font.italic: true
                                         }
                                     }
                                 }
@@ -1605,6 +1679,34 @@ Window {
         } // End Suggestions Tab
 
     } // End of StackLayout
+
+    // -------------------------------------------------------------------------
+    // DISCONNECTED STATE OVERLAY
+    // -------------------------------------------------------------------------
+    Rectangle {
+        anchors.fill: tabStack
+        color: Qt.rgba(0.04, 0.05, 0.08, 0.8)
+        visible: backend.status.indexOf("not reachable") >= 0
+        z: 50
+        
+        ColumnLayout {
+            anchors.centerIn: parent
+            spacing: 12
+            Text { text: "⚠️"; font.pixelSize: 32; Layout.alignment: Qt.AlignHCenter }
+            Text { 
+                text: "System Offline" 
+                color: "#ff4444"; font.pixelSize: 14; font.bold: true; font.letterSpacing: 1.5 
+                Layout.alignment: Qt.AlignHCenter 
+            }
+            Text { 
+                text: "Attempting to reconnect..." 
+                color: "#6a8ac0"; font.pixelSize: 11
+                Layout.alignment: Qt.AlignHCenter 
+            }
+        }
+        
+        MouseArea { anchors.fill: parent; onClicked: {} } // Block clicks behind it
+    }
 
     // -------------------------------------------------------------------------
     // PROACTIVE SITUATION BULLETIN (Floating Ticker)
@@ -1782,7 +1884,23 @@ Window {
                     NumberAnimation { from: 0.3; to: 1; duration: 1000 }
                 }
             }
-            Text { text: backend.status; color: "#4a5a7a"; font.pixelSize: 10; elide: Text.ElideRight; Layout.preferredWidth: 60 }
+            Text {
+                visible: backend.systemActivity !== ""
+                text: "⟳ " + backend.systemActivity
+                color: "#4a8cff"
+                font.pixelSize: 9
+                opacity: activityPulse.running ? 1.0 : 0.6
+                Layout.preferredWidth: 120
+                elide: Text.ElideRight
+                SequentialAnimation on opacity {
+                    id: activityPulse
+                    running: backend.systemActivity !== ""
+                    loops: Animation.Infinite
+                    NumberAnimation { from: 0.4; to: 1.0; duration: 600 }
+                    NumberAnimation { from: 1.0; to: 0.4; duration: 600 }
+                }
+            }
+            Text { text: backend.status; color: "#4a5a7a"; font.pixelSize: 10; elide: Text.ElideRight; Layout.preferredWidth: 60; visible: backend.systemActivity === "" }
             MiniSparkline { label: "CPU"; valueText: backend.cpuText; series: backend.cpuSeries }
             MiniSparkline { label: "RAM"; valueText: backend.ramText; series: backend.ramSeries }
             MiniSparkline { visible: backend.hasBattery; label: "BAT"; valueText: backend.batText; series: backend.batSeries }

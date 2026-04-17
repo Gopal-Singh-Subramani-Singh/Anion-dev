@@ -25,8 +25,8 @@ from pydbus import SessionBus
 from pydbus.generic import signal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from anion_ct import EventLogger
-from anion_graph import GraphEngine
+from system.anion_ct import EventLogger
+from system.anion_graph import GraphEngine
 
 
 def _iso_now() -> str:

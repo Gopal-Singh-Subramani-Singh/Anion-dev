@@ -2210,6 +2210,108 @@ class EventLogger:
                     cur.execute("CREATE INDEX IF NOT EXISTS idx_event_feedback_event ON event_feedback(event_id);")
                     cur.execute("CREATE INDEX IF NOT EXISTS idx_event_feedback_created ON event_feedback(created_at);")
 
+                    # --- Phase 6 Hardening: Semantic File Metadata ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS semantic_file_metadata (
+                          file_id TEXT PRIMARY KEY,
+                          canonical_path TEXT NOT NULL UNIQUE,
+                          tags TEXT NOT NULL DEFAULT '[]',
+                          summary TEXT NOT NULL DEFAULT '',
+                          content_hash TEXT NOT NULL DEFAULT '',
+                          last_accessed REAL NOT NULL DEFAULT 0,
+                          last_modified REAL NOT NULL DEFAULT 0,
+                          linked_workspace_ids TEXT NOT NULL DEFAULT '[]',
+                          status TEXT NOT NULL DEFAULT 'active'
+                                 CHECK(status IN ('active','inactive')),
+                          created_at REAL NOT NULL,
+                          updated_at REAL NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sfm_canonical ON semantic_file_metadata(canonical_path);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sfm_status ON semantic_file_metadata(status);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sfm_modified ON semantic_file_metadata(last_modified);")
+
+                    # --- Phase 6 Hardening: Semantic Relationships ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS semantic_relationships (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          src_file_id TEXT NOT NULL,
+                          src_type TEXT NOT NULL,
+                          dst_file_id TEXT NOT NULL,
+                          dst_type TEXT NOT NULL,
+                          relation_type TEXT NOT NULL
+                                 CHECK(relation_type IN (
+                                   'semantic_similarity','co_usage',
+                                   'workspace_membership','action_dependency'
+                                 )),
+                          weight REAL NOT NULL DEFAULT 0.5
+                                 CHECK(weight >= 0.0 AND weight <= 1.0),
+                          last_updated REAL NOT NULL,
+                          created_at REAL NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sr_src ON semantic_relationships(src_file_id, src_type);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sr_dst ON semantic_relationships(dst_file_id, dst_type);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sr_relation ON semantic_relationships(relation_type);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_sr_weight ON semantic_relationships(weight);")
+                    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sr_unique_edge ON semantic_relationships(src_file_id, src_type, dst_file_id, dst_type, relation_type);")
+
+                    # --- Phase 7 Hardening (Behavior System): user_patterns table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS user_patterns (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          pattern_type TEXT NOT NULL,
+                          pattern_key TEXT NOT NULL,
+                          value_json TEXT NOT NULL DEFAULT '{}',
+                          frequency INTEGER NOT NULL DEFAULT 1,
+                          confidence REAL NOT NULL DEFAULT 0.1,
+                          first_seen TEXT NOT NULL,
+                          last_seen TEXT NOT NULL,
+                          decay_factor REAL NOT NULL DEFAULT 0.95,
+                          UNIQUE(pattern_type, pattern_key)
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_user_patterns_type ON user_patterns(pattern_type);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_user_patterns_confidence ON user_patterns(confidence);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_user_patterns_last_seen ON user_patterns(last_seen);")
+
+                    # --- Phase 8 Hardening: Recovery Checkpoints ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS recovery_checkpoints (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          scope TEXT NOT NULL,
+                          checkpoint_data TEXT NOT NULL DEFAULT '{}',
+                          created_at TEXT NOT NULL,
+                          metadata TEXT NOT NULL DEFAULT '{}',
+                          size_bytes INTEGER NOT NULL DEFAULT 0
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_recovery_scope ON recovery_checkpoints(scope);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_recovery_created ON recovery_checkpoints(created_at);")
+
+                    # --- Phase 8 Hardening: Performance Traces ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS perf_traces (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          trace_name TEXT NOT NULL,
+                          latency_ms REAL NOT NULL,
+                          recorded_at TEXT NOT NULL,
+                          metadata TEXT NOT NULL DEFAULT '{}'
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_perf_trace_name ON perf_traces(trace_name);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_perf_recorded ON perf_traces(recorded_at);")
+
                     self._conn.commit()
                 return
             except sqlite3.OperationalError as e:

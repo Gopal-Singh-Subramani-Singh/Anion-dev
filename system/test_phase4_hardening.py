@@ -703,20 +703,17 @@ class TestSecurity(unittest.TestCase):
         self.assertFalse(_validate_localhost_url(""))
         self.assertFalse(_validate_localhost_url(None))
 
-    @patch.dict(os.environ, {"ANION_OLLAMA_URL": "http://evil.com:11434"})
     def test_external_url_raises_security_error(self):
         """External base URL raises SecurityError on gateway construction."""
-        # Need to reimport to pick up new env
-        import importlib
         import anion_ollama
-        importlib.reload(anion_ollama)
+        original_url = anion_ollama.OLLAMA_BASE_URL
+        anion_ollama.OLLAMA_BASE_URL = "http://evil.com:11434"
 
-        with self.assertRaises(anion_ollama.SecurityError):
-            anion_ollama.OllamaGateway()
-
-        # Restore
-        os.environ.pop("ANION_OLLAMA_URL", None)
-        importlib.reload(anion_ollama)
+        try:
+            with self.assertRaises(anion_ollama.SecurityError):
+                anion_ollama.OllamaGateway()
+        finally:
+            anion_ollama.OLLAMA_BASE_URL = original_url
 
     def test_input_sanitization_strips_nulls(self):
         """Null bytes are stripped from input."""

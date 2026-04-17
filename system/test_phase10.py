@@ -21,10 +21,10 @@ from unittest.mock import MagicMock, patch
 # Add system dir to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from anion_ct import EventLogger
+from system.anion_ct import EventLogger
 
 # Phase 10 imports
-from anion_triage import (
+from system.anion_triage import (
     TriageEngine,
     DeduplicationEngine,
     CleanupPlanner,
@@ -413,9 +413,9 @@ class TestCleanup(_TestBase):
         dedup = DeduplicationEngine(self.logger)
         trash = TrashManager(self.logger)
         # Redirect trash
-        import anion_triage
-        original_trash = anion_triage.TRASH_DIR
-        anion_triage.TRASH_DIR = self.trash_dir
+        import system.anion_triage
+        original_trash = system.anion_triage.TRASH_DIR
+        system.anion_triage.TRASH_DIR = self.trash_dir
 
         planner = CleanupPlanner(self.logger, engine, dedup, trash)
         plan = planner.create_cleanup_plan({
@@ -428,7 +428,7 @@ class TestCleanup(_TestBase):
         self.assertEqual(plan["intent"], "cleanup_filesystem")
         self.assertGreater(len(plan["steps"]), 0)
 
-        anion_triage.TRASH_DIR = original_trash
+        system.anion_triage.TRASH_DIR = original_trash
 
 
 # ── Trash System Tests ──
@@ -437,13 +437,13 @@ class TestTrashSystem(_TestBase):
 
     def setUp(self):
         super().setUp()
-        import anion_triage
-        self._original_trash = anion_triage.TRASH_DIR
-        anion_triage.TRASH_DIR = self.trash_dir
+        import system.anion_triage
+        self._original_trash = system.anion_triage.TRASH_DIR
+        system.anion_triage.TRASH_DIR = self.trash_dir
 
     def tearDown(self):
-        import anion_triage
-        anion_triage.TRASH_DIR = self._original_trash
+        import system.anion_triage
+        system.anion_triage.TRASH_DIR = self._original_trash
         super().tearDown()
 
     def test_move_to_trash(self):
@@ -501,13 +501,13 @@ class TestUndoSystem(_TestBase):
 
     def setUp(self):
         super().setUp()
-        import anion_triage
-        self._original_trash = anion_triage.TRASH_DIR
-        anion_triage.TRASH_DIR = self.trash_dir
+        import system.anion_triage
+        self._original_trash = system.anion_triage.TRASH_DIR
+        system.anion_triage.TRASH_DIR = self.trash_dir
 
     def tearDown(self):
-        import anion_triage
-        anion_triage.TRASH_DIR = self._original_trash
+        import system.anion_triage
+        system.anion_triage.TRASH_DIR = self._original_trash
         super().tearDown()
 
     def test_record_action(self):
@@ -587,9 +587,9 @@ class TestConfiguration(unittest.TestCase):
         test_dir = tempfile.mkdtemp(prefix="anion_cfg_test_")
         cfg_path = os.path.join(test_dir, "config.json")
         try:
-            import anion_triage
-            original = anion_triage.CONFIG_PATH
-            anion_triage.CONFIG_PATH = cfg_path
+            import system.anion_triage
+            original = system.anion_triage.CONFIG_PATH
+            system.anion_triage.CONFIG_PATH = cfg_path
 
             test_cfg = {"triage_enabled": False, "cleanup_auto_level": 1}
             result = save_config(test_cfg)
@@ -599,7 +599,7 @@ class TestConfiguration(unittest.TestCase):
             self.assertFalse(loaded["triage_enabled"])
             self.assertEqual(loaded["cleanup_auto_level"], 1)
 
-            anion_triage.CONFIG_PATH = original
+            system.anion_triage.CONFIG_PATH = original
         finally:
             shutil.rmtree(test_dir, ignore_errors=True)
 
@@ -644,9 +644,9 @@ class TestEventEmission(_TestBase):
 
     def test_trash_emits_event(self):
         path = self._create_file("event_test.txt", "data")
-        import anion_triage
-        original = anion_triage.TRASH_DIR
-        anion_triage.TRASH_DIR = self.trash_dir
+        import system.anion_triage
+        original = system.anion_triage.TRASH_DIR
+        system.anion_triage.TRASH_DIR = self.trash_dir
 
         trash = TrashManager(self.logger)
         trash.move_to_trash(path)
@@ -657,7 +657,7 @@ class TestEventEmission(_TestBase):
             rows = cur.fetchall()
         self.assertGreater(len(rows), 0)
 
-        anion_triage.TRASH_DIR = original
+        system.anion_triage.TRASH_DIR = original
 
     def test_suggestion_emits_event(self):
         content = "emit test content"
@@ -700,9 +700,9 @@ class TestIntegration(_TestBase):
 
     def test_full_triage_workflow(self):
         """Full workflow: scan → detect duplicates → preview → resolve → undo."""
-        import anion_triage
-        original = anion_triage.TRASH_DIR
-        anion_triage.TRASH_DIR = self.trash_dir
+        import system.anion_triage
+        original = system.anion_triage.TRASH_DIR
+        system.anion_triage.TRASH_DIR = self.trash_dir
 
         content = "integration test content"
         p1 = self._create_file("keep.txt", content)
@@ -738,11 +738,11 @@ class TestIntegration(_TestBase):
         self.assertTrue(undo_result["ok"])
         self.assertTrue(os.path.exists(p1))
 
-        anion_triage.TRASH_DIR = original
+        system.anion_triage.TRASH_DIR = original
 
     def test_intent_tools_in_system_prompt(self):
         """Verify triage tools are listed in intent engine system prompt."""
-        from anion_intent import SYSTEM_PROMPT
+        from system.anion_intent import SYSTEM_PROMPT
         self.assertIn("triage.start_scan", SYSTEM_PROMPT)
         self.assertIn("triage.move_to_trash", SYSTEM_PROMPT)
         self.assertIn("triage.resolve_duplicates", SYSTEM_PROMPT)
@@ -751,7 +751,7 @@ class TestIntegration(_TestBase):
 
     def test_coordinator_suggestion_types(self):
         """Verify Phase 10 suggestion types are registered."""
-        from anion_coordinator import SUGGESTION_TYPES
+        from system.anion_coordinator import SUGGESTION_TYPES
         self.assertIn("duplicate_cleanup", SUGGESTION_TYPES)
         self.assertIn("organize_files", SUGGESTION_TYPES)
         self.assertIn("old_file_cleanup", SUGGESTION_TYPES)
@@ -759,7 +759,7 @@ class TestIntegration(_TestBase):
 
     def test_dbus_bridge_services(self):
         """Verify triage service is registered in D-Bus bridge."""
-        from anion_dbus_bridge import SERVICES
+        from system.anion_dbus_bridge import SERVICES
         self.assertIn("triage", SERVICES)
         self.assertEqual(SERVICES["triage"], "org.anion.v1.Triage")
 

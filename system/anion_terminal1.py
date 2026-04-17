@@ -1722,6 +1722,12 @@ class AnionShell:
         self.beginner = BEGINNER_MODE_DEFAULT
         self.plugins = PluginManager(self)
         try:
+            from anion_dbus_bridge import DBusBridge
+            self.dbus = DBusBridge()
+        except ImportError:
+            self.dbus = None
+
+        try:
             self.logger = AnionDLoggerAdapter()
         except Exception:
             self.logger = EventLogger() if EventLogger else None
@@ -1752,6 +1758,10 @@ class AnionShell:
           :mode beginner|power   Toggle confirmations + receipts
           :raw on|off        Toggle raw stdout when table is shown
           :maxrows <n>       Limit number of rows in file tables
+          :health            Show system circuit breaker health
+          :perf              Show performance latency metrics
+          :suggestions       Show active Coordinator AI loop suggestions
+          :triage            Triage local files (Phase 10)
           :help              This help
           :quit / :exit      Exit
         """); return True
@@ -1869,6 +1879,98 @@ class AnionShell:
             return True
         if cmd == ":git":
             git_mode()
+            return True
+
+        # Phase 8/10 DBus Integrations
+        if cmd == ":health":
+            if not self.dbus:
+                printc("D-Bus integration not available (DBusBridge failed to load).", "red"); return True
+            health = self.dbus.get_system_health()
+            if not health:
+                printc("Failed to retrieve system health (daemon may be down).", "yellow"); return True
+            table = Table(title="System Circuit Breakers", box=box.SIMPLE_HEAVY, header_style="bold cyan")
+            table.add_column("Component", style="bold")
+            table.add_column("State", width=12)
+            table.add_column("Failures", justify="right")
+            comps = health.get("components", {})
+            for comp_name, comp_data in comps.items():
+                state = comp_data.get("state", "unknown")
+                c_str = f"[green]{state}[/green]" if state == "closed" else f"[red]{state}[/red]"
+                table.add_row(comp_name, c_str, str(comp_data.get("failure_count", 0)))
+            _console.print(table)
+            _console.print(f"[dim]Overall Healthy: {health.get('overall_healthy', False)}[/dim]")
+            return True
+
+        if cmd == ":perf":
+            if not self.dbus:
+                printc("D-Bus integration not available.", "red"); return True
+            perf = self.dbus.get_perf_report()
+            if not perf:
+                printc("Failed to retrieve perf report (daemon may be down).", "yellow"); return True
+            table = Table(title="Performance Tracer (Latency)", box=box.SIMPLE_HEAVY, header_style="bold cyan")
+            table.add_column("Trace", style="bold")
+            table.add_column("Count", justify="right")
+            table.add_column("p50 (ms)", justify="right")
+            table.add_column("p95 (ms)", justify="right")
+            table.add_column("Max (ms)", justify="right", style="red")
+            histograms = perf.get("histograms", {})
+            for trace_name, hist in histograms.items():
+                table.add_row(
+                    trace_name,
+                    str(hist.get("count", 0)),
+                    f"{hist.get('p50', 0):.1f}",
+                    f"{hist.get('p95', 0):.1f}",
+                    f"{hist.get('max', 0):.1f}"
+                )
+            _console.print(table)
+            _console.print(f"[dim]Total traces recorded: {perf.get('trace_count', 0)}[/dim]")
+            return True
+
+        if cmd == ":suggestions":
+            if not self.dbus:
+                printc("D-Bus integration not available.", "red"); return True
+            n = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 5
+            suggs = self.dbus.get_suggestions(n)
+            if not suggs:
+                printc("(no active coordinator suggestions)", "dim"); return True
+            table = Table(title="Active Coordinator Suggestions", box=box.SIMPLE_HEAVY, header_style="bold cyan")
+            table.add_column("Type", style="bold")
+            table.add_column("Triggered By", overflow="fold")
+            table.add_column("Priority", justify="right")
+            table.add_column("NL Hint")
+            for s in suggs:
+                table.add_row(
+                    s.get("type", "unknown"),
+                    s.get("data", {}).get("trigger", ""),
+                    str(s.get("priority", 0)),
+                    s.get("nl_hint", "")
+                )
+            _console.print(table)
+            return True
+
+        if cmd == ":triage":
+            if not self.dbus:
+                printc("D-Bus integration not available.", "red"); return True
+            if len(parts) < 2:
+                printc("Usage: :triage scan [path] | :triage duplicates | :triage config | :triage trash", "yellow")
+                return True
+            subcmd = parts[1]
+            if subcmd == "scan":
+                paths = parts[2:] if len(parts) > 2 else []
+                res = self.dbus.start_triage_scan(paths)
+                for r in res:
+                    printc(f"Scan `{r.get('path')}` -> {r.get('status')} ({r.get('file_count')} files)", "cyan")
+            elif subcmd == "duplicates":
+                res = self.dbus.get_duplicates()
+                print(json.dumps(res, indent=2))  # Display the raw dupe dict
+            elif subcmd == "trash":
+                res = self.dbus.list_trash()
+                print(json.dumps(res, indent=2))
+            elif subcmd == "config":
+                res = self.dbus.get_triage_config()
+                print(json.dumps(res, indent=2))
+            else:
+                printc(f"Unknown triage subcmd: {subcmd}", "red")
             return True
 
 

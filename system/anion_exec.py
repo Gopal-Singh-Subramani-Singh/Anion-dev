@@ -35,6 +35,14 @@ from pydbus import SessionBus
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - [%(name)s] %(levelname)s: %(message)s')
 logger = logging.getLogger("anion-exec")
 
+# Phase 8 Hardening: Performance tracer (fail-safe import)
+try:
+    from anion_perf import PerfTracer as _PerfTracer
+    _HAS_PERF = True
+except ImportError:
+    _PerfTracer = None
+    _HAS_PERF = False
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # PART 2: Safety Layer
@@ -705,6 +713,14 @@ class ExecutionEngine:
         # Configurable blocked paths
         self.blocked_paths = list(DEFAULT_BLOCKED_PATHS)
 
+        # Phase 8 Hardening: Performance tracer
+        self._perf_tracer = None
+        if _HAS_PERF:
+            try:
+                self._perf_tracer = _PerfTracer(self.event_logger)
+            except Exception:
+                self._perf_tracer = None
+
     # ── Public API ──
 
     def execute_plan(self, plan: Dict[str, Any], callback=None, cancel_event=None) -> None:
@@ -914,6 +930,13 @@ class ExecutionEngine:
         try:
             res = self._run_tool(tool, args, action_id, plan_id)
             latency_ms = int((time.time() - t0) * 1000)
+
+            # Phase 8 Hardening: Record step execution latency
+            if self._perf_tracer:
+                try:
+                    self._perf_tracer.record("exec.step_execution", float(latency_ms))
+                except Exception:
+                    pass
 
             step["status"] = "success"
             step["output"] = str(res)
