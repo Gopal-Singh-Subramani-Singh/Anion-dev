@@ -26,6 +26,12 @@ from PySide6.QtCore import (
 import json
 import urllib.request
 from aniond_client import call as daemon_call, DEFAULT_SOCK  # uses daemon RPC contract
+from anion_assistant import (
+    classify_message as _assistant_classify_message,
+    build_grounded_response as _assistant_grounded_response,
+    build_suggestions as _assistant_build_suggestions,
+    SessionMemory as _AssistantSessionMemory,
+)
 
 # Phase 8A: D-Bus integration bridge
 try:
@@ -302,6 +308,73 @@ class FileResultsModel(QAbstractListModel):
             )
         self.beginResetModel()
         self._items = items
+        self.endResetModel()
+
+
+@dataclass
+class AssistantChatRow:
+    role: str = "assistant"            # user | assistant | system
+    kind: str = "message"              # message | action | suggestion
+    text: str = ""
+    query_type: str = ""
+    reason: str = ""
+    confidence: float = 0.0
+    ts: str = ""
+
+
+class AssistantChatModel(QAbstractListModel):
+    RoleRole = Qt.UserRole + 1
+    KindRole = Qt.UserRole + 2
+    TextRole = Qt.UserRole + 3
+    QueryTypeRole = Qt.UserRole + 4
+    ReasonRole = Qt.UserRole + 5
+    ConfidenceRole = Qt.UserRole + 6
+    TsRole = Qt.UserRole + 7
+
+    def __init__(self):
+        super().__init__()
+        self._items: List[AssistantChatRow] = []
+
+    def roleNames(self):
+        return {
+            self.RoleRole: b"chatRole",
+            self.KindRole: b"chatKind",
+            self.TextRole: b"chatText",
+            self.QueryTypeRole: b"chatQueryType",
+            self.ReasonRole: b"chatReason",
+            self.ConfidenceRole: b"chatConfidence",
+            self.TsRole: b"chatTs",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        it = self._items[index.row()]
+        if role == self.RoleRole: return it.role
+        if role == self.KindRole: return it.kind
+        if role == self.TextRole: return it.text
+        if role == self.QueryTypeRole: return it.query_type
+        if role == self.ReasonRole: return it.reason
+        if role == self.ConfidenceRole: return float(it.confidence)
+        if role == self.TsRole: return it.ts
+        return None
+
+    def add_row(self, row: AssistantChatRow, max_rows: int = 80):
+        self.beginInsertRows(QModelIndex(), len(self._items), len(self._items))
+        self._items.append(row)
+        self.endInsertRows()
+        if len(self._items) > max_rows:
+            cut = len(self._items) - max_rows
+            self.beginRemoveRows(QModelIndex(), 0, cut - 1)
+            self._items = self._items[cut:]
+            self.endRemoveRows()
+
+    def clear(self):
+        self.beginResetModel()
+        self._items = []
         self.endResetModel()
 
 
@@ -1320,6 +1393,7 @@ class AnionBackend(QObject):
     triageModelChanged = Signal()
     # Phase 5 UI Hardening signals
     systemActivityChanged = Signal()
+    assistantChatChanged = Signal()
 
 
     def __init__(self, sock_path: str = DEFAULT_SOCK) -> None:
@@ -1332,6 +1406,8 @@ class AnionBackend(QObject):
         self._pinned_paths = [] # Added from instruction
         self._active_window_context = "Desktop"
         self._situation_bulletin = "Scanning system awareness..."
+        self._assistant_session = _AssistantSessionMemory(max_messages=16, max_chars=1200)
+        self._assistant_chat_open_logged = False
 
         # ── Phase 5: Transparency layer ──
         self._system_activity = ""  # "What is happening right now"
@@ -1353,6 +1429,7 @@ class AnionBackend(QObject):
         self._summary_model = SummaryModel()
 
         self._results_model = FileResultsModel() # Changed from instruction: self.resultsModel to self._results_model, and FileResultsModel to ResultsModel (assuming ResultsModel is the new name for FileResultsModel based on later usage in searchCT)
+        self._assistant_chat_model = AssistantChatModel()
         self.activityModel = ActivityModel()
         self.undoModel = UndoModel()
 
@@ -1528,13 +1605,50 @@ class AnionBackend(QObject):
     def _log_ui_event(self, event: str, meta: dict = None):
         """Log a ui.* namespaced event to the daemon for observability."""
         try:
-            self._call("events_log", {
+            self._call("log_event", {
                 "source": "ui",
                 "event": event,
-                "metadata": meta or {},
+                "meta": meta or {},
             }, timeout=2.0)
         except Exception:
             pass  # Never crash the UI for logging
+
+    def _log_assistant_event(self, event: str, query_type: str = "", t0: float = 0.0, extra: dict = None):
+        meta = {
+            "query_type": query_type or "unknown",
+            "latency_ms": int((time.time() - t0) * 1000) if t0 else 0,
+        }
+        if extra:
+            meta.update(extra)
+        self._log_ui_event(event, meta)
+
+    def _append_assistant_chat(
+        self,
+        role: str,
+        text: str,
+        kind: str = "message",
+        query_type: str = "",
+        reason: str = "",
+        confidence: float = 0.0,
+    ) -> None:
+        self._assistant_chat_model.add_row(
+            AssistantChatRow(
+                role=(role or "assistant"),
+                kind=(kind or "message"),
+                text=(text or "").strip(),
+                query_type=(query_type or ""),
+                reason=(reason or ""),
+                confidence=float(confidence or 0.0),
+                ts=time.strftime("%H:%M:%S"),
+            )
+        )
+        self.assistantChatChanged.emit()
+
+    def _open_assistant_chat_if_needed(self):
+        if self._assistant_chat_open_logged:
+            return
+        self._assistant_chat_open_logged = True
+        self._log_assistant_event("assistant.chat_opened", "unknown", time.time(), {"surface": "main_panel"})
 
     # ── Phase 5: Graceful Degradation ──
 
@@ -2712,6 +2826,10 @@ class AnionBackend(QObject):
     def planModel(self):
         return self._plan_model
 
+    @Property(QObject, notify=assistantChatChanged)
+    def assistantChatModel(self):
+        return self._assistant_chat_model
+
     @Property(int, notify=activeTabChanged)
     def activeTab(self):
         return self._active_tab
@@ -3193,14 +3311,27 @@ class AnionBackend(QObject):
             self._set_status("Search error")
 
         self._start_worker(fn, done, err)
+
+    @Slot(str)
+    def sendAssistantMessage(self, text: str) -> None:
+        self.runIntent(text)
+
     @Slot(str)
     def runIntent(self, text: str) -> None:
         t = (text or "").strip()
         import sys
+        t0 = time.time()
         
         if not t:
             self._set_intent_text("")
             return
+
+        query_type = _assistant_classify_message(t)
+        self._open_assistant_chat_if_needed()
+        self._assistant_session.add("user", t)
+        self._append_assistant_chat("user", t, "message", query_type)
+        self._log_assistant_event("assistant.message_sent", query_type, t0, {"message_len": len(t)})
+        self._log_assistant_event("assistant.query_received", query_type, t0, {"message_len": len(t)})
 
         self._set_system_activity("Processing intent…")
         # Log safe telemetry (just length, not raw query)
@@ -3225,6 +3356,9 @@ class AnionBackend(QObject):
             def done_vision(resp_text: str):
                 self._set_status("Ready")
                 self._set_intent_text(f"VISION ANALYSIS:\n\n{resp_text}")
+                self._append_assistant_chat("assistant", str(resp_text or ""), "message", query_type)
+                self._log_assistant_event("assistant.message_received", query_type, t0, {"vision": True})
+                self._log_assistant_event("assistant.response_generated", query_type, t0, {"vision": True})
                 # Log the vision analysis to the Context Tree
                 self._call("log_event", {
                     "source": "vision",
@@ -3236,6 +3370,7 @@ class AnionBackend(QObject):
                 self._set_status("Ready")
                 self._set_intent_text(f"[VISION ERROR] {msg}")
                 self.errorToast.emit(msg)
+                self._log_assistant_event("assistant.response_failed", query_type, t0, {"vision_error": msg[:200]})
                 
             self._start_worker(fn_vision, done_vision, err_vision)
             return
@@ -3369,6 +3504,9 @@ class AnionBackend(QObject):
                         lines.append(f"\n(+ {len(locations) - 10} more files)")
 
                     self._set_preview("\n".join(lines))
+                    self._append_assistant_chat("assistant", f"Found {len(locations)} import location group(s) for {mod}.", "message", query_type)
+                    self._log_assistant_event("assistant.message_received", query_type, t0, {"import_hits": len(locations)})
+                    self._log_assistant_event("assistant.response_generated", query_type, t0, {"import_hits": len(locations)})
 
                     # Also auto-select/open the first matched file
                     first_path = (locations[0].get("path") or "").strip()
@@ -3396,6 +3534,9 @@ class AnionBackend(QObject):
                         f"I listed the most relevant files; open them to inspect.\n\n"
                         f"Tip: try searching exact text: `import {mod}` or `from {mod} import`."
                     )
+                    self._append_assistant_chat("assistant", f"I found relevant files for '{mod}' but no direct import line in top snippets.", "message", query_type)
+                    self._log_assistant_event("assistant.message_received", query_type, t0, {"import_hits": len(hits)})
+                    self._log_assistant_event("assistant.response_generated", query_type, t0, {"import_hits": len(hits)})
                     self._set_status("Ready")
                     return
 
@@ -3407,13 +3548,135 @@ class AnionBackend(QObject):
                     f"- Search again with a smaller token (e.g. '{mod.split('.')[0]}')\n"
                     "- Use semantic search (Ctrl+Enter)"
                 )
+                self._append_assistant_chat("assistant", "I don't have enough context.", "message", query_type)
+                self._log_assistant_event("assistant.response_generated", query_type, t0, {"import_hits": 0})
                 self._set_status("Ready")
 
             def err_import(msg: str):
                 self.errorToast.emit(msg)
                 self._set_status("Ready")
+                self._log_assistant_event("assistant.response_failed", query_type, t0, {"import_error": msg[:200]})
 
             self._start_worker(fn_import, done_import, err_import)
+            return
+
+        if query_type in ("query", "hybrid"):
+            self._set_status("assistant query…")
+
+            def fn_query():
+                context = {
+                    "workspace": self._active_workspace_name,
+                    "history": list(self._assistant_session.messages[-6:]),
+                    "memory": [],
+                    "semantic": [],
+                    "behavior": self._system_activity,
+                }
+
+                # memory/context grounding
+                try:
+                    cp = self._call("context_pack", {
+                        "max_terminal": 6,
+                        "max_errors": 3,
+                        "max_undo": 4,
+                        "max_summaries": 3,
+                        "exclude_telemetry": True,
+                    }, timeout=4.0)
+                    if cp.get("ok"):
+                        blocks = (cp.get("data") or {}).get("blocks") or {}
+                        context["memory"] = (blocks.get("summaries") or [])[:4]
+                        context["history"] = (blocks.get("terminal_recent") or [])[:6]
+                except Exception:
+                    pass
+
+                # semantic grounding
+                try:
+                    sr = self._call("files_search", {"query": t, "k": 5, "mode": "hybrid"}, timeout=5.0)
+                    if sr.get("ok"):
+                        rows = (sr.get("data") or {}).get("rows") or (sr.get("data") or {}).get("results") or []
+                        context["semantic"] = rows[:5]
+                except Exception:
+                    pass
+
+                grounded = _assistant_grounded_response(t, context)
+                response_text = grounded
+                llm_failed = False
+
+                if grounded != "I don't have enough context.":
+                    model = (self._current_model or "").strip() or os.environ.get("ANION_LLM_MODEL", "")
+                    prompt = (
+                        "You are Anion assistant.\n"
+                        "Use only the grounded context below.\n"
+                        "If context is insufficient, answer exactly: I don't have enough context.\n\n"
+                        f"CONTEXT:\n{grounded}\n\n"
+                        f"USER:\n{t}\n"
+                    )
+                    llm_text = self._ollama_chat(prompt, model)
+                    if not llm_text or str(llm_text).startswith("__ERR_AI__"):
+                        llm_failed = True
+                        response_text = grounded if grounded else "I don't have enough context."
+                    else:
+                        response_text = llm_text.strip()
+
+                suggestions = _assistant_build_suggestions(query_type, context)
+                action_preview = None
+                if query_type == "hybrid":
+                    iv1 = self._call("intent_v1", {"text": t, "client": "ui.assistant"}, timeout=20.0)
+                    if iv1.get("ok"):
+                        d = iv1.get("data") or {}
+                        action_preview = {
+                            "goal": d.get("goal") or "",
+                            "plan": d.get("plan") or [],
+                            "confidence": d.get("confidence"),
+                        }
+
+                return {
+                    "response": response_text or "I don't have enough context.",
+                    "suggestions": suggestions,
+                    "llm_failed": llm_failed,
+                    "action_preview": action_preview,
+                }
+
+            def done_query(res: Dict[str, Any]):
+                response = str(res.get("response") or "I don't have enough context.")
+                self._assistant_session.add("assistant", response)
+                self._append_assistant_chat("assistant", response, "message", query_type)
+                self._set_preview(response)
+                self._set_status("Ready")
+                self._log_assistant_event("assistant.message_received", query_type, t0, {"chars": len(response)})
+                self._log_assistant_event("assistant.response_generated", query_type, t0, {"chars": len(response)})
+
+                for s in (res.get("suggestions") or []):
+                    msg = str(s.get("message") or "").strip()
+                    if not msg:
+                        continue
+                    reason = str(s.get("reason") or "")
+                    conf = float(s.get("confidence") or 0.0)
+                    self._append_assistant_chat("system", msg, "suggestion", query_type, reason, conf)
+                    self._log_assistant_event("assistant.suggestion_shown", query_type, t0, {"confidence": conf})
+
+                ap = res.get("action_preview") or {}
+                if query_type == "hybrid" and ap.get("goal"):
+                    self._append_assistant_chat(
+                        "system",
+                        f"Planned action: {ap.get('goal')}",
+                        "action",
+                        query_type,
+                        "Hybrid request includes an action. Approval is required before execution.",
+                        float(ap.get("confidence") or 0.0),
+                    )
+                    self.createIntentPlan(t)
+
+                if res.get("llm_failed"):
+                    self._log_assistant_event("assistant.response_failed", query_type, t0, {"reason": "llm_fallback"})
+
+            def err_query(msg: str):
+                self._set_status("Ready")
+                fallback = "I don't have enough context."
+                self._append_assistant_chat("assistant", fallback, "message", query_type)
+                self.errorToast.emit(msg)
+                self._log_assistant_event("assistant.response_failed", query_type, t0, {"error": msg[:200]})
+
+            self._start_worker(fn_query, done_query, err_query)
             return
 
         # ----------------------------
@@ -3428,6 +3691,7 @@ class AnionBackend(QObject):
             if not resp.get("ok"):
                 self.errorToast.emit(resp.get("error") or "intent_v1 failed")
                 self._set_status("intent failed")
+                self._log_assistant_event("assistant.response_failed", query_type, t0, {"reason": "intent_v1_failed"})
                 return
 
             data = resp.get("data") or {}
@@ -3450,7 +3714,25 @@ class AnionBackend(QObject):
             lines.append(f"RISK: {risk}   ROUTE: {route}   CONF: {conf}")
             if atype:
                 lines.append(f"ACTION: {atype}: {acontent}")
-            self._set_intent_text("\n".join(lines))
+            rendered = "\n".join(lines)
+            self._set_intent_text(rendered)
+            self._assistant_session.add("assistant", rendered)
+            self._append_assistant_chat("assistant", rendered, "message", query_type)
+            self._log_assistant_event("assistant.message_received", query_type, t0, {"chars": len(rendered)})
+            self._log_assistant_event("assistant.response_generated", query_type, t0, {"chars": len(rendered)})
+
+            if query_type == "command" and atype in ("TOOL", "SHELL"):
+                self._append_assistant_chat(
+                    "system",
+                    f"Action request acknowledged: {goal or t}",
+                    "action",
+                    query_type,
+                    "Execution will only happen through Intent Engine plan approval.",
+                    float(conf or 0.0),
+                )
+                self.createIntentPlan(t)
+                self._set_status("Plan staged")
+                return
 
             # ---- MVP v0 dispatcher (read-only) ----
             if atype == "TOOL":
@@ -3941,6 +4223,7 @@ class AnionBackend(QObject):
         def err(msg: str):
             self.errorToast.emit(msg)
             self._set_status("intent error")
+            self._log_assistant_event("assistant.response_failed", query_type, t0, {"error": msg[:200]})
 
         self._start_worker(fn, done, err)
 

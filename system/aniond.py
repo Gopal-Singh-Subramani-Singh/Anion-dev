@@ -530,6 +530,14 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             logger.log_event(source, event, meta)
             return {"ok": True, "data": {"logged": True}}
 
+        elif op == "events_log":
+            # Backward-compatible alias used by older UI paths.
+            source = payload.get("source", "app")
+            event = payload.get("event", "")
+            meta = payload.get("metadata", {}) or {}
+            logger.log_event(source, event, meta)
+            return {"ok": True, "data": {"logged": True}}
+
 
         elif op == "search":
             q = (payload.get("query", "") or "").strip()

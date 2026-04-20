@@ -138,10 +138,10 @@ class TestPhase5UIHardening(unittest.TestCase):
         backend._log_ui_event("ui.test_event", {"some": "data"})
         
         # Verify exact RPC structure expected by EventLogger
-        backend._call.assert_called_with("events_log", {
+        backend._call.assert_called_with("log_event", {
             "source": "ui",
             "event": "ui.test_event",
-            "metadata": {"some": "data"}
+            "meta": {"some": "data"}
         }, timeout=2.0)
 
 

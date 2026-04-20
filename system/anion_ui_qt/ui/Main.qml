@@ -419,6 +419,87 @@ Window {
                     }
                 }
 
+                // ── Assistant Chat Surface ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 280
+                    radius: 12
+                    color: "#0a0f1a"
+                    border.color: "#1a2a45"
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "💬 ASSISTANT"; color: "#22d3ee"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.2 }
+                            Item { Layout.fillWidth: true }
+                            Text { text: "query / command / hybrid"; color: "#2a4060"; font.pixelSize: 9 }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: 8
+                            color: "#060810"
+                            border.color: "#141e35"
+
+                            ListView {
+                                id: assistantChat
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                clip: true
+                                spacing: 6
+                                model: backend.assistantChatModel
+
+                                delegate: Rectangle {
+                                    width: assistantChat.width
+                                    height: msgCol.implicitHeight + 10
+                                    radius: 8
+                                    color: chatRole === "user" ? "#0f2240" : (chatKind === "action" ? "#1f1408" : (chatKind === "suggestion" ? "#102215" : "#10192a"))
+                                    border.color: chatRole === "user" ? "#2b6cff" : (chatKind === "action" ? "#ff6a3d" : (chatKind === "suggestion" ? "#00ff88" : "#23314d"))
+
+                                    ColumnLayout {
+                                        id: msgCol
+                                        anchors.fill: parent
+                                        anchors.margins: 8
+                                        spacing: 3
+                                        Text { text: (chatRole || "assistant").toUpperCase() + (chatQueryType ? (" • " + chatQueryType) : ""); color: "#6a8ac0"; font.pixelSize: 9; font.bold: true }
+                                        Text { text: chatText; color: "#cde0ff"; wrapMode: Text.Wrap; font.pixelSize: 11; Layout.fillWidth: true }
+                                        Text { visible: chatReason && chatReason.length > 0; text: "Why: " + chatReason + " (conf " + Number(chatConfidence).toFixed(2) + ")"; color: "#7aa0c8"; wrapMode: Text.Wrap; font.pixelSize: 9; Layout.fillWidth: true }
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            TextField {
+                                id: assistantInput
+                                Layout.fillWidth: true
+                                placeholderText: "Ask about current state or request an action…"
+                                onAccepted: {
+                                    if (assistantInput.text.trim().length > 0) {
+                                        backend.sendAssistantMessage(assistantInput.text)
+                                        assistantInput.text = ""
+                                    }
+                                }
+                            }
+                            Button {
+                                text: "Send"
+                                enabled: assistantInput.text.trim().length > 0
+                                onClicked: {
+                                    backend.sendAssistantMessage(assistantInput.text)
+                                    assistantInput.text = ""
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // ── Intent result ──
                 Rectangle {
                     Layout.fillWidth: true
