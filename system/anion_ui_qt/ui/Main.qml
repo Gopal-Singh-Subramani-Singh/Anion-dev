@@ -419,6 +419,72 @@ Window {
                     }
                 }
 
+                // ── Assistant chat surface (Phase 12) ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 260
+                    radius: 12; color: "#0a0f1a"; border.color: "#141e35"
+                    Component.onCompleted: backend.openAssistantChat()
+
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 10; spacing: 8
+
+                        Text { text: "ASSISTANT CHAT"; color: "#22d3ee"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.2 }
+
+                        ListView {
+                            id: assistantChat
+                            Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                            model: backend.assistantChatModel
+                            spacing: 6
+
+                            delegate: Rectangle {
+                                width: assistantChat.width
+                                radius: 8
+                                color: model.role === "user" ? "#1a2438" : (model.kind === "suggestion" ? "#14231a" : "#101728")
+                                border.color: model.kind === "suggestion" ? "#2d6a4f" : "#1b2945"
+                                height: body.implicitHeight + whyText.implicitHeight + 16
+
+                                Column {
+                                    anchors.fill: parent; anchors.margins: 8; spacing: 4
+                                    Text { id: body; text: model.text; wrapMode: Text.Wrap; color: "#d0e0ff"; font.pixelSize: 11; width: assistantChat.width - 20 }
+                                    Text {
+                                        id: whyText
+                                        visible: model.reason && model.reason.length > 0
+                                        text: "Why: " + model.reason + (model.confidence > 0 ? "  (" + Number(model.confidence).toFixed(2) + ")" : "")
+                                        color: "#7cc59d"
+                                        font.pixelSize: 10
+                                        width: assistantChat.width - 20
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            TextField {
+                                id: assistantInput
+                                Layout.fillWidth: true
+                                placeholderText: "Ask about state or request an action..."
+                                onAccepted: {
+                                    if (assistantInput.text.trim().length > 0) {
+                                        backend.assistantSendMessage(assistantInput.text)
+                                        assistantInput.text = ""
+                                    }
+                                }
+                            }
+                            Button {
+                                text: "Send"
+                                enabled: assistantInput.text.trim().length > 0
+                                onClicked: {
+                                    backend.assistantSendMessage(assistantInput.text)
+                                    assistantInput.text = ""
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // ── Intent result ──
                 Rectangle {
                     Layout.fillWidth: true

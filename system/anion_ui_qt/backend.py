@@ -90,6 +90,13 @@ def _parse_tool_call(s: str):
 
 import mimetypes
 from datetime import datetime
+from anion_assistant import (
+    NOT_ENOUGH_CONTEXT,
+    bounded_message,
+    build_action_suggestion,
+    classify_message_type,
+    detect_query_topic,
+)
 
 BINARY_EXTS = {
     ".zip",".deb",".rpm",".7z",".rar",".tar",".gz",".bz2",".xz",
@@ -755,6 +762,65 @@ class UndoHintModel(QAbstractListModel):
         self.endResetModel()
 
 
+@dataclass
+class AssistantMessageRow:
+    role: str = "assistant"  # user | assistant | system
+    text: str = ""
+    kind: str = "message"    # message | action | suggestion
+    query_type: str = "query"
+    reason: str = ""
+    confidence: float = 0.0
+
+
+class AssistantMessageModel(QAbstractListModel):
+    RoleUserRole = Qt.UserRole + 1
+    TextRole = Qt.UserRole + 2
+    KindRole = Qt.UserRole + 3
+    QueryTypeRole = Qt.UserRole + 4
+    ReasonRole = Qt.UserRole + 5
+    ConfidenceRole = Qt.UserRole + 6
+
+    def __init__(self):
+        super().__init__()
+        self._items: List[AssistantMessageRow] = []
+
+    def roleNames(self):
+        return {
+            self.RoleUserRole: b"role",
+            self.TextRole: b"text",
+            self.KindRole: b"kind",
+            self.QueryTypeRole: b"queryType",
+            self.ReasonRole: b"reason",
+            self.ConfidenceRole: b"confidence",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        it = self._items[index.row()]
+        if role == self.RoleUserRole: return it.role
+        if role == self.TextRole: return it.text
+        if role == self.KindRole: return it.kind
+        if role == self.QueryTypeRole: return it.query_type
+        if role == self.ReasonRole: return it.reason
+        if role == self.ConfidenceRole: return float(it.confidence)
+        return None
+
+    def add_item(self, row: AssistantMessageRow):
+        idx = len(self._items)
+        self.beginInsertRows(QModelIndex(), idx, idx)
+        self._items.append(row)
+        self.endInsertRows()
+        # keep rendering bounded
+        while len(self._items) > 80:
+            self.beginRemoveRows(QModelIndex(), 0, 0)
+            self._items.pop(0)
+            self.endRemoveRows()
+
+
 # ── Phase 10 Triage Model ──
 
 @dataclass
@@ -1320,6 +1386,7 @@ class AnionBackend(QObject):
     triageModelChanged = Signal()
     # Phase 5 UI Hardening signals
     systemActivityChanged = Signal()
+    assistantChatModelChanged = Signal()
 
 
     def __init__(self, sock_path: str = DEFAULT_SOCK) -> None:
@@ -1351,6 +1418,10 @@ class AnionBackend(QObject):
         # New Context Tree models
         self._events_model = EventModel()
         self._summary_model = SummaryModel()
+        self._assistant_chat_model = AssistantMessageModel()
+        self._assistant_chat_opened = False
+        self._assistant_recent_messages = deque(maxlen=12)
+        self._assistant_recent_actions = deque(maxlen=8)
 
         self._results_model = FileResultsModel() # Changed from instruction: self.resultsModel to self._results_model, and FileResultsModel to ResultsModel (assuming ResultsModel is the new name for FileResultsModel based on later usage in searchCT)
         self.activityModel = ActivityModel()
@@ -2700,6 +2771,10 @@ class AnionBackend(QObject):
     def pinnedModel(self):
         return self._pinned_model
 
+    @Property(QObject, notify=assistantChatModelChanged)
+    def assistantChatModel(self):
+        return self._assistant_chat_model
+
     @Property(QObject, notify=goalsModelChanged)
     def goalsModel(self):
         return self._goals_model
@@ -2761,6 +2836,199 @@ class AnionBackend(QObject):
         items = [x.strip() for x in (items or []) if x and x.strip()]
         self._suggestions = items[:8]
         self.suggestionsChanged.emit()
+
+    def _assistant_log_event(self, event: str, query_type: str = "", latency_ms: int = 0, extra: dict = None):
+        meta = {"query_type": (query_type or "query")}
+        if latency_ms > 0:
+            meta["latency_ms"] = int(latency_ms)
+        if isinstance(extra, dict):
+            meta.update(extra)
+        self._log_ui_event(event, meta)
+
+    def _assistant_add_message(
+        self,
+        role: str,
+        text: str,
+        kind: str = "message",
+        query_type: str = "query",
+        reason: str = "",
+        confidence: float = 0.0,
+    ):
+        msg = bounded_message(text, 2400)
+        self._assistant_chat_model.add_item(AssistantMessageRow(
+            role=str(role or "assistant"),
+            text=msg,
+            kind=str(kind or "message"),
+            query_type=str(query_type or "query"),
+            reason=str(reason or ""),
+            confidence=float(confidence or 0.0),
+        ))
+        if role == "user":
+            self._assistant_recent_messages.append(msg)
+        elif kind in ("action", "suggestion"):
+            self._assistant_recent_actions.append(msg)
+        self.assistantChatModelChanged.emit()
+
+    @Slot()
+    def openAssistantChat(self):
+        if not self._assistant_chat_opened:
+            self._assistant_chat_opened = True
+            self._assistant_log_event("assistant.chat_opened", extra={"tab": int(self._active_tab)})
+
+    def _assistant_answer_query(self, question: str) -> str:
+        topic = detect_query_topic(question)
+        ctx = self._call("context_pack", {
+            "max_terminal": 12,
+            "max_errors": 5,
+            "max_undo": 5,
+            "max_summaries": 3,
+            "exclude_telemetry": True,
+        }, timeout=8.0)
+        if not isinstance(ctx, dict) or not ctx.get("ok"):
+            return NOT_ENOUGH_CONTEXT
+        blocks = (ctx.get("data") or {}).get("blocks") or {}
+        terminal_recent = blocks.get("terminal_recent") or []
+        summaries = blocks.get("summaries") or []
+
+        if topic == "current_activity":
+            if not terminal_recent:
+                return NOT_ENOUGH_CONTEXT
+            lines = ["You are currently working on:", ""]
+            for row in terminal_recent[:5]:
+                ts = str(row.get("timestamp") or "")[:19].replace("T", " ")
+                evt = str(row.get("event") or "").strip()
+                if evt:
+                    lines.append(f"- [{ts}] {evt}")
+            lines.append("\nWhy: based on recent terminal history in system context.")
+            return "\n".join(lines)
+
+        if topic == "today_changes":
+            today = datetime.utcnow().strftime("%Y-%m-%d")
+            today_rows = [r for r in terminal_recent if str(r.get("timestamp") or "").startswith(today)]
+            if not today_rows:
+                return NOT_ENOUGH_CONTEXT
+            lines = ["Changes today:", ""]
+            for row in today_rows[:6]:
+                evt = str(row.get("event") or "").strip()
+                if evt:
+                    lines.append(f"- {evt}")
+            lines.append("\nWhy: filtered today's terminal events from context history.")
+            return "\n".join(lines)
+
+        if topic == "last_action":
+            if not terminal_recent:
+                return NOT_ENOUGH_CONTEXT
+            row = terminal_recent[0]
+            evt = str(row.get("event") or "").strip()
+            if not evt:
+                return NOT_ENOUGH_CONTEXT
+            return f"Most recent action:\n- {evt}\n\nWhy: this is the latest terminal event."
+
+        if topic == "related_files":
+            q = os.path.basename(self._selected_path) if self._selected_path else question
+            q = bounded_message(q, 120)
+            if not q:
+                return NOT_ENOUGH_CONTEXT
+            fsr = self._call("files_search", {"query": q, "k": 6, "mode": "hybrid"}, timeout=8.0)
+            if not fsr.get("ok"):
+                return NOT_ENOUGH_CONTEXT
+            rows = (fsr.get("data") or {}).get("rows") or (fsr.get("data") or {}).get("results") or []
+            if not rows:
+                return NOT_ENOUGH_CONTEXT
+            lines = ["Related files:", ""]
+            for r in rows[:6]:
+                p = str(r.get("path") or "").strip()
+                if p:
+                    lines.append(f"- {p}")
+            lines.append("\nWhy: derived from semantic file search over indexed workspace files.")
+            return "\n".join(lines)
+
+        context_text = (ctx.get("data") or {}).get("text") or ""
+        if not context_text and not summaries:
+            return NOT_ENOUGH_CONTEXT
+        context_text = bounded_message(context_text, 4500)
+        model = (self._current_model or "").strip() or os.environ.get("ANION_LLM_MODEL", "")
+        if model in getattr(self, "_embed_models", []):
+            return NOT_ENOUGH_CONTEXT
+        prompt = (
+            "You are Anion assistant.\n"
+            "Use only SYSTEM_CONTEXT to answer.\n"
+            "If answer is not present, respond exactly: I don't have enough context.\n"
+            "Keep response concise and grounded.\n\n"
+            f"SYSTEM_CONTEXT:\n{context_text}\n\n"
+            f"QUESTION:\n{bounded_message(question, 500)}"
+        )
+        ai = self._ollama_chat(prompt, model)
+        if not ai or ai.startswith("__ERR_AI__"):
+            return NOT_ENOUGH_CONTEXT
+        return bounded_message(ai, 2200)
+
+    @Slot(str)
+    def assistantSendMessage(self, text: str):
+        q = bounded_message(text)
+        if not q:
+            return
+        self.openAssistantChat()
+        t0 = time.time()
+        query_type = classify_message_type(q)
+        self._assistant_log_event("assistant.message_sent", query_type, extra={"query_len": len(q)})
+        self._assistant_log_event("assistant.query_received", query_type)
+        self._assistant_add_message("user", q, kind="message", query_type=query_type)
+
+        suggestion = build_action_suggestion(q, query_type)
+
+        if query_type == "command":
+            self.createIntentPlan(q)
+            latency = int((time.time() - t0) * 1000)
+            self._assistant_add_message(
+                "assistant",
+                "I created a plan request. Review the plan approval section before execution.",
+                kind="action",
+                query_type=query_type,
+            )
+            self._assistant_log_event("assistant.message_received", query_type, latency)
+            self._assistant_log_event("assistant.response_generated", query_type, latency)
+            if suggestion:
+                self._assistant_add_message(
+                    "system",
+                    str(suggestion.get("title") or ""),
+                    kind="suggestion",
+                    query_type=query_type,
+                    reason=str(suggestion.get("reason") or ""),
+                    confidence=float(suggestion.get("confidence") or 0.0),
+                )
+                self._assistant_log_event("assistant.suggestion_shown", query_type, latency)
+            return
+
+        def fn():
+            return self._assistant_answer_query(q)
+
+        def done(answer: str):
+            latency = int((time.time() - t0) * 1000)
+            response_text = answer if answer else NOT_ENOUGH_CONTEXT
+            self._assistant_add_message("assistant", response_text, kind="message", query_type=query_type)
+            self._assistant_log_event("assistant.message_received", query_type, latency)
+            self._assistant_log_event("assistant.response_generated", query_type, latency)
+            if query_type == "hybrid":
+                self.createIntentPlan(q)
+            if suggestion:
+                self._assistant_add_message(
+                    "system",
+                    str(suggestion.get("title") or ""),
+                    kind="suggestion",
+                    query_type=query_type,
+                    reason=str(suggestion.get("reason") or ""),
+                    confidence=float(suggestion.get("confidence") or 0.0),
+                )
+                self._assistant_log_event("assistant.suggestion_shown", query_type, latency)
+
+        def err(msg: str):
+            latency = int((time.time() - t0) * 1000)
+            self._assistant_add_message("assistant", NOT_ENOUGH_CONTEXT, kind="message", query_type=query_type)
+            self._assistant_log_event("assistant.response_failed", query_type, latency, {"error": _safe_str(msg, 180)})
+
+        self._start_worker(fn, done, err)
+
     def _call(self, op: str, payload: Dict[str, Any], timeout: float = 800.0) -> Dict[str, Any]:
         if op != "ping":
             timeout = max(timeout, 15.0)
@@ -4236,6 +4504,8 @@ class AnionBackend(QObject):
             # Phase 5: Tab-aware polling — only poll for the active tab
             self._activate_tab_timers(idx)
             self._log_ui_event("ui.tab_switched", {"tab": idx})
+        if idx == 0:
+            self.openAssistantChat()
 
     @Slot()
     def refreshGoals(self) -> None:
