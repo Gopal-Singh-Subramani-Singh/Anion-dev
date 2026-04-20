@@ -419,6 +419,184 @@ Window {
                     }
                 }
 
+                // ── Assistant Plan & Execution ──
+                Rectangle {
+                    id: planRect
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: backend.pendingPlanId !== "" ? 240 : 0
+                    radius: 12; color: "#0d111d"; border.color: "#1e293b"
+                    visible: backend.pendingPlanId !== ""
+                    clip: true
+                    
+                    Accessible.name: "Assistant Plan"
+                    Accessible.description: "Proposed plan for the user intent"
+
+                    // Premium Gradient Background
+                    Rectangle {
+                        anchors.fill: parent; radius: 12; opacity: 0.1
+                        gradient: Gradient {
+                            GradientStop { position: 0.0; color: "#ff6a3d" }
+                            GradientStop { position: 1.0; color: "#0d111d" }
+                        }
+                    }
+
+                    property var planData: {
+                        try {
+                            return backend.pendingPlanDataStr ? JSON.parse(backend.pendingPlanDataStr) : {}
+                        } catch (e) {
+                            return {}
+                        }
+                    }
+
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 14; spacing: 8
+                        
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { 
+                                id: planTitle; text: "⚡ ASSISTANT PLAN"; color: "#ff6a3d"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.5 
+                            }
+                            Item { Layout.fillWidth: true }
+                            Rectangle {
+                                width: statusText.width + 12; height: 18; radius: 9
+                                color: Qt.rgba(0,0,0,0.3)
+                                Text { 
+                                    id: statusText; anchors.centerIn: parent
+                                    text: (planRect.planData.status || "UNKNOWN").toUpperCase()
+                                    color: {
+                                        var s = planRect.planData.status;
+                                        if (s === "COMPLETED" || s === "SUCCESS") return "#22c55e";
+                                        if (s === "FAILED" || s === "ERROR") return "#ef4444";
+                                        if (s === "EXECUTING" || s === "RUNNING") return "#eab308";
+                                        return "#ff9a55";
+                                    }
+                                    font.pixelSize: 9; font.bold: true 
+                                }
+                            }
+                        }
+
+                        Text { 
+                            id: planGoalText
+                            text: planRect.planData.goal || planRect.planData.query || "No Goal Specified"
+                            color: "#ffffff"; font.pixelSize: 14; font.bold: true
+                            Layout.fillWidth: true; elide: Text.ElideRight
+                        }
+                        
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "Confidence: " + (planRect.planData.confidence || "0") + "%"; color: "#94a3b8"; font.pixelSize: 10 }
+                            Rectangle { width: 1; height: 10; color: "#334155" }
+                            Text { text: "Route: " + (planRect.planData.route || "fallback"); color: "#94a3b8"; font.pixelSize: 10 }
+                            Rectangle { width: 1; height: 10; color: "#334155" }
+                            Text { text: "Risk: " + (planRect.planData.risk || "low"); color: "#94a3b8"; font.pixelSize: 10 }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; height: 1; color: "#1e293b" }
+
+                        ScrollView {
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            ListView {
+                                id: planStepsList
+                                model: planRect.planData.steps || []
+                                spacing: 6
+                                delegate: RowLayout {
+                                    width: planStepsList.width
+                                    spacing: 10
+                                    
+                                    Rectangle {
+                                        width: 16; height: 16; radius: 8
+                                        color: {
+                                            var s = modelData.status || "pending";
+                                            if (s === "success" || s === "completed") return "#14532d";
+                                            if (s === "failed" || s === "timeout") return "#7f1d1d";
+                                            if (s === "executing" || s === "running") return "#78350f";
+                                            return "#1e293b";
+                                        }
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: {
+                                                var s = modelData.status || "pending";
+                                                if (s === "success" || s === "completed") return "✓";
+                                                if (s === "failed" || s === "timeout") return "!";
+                                                if (s === "executing" || s === "running") return "↻";
+                                                return index + 1;
+                                            }
+                                            color: {
+                                                var s = modelData.status || "pending";
+                                                if (s === "success" || s === "completed") return "#22c55e";
+                                                if (s === "failed" || s === "timeout") return "#ef4444";
+                                                if (s === "executing" || s === "running") return "#eab308";
+                                                return "#94a3b8";
+                                            }
+                                            font.pixelSize: 9; font.bold: true
+                                        }
+                                    }
+
+                                    Text {
+                                        text: (modelData.tool || "task") + " " + (modelData.args ? JSON.stringify(modelData.args) : "")
+                                        color: {
+                                            var s = modelData.status || "pending";
+                                            if (s === "success" || s === "completed") return "#64748b";
+                                            return "#e2e8f0";
+                                        }
+                                        font.pixelSize: 11; font.family: "Inter"
+                                        Layout.fillWidth: true; elide: Text.ElideRight
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            
+                            Rectangle {
+                                id: btnCancel; width: 80; height: 28; radius: 6; color: "#1a1a2e"
+                                border.color: "#334155"
+                                visible: planRect.planData.status === "CREATED" || planRect.planData.status === "planned"
+                                Text { anchors.centerIn: parent; text: "Cancel"; color: "#94a3b8"; font.pixelSize: 11; font.bold: true }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.cancelPlan(backend.pendingPlanId)
+                                }
+                            }
+
+                            Rectangle {
+                                id: assistant_plan_confirm; width: 140; height: 28; radius: 6; color: "#ff6a3d"
+                                visible: planRect.planData.status === "CREATED" || planRect.planData.status === "planned"
+                                Text { anchors.centerIn: parent; text: "Confirm & Execute"; color: "#ffffff"; font.pixelSize: 11; font.bold: true }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.executePlan(backend.pendingPlanId)
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Rectangle {
+                                id: assistant_plan_why; width: 60; height: 28; radius: 6; color: "#1e1b4b"
+                                border.color: "#4338ca"
+                                Text { anchors.centerIn: parent; text: "Why?"; color: "#a5b4fc"; font.pixelSize: 11; font.bold: true }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.explainAction(backend.pendingPlanId)
+                                }
+                            }
+
+                            Rectangle {
+                                id: assistant_plan_undo; width: 60; height: 28; radius: 6; color: "#450a0a"
+                                border.color: "#991b1b"
+                                visible: planRect.planData.status === "COMPLETED" || planRect.planData.status === "SUCCESS"
+                                Text { anchors.centerIn: parent; text: "Undo"; color: "#f87171"; font.pixelSize: 11; font.bold: true }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.rollbackAction(backend.pendingPlanId)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // ── Intent result ──
                 Rectangle {
                     Layout.fillWidth: true

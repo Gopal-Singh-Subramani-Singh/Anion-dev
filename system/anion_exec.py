@@ -152,6 +152,9 @@ def classify_action_risk(tool: str, args: Dict[str, Any]) -> str:
     if tool.startswith("triage."):
         return "sensitive"
 
+    if tool.startswith("semantic_ux."):
+        return "safe"
+
     # Default to sensitive for unknown tools
     return "sensitive"
 
@@ -196,6 +199,10 @@ class ConfidenceRouter:
         "triage.resolve_duplicates": 0.50,
         "triage.restore_from_trash": 0.60,
         "triage.undo_action": 0.65,
+        "semantic_ux.show_related": 0.90,
+        "semantic_ux.find_similar": 0.90,
+        "semantic_ux.explore_context": 0.90,
+        "semantic_ux.related_to_current": 0.90,
     }
 
     THRESHOLD_AUTO = 0.8
@@ -628,7 +635,7 @@ class RollbackManager:
 # ═══════════════════════════════════════════════════════════════════════════
 
 # Safe command allowlist
-_SAFE_COMMANDS = ["uptime", "ls", "pwd", "date", "whoami", "base64", "cat", "grep", "echo"]
+_SAFE_COMMANDS = ["uptime", "ls", "pwd", "date", "whoami", "base64", "cat", "grep", "echo", "code", "gnome-terminal", "xdg-open"]
 _SAFE_COMMANDS_SET = set(_SAFE_COMMANDS)
 
 # Concurrency limits
@@ -723,11 +730,12 @@ class ExecutionEngine:
 
     # ── Public API ──
 
-    def execute_plan(self, plan: Dict[str, Any], callback=None, cancel_event=None) -> None:
+    def execute_plan(self, plan: Dict[str, Any], callback=None, cancel_event=None, progress_callback=None) -> None:
         """Executes a plan step-by-step safely in a background thread.
 
         All exceptions are caught. No exception escapes to caller.
         callback(status, steps) is called on completion.
+        progress_callback(status, steps) is called when a step starts or completes.
         """
         def run():
             try:
@@ -797,8 +805,22 @@ class ExecutionEngine:
                 if step.get("status") == "success":
                     continue
 
+                step["status"] = "executing"
+                if progress_callback:
+                    try:
+                        progress_callback("EXECUTING", sorted_steps)
+                    except Exception:
+                        pass
+
                 result = self._execute_step(step, i, plan_id)
+                step["status"] = result.status
                 results.append(result)
+
+                if progress_callback:
+                    try:
+                        progress_callback("EXECUTING", sorted_steps)
+                    except Exception:
+                        pass
 
                 if result.status == "failed" or result.status == "timeout" or result.status == "blocked":
                     overall_status = "FAILED"
@@ -1087,6 +1109,65 @@ class ExecutionEngine:
             secs = max(0, min(secs, 60))  # Cap sleep at 60s
             time.sleep(secs)
             return f"Slept for {secs} seconds"
+
+        elif tool.startswith("triage."):
+            triage_srv = self.bus.get("org.anion.v1.Triage")
+            if tool == "triage.start_scan":
+                paths = args.get("paths", "")
+                res = triage_srv.StartScan(json.dumps([paths] if isinstance(paths, str) else paths))
+                return str(res)
+            elif tool == "triage.move_to_trash":
+                return str(triage_srv.MoveToTrash(args.get("path", "")))
+            elif tool == "triage.resolve_duplicates":
+                return str(triage_srv.ResolveDuplicates(args.get("group_hash", ""), args.get("strategy", "keep_newest")))
+            elif tool == "triage.restore_from_trash":
+                return str(triage_srv.RestoreFromTrash(int(args.get("action_id", 0))))
+            elif tool == "triage.undo_action":
+                return str(triage_srv.UndoAction(int(args.get("action_id", 0))))
+
+        elif tool.startswith("semantic_ux."):
+            ux_srv = self.bus.get("org.anion.v1.SemanticUX")
+            if tool == "semantic_ux.show_related":
+                return ux_srv.SemanticQuery("show_related", args.get("path", ""), 10)
+            elif tool == "semantic_ux.find_similar":
+                return ux_srv.SemanticQuery("find_similar", args.get("path", ""), 10)
+            elif tool == "semantic_ux.explore_context":
+                return ux_srv.SemanticQuery("explore_context", f"ws_{args.get('workspace_id', 0)}", 10)
+            elif tool == "semantic_ux.related_to_current":
+                return ux_srv.AssistantQuery("related_to_current", json.dumps(args))
+
+        # ── Assistant Toolset Expansion (Phase 9.1) ──
+        elif tool == "snapshot.create":
+            ctx = self.bus.get("org.anion.v1.Context")
+            reason = args.get("reason", "assistant_triggered")
+            res_raw = ctx.CreateSnapshot(reason)
+            res = json.loads(res_raw)
+            if "error" in res:
+                raise ValueError(f"Snapshot failed: {res['error']}")
+            return f"Context snapshot created: {reason}"
+
+        elif tool == "snapshot.list":
+            limit = int(args.get("limit", 5))
+            ctx = self.bus.get("org.anion.v1.Context")
+            res = ctx.GetRecentContexts(limit, "")
+            return res
+
+        elif tool == "workspace.list":
+            ws = self.bus.get("org.anion.v1.Workspace")
+            res = ws.ListWorkspaces()
+            return res
+
+        elif tool == "workspace.resume":
+            ws_id = int(args.get("id") or args.get("workspace_id") or 0)
+            if not ws_id:
+                raise ValueError("workspace.resume: id required")
+            ws = self.bus.get("org.anion.v1.Workspace")
+            res_raw = ws.ResumeWorkspace(ws_id)
+            res = json.loads(res_raw)
+            if "error" in res:
+                raise ValueError(f"Resume failed: {res['error']}")
+            opened = res.get("opened", [])
+            return f"Resumed workspace {ws_id}. Opened {len(opened)} files."
 
         # ── Phase 10: Triage tools ──
         elif tool == "triage.start_scan":

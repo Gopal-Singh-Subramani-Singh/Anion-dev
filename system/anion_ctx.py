@@ -130,6 +130,10 @@ class AnionContextService:
           <arg type='i' name='limit' direction='in'/>
           <arg type='s' name='result' direction='out'/>
         </method>
+        <method name='CreateSnapshot'>
+          <arg type='s' name='reason' direction='in'/>
+          <arg type='s' name='result' direction='out'/>
+        </method>
         <signal name='ContextSnapshotCreated'>
           <arg type='i' name='snapshot_id'/>
           <arg type='s' name='ts'/>
@@ -260,6 +264,14 @@ class AnionContextService:
             )
             rows = [dict(r) for r in cur.fetchall()]
         return json.dumps(rows)
+
+    def CreateSnapshot(self, reason: str) -> str:
+        """Trigger a manual snapshot of the current active context."""
+        app = self.active_app or "System"
+        title = self.active_app_title or "Manual Trigger"
+        text = f"Manual snapshot requested: {reason}"
+        self.record_snapshot(app, title, text, "manual")
+        return json.dumps({"ok": True, "reason": reason})
 
     # ── Snapshot creation ──
 

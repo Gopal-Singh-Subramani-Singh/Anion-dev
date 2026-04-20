@@ -41,6 +41,7 @@ SERVICES = {
     "memory":      "org.anion.v1.Memory",
     "clipboard_sync": "org.anion.v1.ClipboardSync",
     "triage":      "org.anion.v1.Triage",
+    "semantic_ux": "org.anion.v1.SemanticUX",
 }
 
 
@@ -178,6 +179,17 @@ class DBusBridge:
             self._invalidate("context")
             return []
 
+    def create_snapshot(self, reason: str = "manual") -> Dict:
+        proxy = self._get_proxy("context")
+        if not proxy:
+            return {"error": "Context service unavailable"}
+        try:
+            raw = proxy.CreateSnapshot(reason)
+            return self._safe_json(raw)
+        except Exception as e:
+            self._invalidate("context")
+            return {"error": str(e)}
+
     # ─── Intent ───
 
     def create_plan(self, query: str) -> Dict:
@@ -231,6 +243,28 @@ class DBusBridge:
         except Exception:
             self._invalidate("intent")
             return {}
+
+    def explain_action(self, action_id: str) -> Dict:
+        proxy = self._get_proxy("intent")
+        if not proxy:
+            return {"error": "Intent service unavailable"}
+        try:
+            raw = proxy.ExplainAction(action_id)
+            return self._safe_json(raw)
+        except Exception as e:
+            self._invalidate("intent")
+            return {"error": str(e)}
+
+    def rollback_action(self, action_id: str) -> Dict:
+        proxy = self._get_proxy("intent")
+        if not proxy:
+            return {"error": "Intent service unavailable"}
+        try:
+            raw = proxy.RollbackAction(action_id)
+            return self._safe_json(raw)
+        except Exception as e:
+            self._invalidate("intent")
+            return {"error": str(e)}
 
     # ─── Workspace ───
 
@@ -784,4 +818,73 @@ class DBusBridge:
         except Exception:
             self._invalidate("triage")
             return False
+
+    # ─── Phase 10: Semantic UX ───
+
+    def get_related_files(self, context_path: str, workspace_id: int, k: int = 10) -> Dict:
+        proxy = self._get_proxy("semantic_ux")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetRelatedFiles(context_path, workspace_id, k)
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("semantic_ux")
+            return {}
+
+    def get_context_view(self, workspace_id: int) -> Dict:
+        proxy = self._get_proxy("semantic_ux")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetContextView(workspace_id)
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("semantic_ux")
+            return {}
+
+    def semantic_query(self, action: str, target: str, k: int = 10) -> Dict:
+        proxy = self._get_proxy("semantic_ux")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.SemanticQuery(action, target, k)
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("semantic_ux")
+            return {}
+
+    def assistant_query(self, command: str, args: Dict) -> Dict:
+        proxy = self._get_proxy("semantic_ux")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.AssistantQuery(command, json.dumps(args))
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("semantic_ux")
+            return {}
+
+    def get_workspace_suggestions(self, workspace_id: int, k: int = 5) -> Dict:
+        proxy = self._get_proxy("semantic_ux")
+        if not proxy:
+            return {}
+        try:
+            raw = proxy.GetWorkspaceSuggestions(workspace_id, k)
+            return self._safe_json(raw)
+        except Exception:
+            self._invalidate("semantic_ux")
+            return {}
+
+    def invalidate_semantic_cache(self, context_path: str = "", workspace_id: int = 0) -> bool:
+        proxy = self._get_proxy("semantic_ux")
+        if not proxy:
+            return False
+        try:
+            proxy.InvalidateCache(context_path, workspace_id)
+            return True
+        except Exception:
+            self._invalidate("semantic_ux")
+            return False
+
 

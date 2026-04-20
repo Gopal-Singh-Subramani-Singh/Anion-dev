@@ -54,6 +54,10 @@ Available Tools:
 - triage.resolve_duplicates(group_hash: string, strategy: string)
 - triage.restore_from_trash(action_id: integer)
 - triage.undo_action(action_id: integer)
+- semantic_ux.show_related(path: string)
+- semantic_ux.find_similar(path: string)
+- semantic_ux.explore_context(workspace_id: integer)
+- semantic_ux.related_to_current(path: string, workspace_id: integer)
 
 Output ONLY the raw JSON, no markdown, no other text.
 """
@@ -165,6 +169,43 @@ class AnionIntentService:
                 "intent_class": "filesystem",
                 "steps": [{"tool": "fs.create_dir", "args": {"path": "/home/aniondev/test_folder"}}]
             }
+        
+        # Phase 9.1: Core Product Flow Deterministic Routes
+        elif "resume" in lq and "workspace" in lq:
+            return {
+                "intent": "Resume the last active workspace (Deterministic)",
+                "intent_class": "workspace",
+                "steps": [
+                    {"tool": "workspace.list", "args": {}},
+                    {"tool": "workspace.resume", "args": {"id": 1}} # Placeholder for 'last' logic in tool
+                ]
+            }
+        elif "what am i doing" in lq or "what's my context" in lq:
+            return {
+                "intent": "Analyze current system context (Deterministic)",
+                "intent_class": "context",
+                "steps": [
+                    {"tool": "snapshot.list", "args": {"limit": 3}},
+                ]
+            }
+        elif "open" in lq and ("code" in lq or "vscode" in lq or "vs code" in lq):
+            return {
+                "intent": "Open Visual Studio Code (Deterministic)",
+                "intent_class": "system",
+                "steps": [{"tool": "system.run_safe_command", "args": {"command": "code ."}}]
+            }
+        elif "open" in lq and ("browser" in lq or "chrome" in lq or "firefox" in lq):
+            return {
+                "intent": "Open web browser (Deterministic)",
+                "intent_class": "system",
+                "steps": [{"tool": "system.run_safe_command", "args": {"command": "xdg-open http://google.com"}}]
+            }
+        elif "open" in lq and "terminal" in lq:
+            return {
+                "intent": "Open a new terminal (Deterministic)",
+                "intent_class": "system",
+                "steps": [{"tool": "system.run_safe_command", "args": {"command": "gnome-terminal"}}]
+            }
 
         # Phase 6: Snapshot/revert intent routes
         elif any(kw in lq for kw in ("revert", "restore", "undo my changes", "rollback", "go back to")):
@@ -226,6 +267,52 @@ class AnionIntentService:
                 "intent_class": "triage",
                 "steps": [
                     {"tool": "triage.undo_action", "args": {"action_id": 0}},
+                ]
+            }
+
+        # Phase 10: Semantic UX intent routes
+        elif any(kw in lq for kw in ("show related files", "related to this", "what is related")):
+            import re as _re
+            path_match = _re.search(r'(?:show|find)\s+(?:related|similar)\s+(?:to\s+)?[\'"]?([/~][^\s\'"]+)', lq)
+            target = path_match.group(1) if path_match else ""
+            return {
+                "intent": f"Show related files for {target} (Hardcoded)",
+                "intent_class": "semantic",
+                "steps": [
+                    {"tool": "semantic_ux.show_related", "args": {"path": target}},
+                ]
+            }
+        
+        elif any(kw in lq for kw in ("find similar files", "find similar", "similar to")):
+            import re as _re
+            path_match = _re.search(r'(?:find|show)\s+similar\s+(?:to\s+)?[\'"]?([/~][^\s\'"]+)', lq)
+            target = path_match.group(1) if path_match else ""
+            return {
+                "intent": f"Find similar files to {target} (Hardcoded)",
+                "intent_class": "semantic",
+                "steps": [
+                    {"tool": "semantic_ux.find_similar", "args": {"path": target}},
+                ]
+            }
+            
+        elif any(kw in lq for kw in ("what is connected to this", "explore context", "show workspace context")):
+            import re as _re
+            ws_match = _re.search(r'(?:workspace|context)\s+(\d+)', lq)
+            ws_id = int(ws_match.group(1)) if ws_match else 0
+            return {
+                "intent": "Explore workspace context (Hardcoded)",
+                "intent_class": "semantic",
+                "steps": [
+                    {"tool": "semantic_ux.explore_context", "args": {"workspace_id": ws_id}},
+                ]
+            }
+            
+        elif "show files related to current work" in lq or "related to current" in lq:
+            return {
+                "intent": "Show files related to current work (Hardcoded)",
+                "intent_class": "semantic",
+                "steps": [
+                    {"tool": "semantic_ux.related_to_current", "args": {"path": "", "workspace_id": 0}},
                 ]
             }
 
@@ -455,7 +542,13 @@ class AnionIntentService:
                 })
             GLib.idle_add(self.ExecutionFinished, plan_id, status)
 
-        self.executor.execute_plan(plan, execution_callback, cancel_event)
+        def progress_callback(status, steps_current):
+            cur = self.conn.cursor()
+            cur.execute("UPDATE plans SET status = ?, steps_json = ? WHERE id = ?", 
+                        (status, json.dumps(steps_current), plan_id))
+            self.conn.commit()
+
+        self.executor.execute_plan(plan, execution_callback, cancel_event, progress_callback)
         return True
 
     def CancelPlan(self, plan_id: str) -> bool:
@@ -474,32 +567,81 @@ class AnionIntentService:
             return json.dumps(d)
         return "{}"
 
-    def ExplainAction(self, action_id: str) -> str:
+    def ExplainAction(self, identifier: str) -> str:
         try:
+            cur = self.conn.cursor()
+            cur.execute("SELECT * FROM plans WHERE id = ?", (identifier,))
+            row = cur.fetchone()
+            if row:
+                plan = dict(row)
+                steps = json.loads(plan["steps_json"])
+                
+                result = {
+                    "action_id": identifier,
+                    "intent_source": plan.get("query", ""),
+                    "reasoning_summary": f"This plan fulfills the goal: '{plan.get('intent', 'unknown')}'. It involves {len(steps)} steps.",
+                    "confidence_score": 1.0,
+                    "incomplete": False,
+                    "contributing_events": []
+                }
+                
+                step_explanations = []
+                for s in steps:
+                    aid = s.get("action_id")
+                    if aid:
+                        res = self.executor.explain_action(aid)
+                        if not res.get("incomplete"):
+                            step_explanations.append(f"Step '{s.get('tool')}': {res.get('reasoning_summary', '')}")
+                
+                if step_explanations:
+                    result["reasoning_summary"] += "\n\nStep details:\n- " + "\n- ".join(step_explanations)
+                
+                return json.dumps(result)
+                
             if self.event_logger:
-                self.event_logger.log_event("system", "explain.requested", {"action_id": action_id})
-            res = self.executor.explain_action(action_id)
+                self.event_logger.log_event("system", "explain.requested", {"action_id": identifier})
+            res = self.executor.explain_action(identifier)
             return json.dumps(res)
         except Exception as e:
             if self.event_logger:
                 self.event_logger.log_event("system", "intent.service_error", {"method": "ExplainAction", "reason": str(e)})
-                self.event_logger.log_event("system", "explain.error", {"action_id": action_id, "error": str(e)})
+                self.event_logger.log_event("system", "explain.error", {"action_id": identifier, "error": str(e)})
             return json.dumps({"status": "not_found", "error": str(e), "incomplete": True})
 
-    def RollbackAction(self, action_id: str) -> str:
+    def RollbackAction(self, identifier: str) -> str:
         try:
+            cur = self.conn.cursor()
+            cur.execute("SELECT * FROM plans WHERE id = ?", (identifier,))
+            row = cur.fetchone()
+            if row:
+                plan = dict(row)
+                steps = json.loads(plan["steps_json"])
+                results = []
+                
+                for step in reversed(steps):
+                    aid = step.get("action_id")
+                    if aid and step.get("status") in ("success", "executed", "COMPLETED"):
+                        res = self.executor.rollback_action(aid)
+                        results.append(res)
+                        if res.get("ok"):
+                            step["status"] = "reverted"
+                            
+                cur.execute("UPDATE plans SET status = 'REVERTED', steps_json = ? WHERE id = ?", (json.dumps(steps), identifier))
+                self.conn.commit()
+                return json.dumps({"ok": True, "results": results, "action_id": identifier})
+
             if self.event_logger:
-                self.event_logger.log_event("system", "rollback.requested", {"action_id": action_id})
-            res = self.executor.rollback_action(action_id)
+                self.event_logger.log_event("system", "rollback.requested", {"action_id": identifier})
+            res = self.executor.rollback_action(identifier)
             if self.event_logger and res.get("ok"):
-                self.event_logger.log_event("system", "rollback.completed", {"action_id": action_id, "result": res.get("result", "")})
+                self.event_logger.log_event("system", "rollback.completed", {"action_id": identifier, "result": res.get("result", "")})
             elif self.event_logger:
-                self.event_logger.log_event("system", "rollback.failed", {"action_id": action_id, "error": res.get("error", "Unknown error")})
+                self.event_logger.log_event("system", "rollback.failed", {"action_id": identifier, "error": res.get("error", "Unknown error")})
             return json.dumps(res)
         except Exception as e:
             if self.event_logger:
                 self.event_logger.log_event("system", "intent.service_error", {"method": "RollbackAction", "reason": str(e)})
-                self.event_logger.log_event("system", "rollback.failed", {"action_id": action_id, "error": str(e)})
+                self.event_logger.log_event("system", "rollback.failed", {"action_id": identifier, "error": str(e)})
             return json.dumps({"ok": False, "error": str(e)})
 
     def GetProcessContext(self, pid: int) -> str:

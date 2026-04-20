@@ -69,6 +69,14 @@ except ImportError:
     PerfTracer = None
     HAS_PERF = False
 
+# Phase 11: Automation engine (fail-safe import)
+try:
+    from anion_automation import AutomationEngine
+    HAS_AUTOMATION = True
+except ImportError:
+    AutomationEngine = None
+    HAS_AUTOMATION = False
+
 
 def _iso_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -333,6 +341,14 @@ class CoordinatorEngine:
                 self._perf_tracer = PerfTracer(logger)
             except Exception:
                 self._perf_tracer = None
+
+        # Phase 11: Automation engine (fail-safe init)
+        self._automation_engine = None
+        if HAS_AUTOMATION:
+            try:
+                self._automation_engine = AutomationEngine(event_logger=logger, bus=bus)
+            except Exception:
+                self._automation_engine = None
 
     # ── State Aggregation ──
 
@@ -815,6 +831,13 @@ class CoordinatorEngine:
             self.logger.log_event("system", "system.state_updated", log_meta)
         except Exception:
             pass
+
+        # Phase 11: Automation trigger evaluation (fail-safe)
+        if self._automation_engine:
+            try:
+                self._automation_engine.evaluate_triggers(state, behavior_state)
+            except Exception:
+                pass  # fail-safe: never crash tick
 
         # Phase 8 Hardening: Record tick latency
         if self._perf_tracer:

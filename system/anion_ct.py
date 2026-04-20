@@ -2312,6 +2312,31 @@ class EventLogger:
                     cur.execute("CREATE INDEX IF NOT EXISTS idx_perf_trace_name ON perf_traces(trace_name);")
                     cur.execute("CREATE INDEX IF NOT EXISTS idx_perf_recorded ON perf_traces(recorded_at);")
 
+                    # --- Phase 11: Automations ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS automations (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          automation_id TEXT UNIQUE NOT NULL,
+                          type TEXT NOT NULL DEFAULT 'rule',
+                          name TEXT NOT NULL,
+                          description TEXT DEFAULT '',
+                          trigger_json TEXT NOT NULL DEFAULT '{}',
+                          actions_json TEXT NOT NULL DEFAULT '[]',
+                          priority TEXT DEFAULT 'medium',
+                          enabled INTEGER DEFAULT 1,
+                          confidence_score REAL DEFAULT 0.0,
+                          last_executed_ts TEXT DEFAULT '',
+                          cooldown_window INTEGER DEFAULT 0,
+                          created_at TEXT NOT NULL,
+                          source TEXT DEFAULT 'user'
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_auto_id ON automations(automation_id);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_auto_type ON automations(type);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_auto_enabled ON automations(enabled);")
+
                     self._conn.commit()
                 return
             except sqlite3.OperationalError as e:

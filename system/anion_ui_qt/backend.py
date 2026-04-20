@@ -829,7 +829,105 @@ class TriageItemModel(QAbstractListModel):
         self.endResetModel()
 
 
-# ── Phase 8A Models ──
+# ── Phase 11: Automation Model ──
+
+@dataclass
+class AutomationRow:
+    automation_id: str = ""
+    name: str = ""
+    auto_type: str = ""      # "rule" | "routine"
+    trigger_desc: str = ""
+    action_summary: str = ""
+    enabled: bool = True
+    priority: str = "medium"
+    last_run: str = ""
+    status: str = ""
+
+class AutomationModel(QAbstractListModel):
+    IdRole      = Qt.UserRole + 1
+    NameRole    = Qt.UserRole + 2
+    TypeRole    = Qt.UserRole + 3
+    TriggerRole = Qt.UserRole + 4
+    ActionRole  = Qt.UserRole + 5
+    EnabledRole = Qt.UserRole + 6
+    PriorityRole = Qt.UserRole + 7
+    LastRunRole = Qt.UserRole + 8
+    StatusRole  = Qt.UserRole + 9
+
+    def __init__(self):
+        super().__init__()
+        self._items: List[AutomationRow] = []
+
+    def roleNames(self):
+        return {
+            self.IdRole:       b"automationId",
+            self.NameRole:     b"automationName",
+            self.TypeRole:     b"automationType",
+            self.TriggerRole:  b"triggerDesc",
+            self.ActionRole:   b"actionSummary",
+            self.EnabledRole:  b"automationEnabled",
+            self.PriorityRole: b"automationPriority",
+            self.LastRunRole:  b"lastRun",
+            self.StatusRole:   b"automationStatus",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        it = self._items[index.row()]
+        if role == self.IdRole:       return it.automation_id
+        if role == self.NameRole:     return it.name
+        if role == self.TypeRole:     return it.auto_type
+        if role == self.TriggerRole:  return it.trigger_desc
+        if role == self.ActionRole:   return it.action_summary
+        if role == self.EnabledRole:  return it.enabled
+        if role == self.PriorityRole: return it.priority
+        if role == self.LastRunRole:  return it.last_run
+        if role == self.StatusRole:   return it.status
+        return None
+
+    def set_items(self, autos: List[Dict[str, Any]]):
+        items = []
+        for a in (autos or []):
+            trigger = a.get("trigger", {})
+            if isinstance(trigger, str):
+                try:
+                    trigger = json.loads(trigger)
+                except Exception:
+                    trigger = {}
+            trigger_desc = trigger.get("type", "unknown")
+
+            actions = a.get("actions", [])
+            if isinstance(actions, str):
+                try:
+                    actions = json.loads(actions)
+                except Exception:
+                    actions = []
+            action_summary = ", ".join(
+                act.get("tool", "?") for act in (actions[:3] if actions else [])
+            )
+            if len(actions) > 3:
+                action_summary += f" +{len(actions)-3} more"
+
+            items.append(AutomationRow(
+                automation_id=str(a.get("automation_id") or ""),
+                name=str(a.get("name") or ""),
+                auto_type=str(a.get("type") or "rule"),
+                trigger_desc=trigger_desc,
+                action_summary=action_summary,
+                enabled=bool(a.get("enabled", True)),
+                priority=str(a.get("priority") or "medium"),
+                last_run=str(a.get("last_executed_ts") or "never"),
+                status="enabled" if a.get("enabled") else "disabled",
+            ))
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+
 
 @dataclass
 class WorkspaceRow:
@@ -1318,6 +1416,8 @@ class AnionBackend(QObject):
     pendingPlanChanged = Signal()
     # Phase 10 signals
     triageModelChanged = Signal()
+    # Phase 11 signals
+    automationModelChanged = Signal()
     # Phase 5 UI Hardening signals
     systemActivityChanged = Signal()
 
@@ -1375,6 +1475,9 @@ class AnionBackend(QObject):
 
         # ── Phase 10: Triage model ──
         self._triage_model = TriageItemModel()
+
+        # ── Phase 11: Automation model ──
+        self._automation_model = AutomationModel()
 
         # ── Phase 8A: D-Bus bridge ──
         self._dbus_bridge = DBusBridge() if HAS_DBUS_BRIDGE else None
@@ -3417,532 +3520,153 @@ class AnionBackend(QObject):
             return
 
         # ----------------------------
-        # Existing intent_v1 pipeline (unchanged)
+        # Phase 9: DBus Intent Bridge
         # ----------------------------
-        self._set_status("intent_v1…")
+        self._set_status("Parsing intent…")
 
         def fn():
-            return self._call("intent_v1", {"text": t, "client": "ui"}, timeout=800.0)
+            if not self._dbus_bridge:
+                return {"error": "DBusBridge not initialized"}
+            return self._dbus_bridge.create_plan(t)
 
         def done(resp: Dict[str, Any]):
-            if not resp.get("ok"):
-                self.errorToast.emit(resp.get("error") or "intent_v1 failed")
-                self._set_status("intent failed")
+            if resp.get("error"):
+                self.errorToast.emit(resp.get("error") or "Intent parsing failed")
+                self._set_status("Intent failed")
                 return
-
-            data = resp.get("data") or {}
-            goal = data.get("goal") or ""
-            route = data.get("route") or ""
-            risk = data.get("risk") or ""
-            conf = data.get("confidence")
-            plan = data.get("plan") or []
-            action = (data.get("action") or {})
-            atype = action.get("type") or ""
-            acontent = action.get("content") or ""
-
-            # Render intent summary
-            lines = []
-            if goal:
-                lines.append(f"GOAL: {goal}")
-            if plan:
-                for p in plan[:5]:
-                    lines.append(f"PLAN: {p}")
-            lines.append(f"RISK: {risk}   ROUTE: {route}   CONF: {conf}")
-            if atype:
-                lines.append(f"ACTION: {atype}: {acontent}")
-            self._set_intent_text("\n".join(lines))
-
-            # ---- MVP v0 dispatcher (read-only) ----
-            if atype == "TOOL":
-                c = str(acontent).strip()
-                name, args = _parse_tool_call(c)
-                if name == "files_search":
-                    qx = args[0] if len(args) >= 1 and args[0] else t
-                    k = int(args[1]) if len(args) >= 2 and str(args[1]).isdigit() else 30
-                    mode = args[2].strip() if len(args) >= 3 else "hybrid"
-
-                    self._set_status("Searching files…")
-
-                    def fn2():
-                        return self._call("files_search", {"query": qx, "k": k, "mode": mode}, timeout=6.0)
-
-                    def done2(resp2: Dict[str, Any]):
-                        if not resp2.get("ok"):
-                            self.errorToast.emit(resp2.get("error") or "files_search failed")
-                            self._set_status("Search failed")
-                            return
-
-                        data2 = resp2.get("data") or {}
-                        summ = data2.get("summary") or {}
-                        hits2 = data2.get("results") or data2.get("rows") or []
-
-                        # Populate results list (even if empty)
-                        self._results_model.set_items(hits2 or []) # Changed from self.resultsModel
-
-                        # Folder summary path (terminal-like + AI summary)
-                        if summ:
-                            base = self._render_folder_summary(summ)
-                            self._set_preview(base)
-                            self._set_selected_path((summ.get("path") or "").strip())
-                            self._set_status("Ready")
-
-                            if os.environ.get("ANION_FS_AI_SUMMARY", "1") == "1":
-                                self._set_status("AI summary…")
-                                # Choose model (prefer UI-selected, fallback to env)
-                                model = (self._current_model or "").strip() or os.environ.get("ANION_LLM_MODEL", "")
-
-                                def fn_ai():
-                                    model2 = (self._current_model or "").strip() or os.environ.get("ANION_LLM_MODEL", "")
-                                    if model2 in getattr(self, "_embed_models", []):
-                                        # Embedding-only: raise so err_ai handles it gracefully
-                                        raise RuntimeError("Current model is embedding-only. Select an LLM for AI summaries.")
-
-                                    prompt = self._build_grounded_fs_prompt(summ)
-
-                                    # Decide short vs long form based on user's query intent (t from outer scope)
-                                    user_q = (t or "").strip().lower()
-                                    long_form = any(k in user_q for k in [
-                                        "explain", "describe", "break down", "walk me through",
-                                        "what does", "how does", "why does", "tell me about"
-                                    ])
-
-                                    # Generate text (same generator; we will format differently)
-                                    ai_text = self._ollama_generate_text(prompt, model2)
-                                    ai_text = self._dedupe_repeat_blocks(ai_text or "")
-
-                                    if long_form:
-                                        # Return raw long-form (no bullet filtering)
-                                        return ai_text.strip()
-
-                                    # Default: short bullet summary — try to extract bullets
-                                    bullets = [ln.strip() for ln in ai_text.splitlines() if ln.strip().startswith("-")]
-                                    if not bullets:
-                                        raw = [ln.strip() for ln in ai_text.splitlines() if ln.strip()]
-                                        raw = raw[:12]
-                                        bullets = [f"- {ln.lstrip('-').strip()}" for ln in raw]
-                                    return "\n".join(bullets[:12]).strip()
-
-                                def done_ai(ai_text: str):
-                                    if not ai_text:
-                                        ai_text = "(no AI summary)"
-
-                                    # Inspect user intent again to format nicely
-                                    user_q = (t or "").strip().lower()
-                                    long_form = any(k in user_q for k in [
-                                        "explain", "describe", "break down", "walk me through",
-                                        "what does", "how does", "why does", "tell me about"
-                                    ])
-
-                                    if isinstance(ai_text, str) and ai_text.startswith("__ERR_AI__"):
-                                        merged = "AI Summary: " + ai_text + "\n\n" + base
-                                    else:
-                                        if long_form:
-                                            # Show as a full grounded answer (preserve paragraphs)
-                                            merged = "AI Answer (grounded):\n\n" + (ai_text or "").strip() + "\n\n" + base
-                                        else:
-                                            # Show as bullets (indent for readability)
-                                            merged = "AI Summary (grounded):\n" + "\n".join(
-                                                [f"  {ln}" for ln in (ai_text or "").splitlines()]
-                                            ) + "\n\n" + base
-                                    self._set_preview(merged)
-                                    self._set_status("Ready")
-
-                                def err_ai(msg: str):
-                                    # If embedding-only or other error, show it inline
-                                    self._set_preview(base + f"\n\nAI Summary: __ERR_AI__: {msg}")
-                                    self._set_status("Ready")
-
-                                # start AI worker
-                                self._start_worker(fn_ai, done_ai, err_ai)
-
-                            return
-
-                        # Normal file results path
-                        self._set_status(f"Results: {len(hits2)}")
-                        if hits2:
-                            p0 = (hits2[0].get("path") or "").strip()
-                            self._set_selected_path(p0)
-                            self.openResultAt(0)
-                        else:
-                            self._set_preview("")
-                            self._set_selected_path("")
-                            self._set_status("Ready")
-
-                    def err2(msg2: str):
-                        self.errorToast.emit(msg2)
-                        self._set_status("Search error")
-
-                    self._start_worker(fn2, done2, err2)
-                    return
-
-                elif name == "files_open_snippet":
-                    path = args[0] if len(args) >= 1 else ""
-                    start = int(args[1]) if len(args) >= 2 and str(args[1]).isdigit() else 1
-                    n = int(args[2]) if len(args) >= 3 and str(args[2]).isdigit() else 220
-
-                    self._set_status("Opening snippet…")
-
-                    def fn3():
-                        return self._call("files_open_snippet", {"path": path, "start_line": start, "n_lines": n}, timeout=3.5)
-
-                    def done3(resp3: Dict[str, Any]):
-                        if not resp3.get("ok"):
-                            self.errorToast.emit(resp3.get("error") or "open snippet failed")
-                            self._set_status("Open failed")
-                            return
-                        d = resp3.get("data") or {}
-                        header = f"{d.get('path','')}  (lines {d.get('start_line','?')}-{d.get('end_line','?')})"
-                        txt = d.get("text") or ""
-                        self._set_selected_path(d.get("path") or path)
-                        self._set_preview(header + "\n\n" + txt)
-                        self._set_status("Ready")
-
-                    def err3(msg3: str):
-                        self.errorToast.emit(msg3)
-                        self._set_status("Open error")
-
-                    self._start_worker(fn3, done3, err3)
-                    return
-
-                else:
-                    self._set_preview(f"Tool not supported in UI MVP v0:\n{c}")
-                    self._set_status("Ready")
-                    return
-
-            elif atype == "SHELL":
-                self._set_preview("Suggested command (not executed in UI MVP v0):\n\n" + str(acontent))
-                self._set_status("Ready")
-                return
-
-            elif atype == "CHAT":
-                self._set_status("Thinking…")
-                user_q = t
-                model = self._current_model or os.environ.get("ANION_LLM_MODEL", "")
-                def fn_chat():
-                    import re
-
-                    # --- helpers (local, minimal) ---
-                    def _extract_symbol(q: str) -> str:
-                        """
-                        Try to extract a specific symbol the user is asking about.
-                        Examples: _maybe_handle_remove_intent, main, handleIntent, FooBar
-                        """
-                        q = (q or "").strip()
-
-                        # Prefer explicit mentions: backticks, quotes, or parentheses call style
-                        m = re.search(r"`([A-Za-z_][A-Za-z0-9_]*)`", q)
-                        if m:
-                            return m.group(1)
-                        m = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", q)  # symbol(...)
-                        if m:
-                            return m.group(1)
-
-                        # If question contains "function/method/class" take the next identifier
-                        m = re.search(r"\b(function|method|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b", q, flags=re.I)
-                        if m:
-                            return m.group(2)
-
-                        # Last resort: if it contains a "private" style name, grab it
-                        m = re.search(r"\b(_[A-Za-z_][A-Za-z0-9_]*)\b", q)
-                        if m:
-                            return m.group(1)
-
-                        return ""
-
-                    def _find_symbol_snippet_in_pins(symbol: str) -> str:
-                        """
-                        Best-effort: for each pinned file, try to find a good snippet
-                        containing the symbol (definition or usage). Keeps read-only.
-                        """
-                        if not symbol:
-                            return ""
-
-                        # Prefer real pinned list if you have it; else fall back to smart pinned ctx only.
-                        items = []
-                        try:
-                            if hasattr(self, "_pinned_model"):
-                                items = self._pinned_model.items()
-                            elif hasattr(self, "pinnedModel") and hasattr(self.pinnedModel, "items"):
-                                items = self.pinnedModel.items()
-                        except Exception:
-                            items = []
-
-                        # If we can't enumerate pins, just return nothing and rely on pinned context.
-                        if not items:
-                            return ""
-
-                        for it in items[:5]:
-                            path = (it.get("path") or "").strip()
-                            if not path:
-                                continue
-
-                            # 1) try top snippet first (cheap)
-                            top = self._call("files_open_snippet", {"path": path, "start_line": 1, "n_lines": 420}, timeout=5.0)
-                            if top.get("ok"):
-                                d = top.get("data") or {}
-                                txt = d.get("text") or ""
-                                if symbol in txt:
-                                    return (
-                                        f"{d.get('path', path)} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n"
-                                        f"{txt}"
-                                    )
-
-                            # 2) keyword search by symbol, but constrain to this file by filtering rows
-                            sr = self._call("files_search", {"query": symbol, "k": 60, "mode": "keyword"}, timeout=5.5)
-                            if not sr.get("ok"):
-                                continue
-                            rows = (sr.get("data") or {}).get("rows") or (sr.get("data") or {}).get("results") or []
-                            rows = [r for r in rows if (r.get("path") or "").strip() == path]
-
-                            if rows:
-                                # No line numbers available, so open a later chunk as well (often defs aren't at top)
-                                for start_line in (1, 250, 500, 800, 1200):
-                                    osn = self._call("files_open_snippet", {"path": path, "start_line": start_line, "n_lines": 420}, timeout=5.0)
-                                    if osn.get("ok"):
-                                        d = osn.get("data") or {}
-                                        txt = d.get("text") or ""
-                                        if symbol in txt:
-                                            return (
-                                                f"{d.get('path', path)} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n"
-                                                f"{txt}"
-                                            )
-
-                        return ""
-
-                    # --- 0) filename mention support (your existing behavior) ---
-                    fname = self._extract_filename(user_q)
-                    file_snip = ""
-                    if fname:
-                        sr = self._call("files_search", {"query": fname, "k": 1, "mode": "name"}, timeout=4.0)
-                        if sr.get("ok"):
-                            rows = (sr.get("data") or {}).get("rows") or (sr.get("data") or {}).get("results") or []
-                            if rows:
-                                path0 = (rows[0].get("path") or "").strip()
-                                osn = self._call("files_open_snippet", {"path": path0, "start_line": 1, "n_lines": 260}, timeout=5.0)
-                                if osn.get("ok"):
-                                    d = osn.get("data") or {}
-                                    file_snip = (
-                                        f"{d.get('path','')} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n"
-                                        f"{d.get('text','')}"
-                                    )
-                   
-                    # --- 1) pinned context (primary) ---
-                    pinned = self._get_pinned_context_smart(user_q)
-
-                    # NEW: Automatic symbol expansion (function/class)
-                    sym = self._expand_symbol_from_pins(user_q)
-                    symbol_name = sym.get("symbol")
-
-                    if symbol_name and not sym.get("found"):
-                        # Automatic "where is this defined?" expansion (deterministic)
-                        try:
-                            hits = self._search_symbol_locations(symbol_name, k=20)
-                        except Exception as e:
-                            hits = []
-                        # present results to UI
-                        self._present_symbol_search_results(symbol_name, hits)
-                        # do NOT call the LLM. Exit early to enforce no-guess rule.
-                        return
-
-
-
-                    symbol_ctx = ""
-                    if sym.get("found"):
-                        symbol_ctx = (
-                            f"{sym.get('path')} (lines {sym.get('start_line')}-{sym.get('end_line')})\n"
-                            f"{sym.get('text')}"
-                        )
-                    else:
-                        # keep this small; we don't want to spam
-                        sname = sym.get("symbol") or self._extract_symbol_from_question(user_q)
-                        if sname:
-                            symbol_ctx = f"(symbol '{sname}' not found in pinned files)"
-                    wants_file_overview = self._wants_file_overview(user_q)
-                    overview = ""
-                    
-                    target_file = ""
-                    if wants_file_overview:
-                        fname = self._extract_filename(user_q)
-                        if fname:
-                            sr = self._call("files_search", {"query": fname, "k": 1, "mode": "name"}, timeout=4.0)
-                            if sr.get("ok"):
-                                rows = (sr.get("data") or {}).get("rows") or (sr.get("data") or {}).get("results") or []
-                                if rows:
-                                    target_file = (rows[0].get("path") or "").strip()
-                        if not target_file:
-                            target_file = (self._selected_path or "").strip()
-                        if not target_file:
-                            pin_items = []
-                            try:
-                                if hasattr(self, "_pinned_model"):
-                                    pin_items = self._pinned_model.items()
-                            except Exception:
-                                pin_items = []
-                            if pin_items:
-                                target_file = (pin_items[0].get("path") or "").strip()
-
-                    if wants_file_overview and target_file:
-                        r = self._call("files_open_snippet", {"path": target_file, "start_line": 1, "n_lines": 260}, timeout=6.0)
-                        if r.get("ok"):
-                            d = r.get("data") or {}
-                            overview = f"{d.get('path')} (lines {d.get('start_line')}-{d.get('end_line')})\n{d.get('text')}"
-
-                    if wants_file_overview and not overview:
-                        return "No file specified, selected, or pinned. Open or pin a file first, then ask again."
-                    # 0) If user asks file overview: deterministic file summary first
-
-                    context_parts = []
-
-                    # 1) Symbol expansion (highest priority)
-                    if symbol_ctx:
-                        context_parts.append(
-                            "=== SYMBOL CONTEXT ===\n" + symbol_ctx
-                        )
-
-                    # 2) Pinned context (smart / structured)
-                    if pinned:
-                        context_parts.append(
-                            "=== PINNED CONTEXT ===\n" + pinned
-                        )
-
-                    # 3) Filename snippet (secondary)
-                    if file_snip:
-                        context_parts.append(
-                            "=== FILENAME SNIPPET ===\n" + file_snip
-                        )
-                    if overview:
-                        context_parts.append(
-                            "=== OVERVIEW ===\n" + overview
-                        )
-                    # Final verified context string
-                    context = "\n\n---\n\n".join(context_parts).strip()
-                    if not context:
-                        return (
-                            "No verified context is available to answer this question.\n\n"
-                            "Pin a file, ask about a specific symbol, or run a search (Ctrl+Enter)."
-                        )
-                    if wants_file_overview:
-                        p0 = target_file
-                        hdr = self._fetch_file_header(p0, n_lines=260)
-                        if not hdr.get("ok"):
-                            return f"Failed to read file header: {hdr.get('error')}"
-
-                        anchors = ""
-                        try:
-                            size = os.path.getsize(p0)
-                        except Exception:
-                            size = 0
-                        outline = self._build_file_outline(p0, max_scan_lines=2200, chunk_lines=420)
-                        d = hdr.get("data") or {}
-                        header_text = d.get("text") or ""
-                        signals = self._infer_file_signals(header_text)
-                        
-                        
-                        header_block = f"{d.get('path', p0)} (lines {d.get('start_line','?')}-{d.get('end_line','?')})\n{header_text}"
-                        signals_txt = ", ".join(signals) if signals else "(none)"
-
-                        outline_txt = (
-                            f"Classes: {', '.join(outline.get('classes') or [])}\n"
-                            f"Functions: {', '.join(outline.get('functions') or [])}"
-                        )
-                        base = self._render_file_summary(p0, {}, outline, signals, header_block)
-                        # show deterministic summary immediately
-
-
-                        self._set_preview(base)
-
-                        model2 = (self._current_model or "").strip() or os.environ.get("ANION_LLM_MODEL", "")
-                        if model2 in getattr(self, "_embed_models", []):
-                            return "AI Summary (grounded):\n  (current model is embedding-only; select an LLM)\n\n" + base
-
-                        # If the file is large, attempt to anchor the __init__ or main logic
-                        anchor_main = ""
-                        ln = self._find_def_line_in_file(p0, "main")
-                        if ln > 0:
-                            anchor_main = self._fetch_anchor(p0, ln, before=120, n_lines=260)
-                            
-                        anchor_init = ""
-                        ln = self._find_def_line_in_file(p0, "__init__")
-                        if ln > 0:
-                            anchor_init = self._fetch_anchor(p0, ln, before=120, n_lines=260)
-
-                        prompt = (
-                            "You are ANION OS, an Intelligent Operating System layer.\n\n"
-                            "TASK:\n"
-                            "Summarize what this file is responsible for using ONLY the evidence blocks below.\n\n"
-                            "STRICT RULES:\n"
-                            "- Do NOT guess. Do NOT assume this is third-party software (like Anki or medical tools).\n"
-                            "- Do NOT infer responsibilities not shown in evidence.\n"
-                            "- Each bullet MUST include the evidence tag(s) used.\n"
-                            "- If something cannot be concluded, respond: \"NOT SHOWN IN EVIDENCE\".\n"
-                            "- Output 5–8 bullets maximum.\n\n"
-                            "\nEVIDENCE:\n"
-                            "=== [Signals] ===\n"
-                            f"{signals_txt}\n\n"
-                            "=== [Outline] ===\n"
-                            f"{outline_txt}\n\n"
-                            "=== [Header] ===\n"
-                            f"{header_block}\n\n"
-                            "=== [Anchor:main] ===\n"
-                            f"{anchor_main or '(missing)'}\n\n"
-                            "=== [Anchor:__init__] ===\n"
-                            f"{anchor_init or '(missing)'}\n\n"
-                            "RESPONSE FORMAT:\n"
-                            "- <responsibility>  [evidence: Header | Outline | Signals | Anchor:main (lines c-d) | Anchor:__init__ (lines e-f)]\n"
-                        )
-
-
-                        ai = self._ollama_chat(prompt, model2)
-                        if not ai:
-                            ai = "(no AI summary)"
-                        ai = (ai or "").replace("•", "-").strip()
-                        ai = ai.rstrip("\\").strip()
-
-                        ai_text = "\n".join([f"  {ln}" for ln in ai.splitlines() if ln.strip()])
-                        return f"AI Summary (grounded):\n{ai_text}\n\n" + base
-
-                    prompt = (
-                        "You are ANION OS, an Intelligent Operating System layer.\n"
-                        "Answer the question using ONLY the evidence in CONTEXT.\n\n"
-                        "STRICT RULES:\n"
-                        "- Use ONLY CONTEXT. No outside knowledge or generic software assumptions.\n"
-                        "- Quote or point to an exact snippet when possible.\n"
-                        "- If the answer is not present, reply exactly:\n"
-                        "  NOT IN CONTEXT. Please search or pin relevant files.\n"
-                        "- Do NOT give generic explanations or guess the software type.\n\n"
-                        "=== CONTEXT ===\n"
-                        f"{context if context else '(empty)'}\n\n"
-                        "=== QUESTION ===\n"
-                        f"{user_q}\n"
-                    )
-
-
-                    return self._ollama_chat(prompt, model)
-
-                def done_chat(res):
-                    if isinstance(res, dict) and res.get("kind") == "symbol_hits":
-                        self._present_symbol_search_results(res["symbol"], res.get("hits") or [])
-                        self._set_status("Ready")
-                        return
-                    text_out = res.get("text") if isinstance(res, dict) else str(res)
-                    self._set_preview(text_out or "(no response)")
-                    self._set_status("Ready")
-
-                def err_chat(msg: str):
-                    self.errorToast.emit(f"AI failed: {msg}")
-                    self._set_status("Ready")
-
-                self._start_worker(fn_chat, done_chat, err_chat)
-                return
-
-            self._set_preview(str(acontent))
-            self._set_status("Ready")
+            
+            plan_id = str(resp.get("id", ""))
+            self._pending_plan_id = plan_id
+            self._pending_plan_data = resp
+            self.pendingPlanChanged.emit()
+            
+            # Sync to IntentPlanModel for UI consistency
+            self._intent_plan_model.set_items([resp])
+            self.intentPlansChanged.emit()
+            
+            self._set_status("Plan ready")
 
         def err(msg: str):
             self.errorToast.emit(msg)
-            self._set_status("intent error")
+            self._set_status("Intent error")
 
         self._start_worker(fn, done, err)
+
+    @Slot(str)
+    def approvePlan(self, plan_id: str) -> None:
+        if not self._dbus_bridge:
+            return
+        self._dbus_bridge.approve_plan(plan_id)
+        self.refreshPendingPlans()
+
+    @Slot(str)
+    def executePlan(self, plan_id: str) -> None:
+        if not self._dbus_bridge:
+            return
+        # Start execution
+        self._dbus_bridge.execute_plan(plan_id)
+        
+        # Start rapid polling timer
+        if not hasattr(self, "_plan_poll_timer"):
+            self._plan_poll_timer = QTimer(self)
+            self._plan_poll_timer.setInterval(200)
+            self._plan_poll_timer.timeout.connect(self.pollActivePlanStatus)
+        
+        self._active_polling_plan_id = plan_id
+        self._plan_poll_timer.start()
+        self.refreshPendingPlans()
+
+    @Slot(str)
+    def cancelPlan(self, plan_id: str) -> None:
+        if not self._dbus_bridge:
+            return
+        self._dbus_bridge.cancel_plan(plan_id)
+        if hasattr(self, "_active_polling_plan_id") and self._active_polling_plan_id == plan_id:
+            if hasattr(self, "_plan_poll_timer"):
+                self._plan_poll_timer.stop()
+        self.refreshPendingPlans()
+
+    @Slot(str)
+    def explainAction(self, action_id: str) -> None:
+        self._set_status("Generating explanation...")
+        def fn():
+            if not self._dbus_bridge:
+                return {"error": "DBusBridge not initialized"}
+            return self._dbus_bridge.explain_action(action_id)
+            
+        def done(res):
+            try:
+                if isinstance(res, dict):
+                    text = f"REASONING:\n{res.get('reasoning_summary', 'N/A')}\n\nCONFIDENCE: {res.get('confidence_score', 0)}"
+                else:
+                    text = str(res)
+            except Exception as e:
+                text = str(e)
+            self._set_intent_text(text)
+            self._set_status("Explanation ready")
+            
+        def err(msg):
+            self.errorToast.emit(msg)
+            self._set_status("Explain error")
+
+        self._start_worker(fn, done, err)
+
+    @Slot(str)
+    def rollbackAction(self, action_id: str) -> None:
+        self._set_status("Rolling back...")
+        def fn():
+            if not self._dbus_bridge:
+                return {"error": "DBusBridge not initialized"}
+            return self._dbus_bridge.rollback_action(action_id)
+            
+        def done(res):
+            self._set_status("Rollback complete")
+            self.refreshPendingPlans()
+            self.pollActivePlanStatus()
+            
+        def err(msg):
+            self.errorToast.emit(msg)
+            self._set_status("Rollback error")
+
+        self._start_worker(fn, done, err)
+
+    @Slot(result=str)
+    def getPendingPlanDataStr(self) -> str:
+        return json.dumps(self._pending_plan_data)
+        
+    @Slot(str)
+    def setIntentText(self, text: str) -> None:
+        self._set_intent_text(text)
+        
+    @Slot()
+    def pollActivePlanStatus(self) -> None:
+        if not self._dbus_bridge or not hasattr(self, "_active_polling_plan_id"):
+            return
+        
+        plan_id = self._active_polling_plan_id
+        status_data = self._dbus_bridge.get_plan_status(plan_id)
+        
+        if not status_data:
+            return
+            
+        # Update pending plan data if this is the pending plan
+        if self._pending_plan_id == plan_id:
+            self._pending_plan_data = status_data
+            self.pendingPlanChanged.emit()
+            
+            # Sync to IntentPlanModel for UI reactivity
+            self._intent_plan_model.set_items([status_data])
+            self.intentPlansChanged.emit()
+            
+        status = status_data.get("status")
+        if status in ("COMPLETED", "FAILED", "REVERTED", "error"):
+            if hasattr(self, "_plan_poll_timer"):
+                self._plan_poll_timer.stop()
+            self._set_status(f"Plan {status}")
+            if status == "COMPLETED":
+                self.notificationTriggered.emit("✅ Goal Accomplished")
+            elif status == "FAILED":
+                self.errorToast.emit(f"Plan failed: {status_data.get('error', 'unknown error')}")
 
     @Slot(int)
     def pinResultAt(self, index: int) -> None:
@@ -4516,6 +4240,10 @@ class AnionBackend(QObject):
     def pendingPlanId(self):
         return self._pending_plan_id
 
+    @Property(str, notify=pendingPlanChanged)
+    def pendingPlanDataStr(self):
+        return json.dumps(self._pending_plan_data)
+
     # ── Workspace Slots ──
 
     @Slot()
@@ -4735,144 +4463,9 @@ class AnionBackend(QObject):
                 }, timeout=5.0)
             self._start_worker(fn, lambda r: None, lambda e: None)
 
-    # ── Intent / Plan Approval Slots ──
-
-    @Slot(str)
-    def createIntentPlan(self, query: str) -> None:
-        """Create a new intent plan and show it for approval."""
-        q = (query or "").strip()
-        if not q:
-            return
-        self._set_status("Creating plan...")
-        def fn():
-            return self._call("intent_v1", {"text": q}, timeout=30.0)
-        def done(resp):
-            if not resp.get("ok"):
-                self.errorToast.emit(f"Plan creation failed: {resp.get('error', 'unknown')}")
-                self._set_status("Plan failed")
-                return
-            data = resp.get("data") or {}
-            plan_id = str(data.get("plan_id") or data.get("id") or "")
-            self._pending_plan_id = plan_id
-            self._pending_plan_data = data
-            self.pendingPlanChanged.emit()
-            # Populate the intent plan model
-            self._intent_plan_model.set_items([data])
-            self.intentPlansChanged.emit()
-            self._set_status(f"Plan ready: {plan_id[:8]}…")
-        def err(msg):
-            self.errorToast.emit(f"Plan error: {msg}")
-            self._set_status("Plan error")
-        self._start_worker(fn, done, err)
-
-    @Slot(str)
-    def approvePlan(self, plan_id: str) -> None:
-        """Approve a pending plan for execution."""
-        pid = (plan_id or "").strip()
-        if not pid:
-            return
-        self._set_status("Approving plan...")
-        self._log_ui_event("ui.plan_approved", {"plan_id": pid})
-        def fn():
-            return self._call("preflight", {"plan_id": pid, "approve": True}, timeout=10.0)
-        def done(resp):
-            if resp.get("ok"):
-                self._pending_plan_id = ""
-                self._pending_plan_data = {}
-                self.pendingPlanChanged.emit()
-                self._intent_plan_model.clear()
-                self.intentPlansChanged.emit()
-                self._set_status("Plan approved")
-                self.notificationTriggered.emit("✅ Plan approved and executing")
-            else:
-                self.errorToast.emit(f"Approve failed: {resp.get('error', 'unknown')}")
-                self._set_status("Approve failed")
-        def err(msg):
-            self.errorToast.emit(f"Approve error: {msg}")
-        self._start_worker(fn, done, err)
-
-    @Slot(str)
-    def rejectPlan(self, plan_id: str) -> None:
-        """Reject a pending plan."""
-        pid = (plan_id or "").strip()
-        if not pid:
-            return
-        self._set_status("Rejecting plan...")
-        self._log_ui_event("ui.plan_rejected", {"plan_id": pid})
-        def fn():
-            return self._call("preflight", {"plan_id": pid, "approve": False}, timeout=10.0)
-        def done(resp):
-            self._pending_plan_id = ""
-            self._pending_plan_data = {}
-            self.pendingPlanChanged.emit()
-            self._intent_plan_model.clear()
-            self.intentPlansChanged.emit()
-            self._set_status("Plan rejected")
-        def err(msg):
-            self.errorToast.emit(f"Reject error: {msg}")
-        self._start_worker(fn, done, err)
-
-    @Slot(str)
-    def requestExplanation(self, target_id: str) -> None:
-        """Trigger an explanation request for an action/suggestion."""
-        tid = (target_id or "").strip()
-        if not tid:
-            return
-        self._log_ui_event("ui.explain_requested", {"target_id": tid})
-        # Could fetch dynamically from backend if not pre-populated.
-        # For now, it relies on pre-populated explain fields.
-
-    @Slot(str, str)
-    def rollbackPlanStep(self, plan_id: str, step_id: str) -> None:
-        """Request a rollback for a specific plan step."""
-        pid = (plan_id or "").strip()
-        sid = (step_id or "").strip()
-        if not pid or not sid:
-            return
-        self._set_status(f"Rolling back step {sid}...")
-        self._log_ui_event("ui.rollback_requested", {"plan_id": pid, "step_id": sid})
-        def fn():
-            return self._call("plan_rollback_step", {"plan_id": pid, "step_id": sid}, timeout=15.0)
-        def done(resp):
-            if resp.get("ok"):
-                self.notificationTriggered.emit(f"Step {sid} reversed.")
-                # We expect the state engine to push a D-Bus signal updating the step to "reverted"
-            else:
-                self.errorToast.emit(f"Rollback failed: {resp.get('error', 'unknown')}")
-        def err(msg):
-            self.errorToast.emit(f"Rollback error: {msg}")
-        self._start_worker(fn, done, err)
-
-    @Slot()
-    def refreshPendingPlans(self) -> None:
-        """Fetch recent plans from the daemon."""
-        def fn():
-            return self._call("plans_list", {"limit": 10}, timeout=8.0)
-        def done(resp):
-            if not isinstance(resp, dict) or not resp.get("ok"):
-                return
-            
-            update_ts = time.time()
-            if update_ts < self._last_signal_ts["plans"]:
-                self._log_ui_event("ui.signal_ignored", {"reason": "stale_poll", "dataset": "plans"})
-                return
-            self._last_signal_ts["plans"] = update_ts
-
-            data = resp.get("data") or {}
-            rows = data.get("plans") or data.get("rows") or []
-            if isinstance(rows, list):
-                self._intent_plan_model.set_items(rows)
-                self.intentPlansChanged.emit()
-                # Check if any pending plans
-                for p in rows:
-                    if p.get("status") in ("CREATED", "PENDING", "planned"):
-                        self._pending_plan_id = str(p.get("id") or p.get("plan_id") or "")
-                        self._pending_plan_data = p
-                        self.pendingPlanChanged.emit()
-                        break
-        def err(msg):
-            pass
-        self._start_worker(fn, done, err)
+    # ── Legacy Intent Slots Removed ──
+    # Note: Intent management is now unified in runIntent, approvePlan, etc. 
+    # using the DBusBridge to org.anion.v1.Intent.
 
     # ── Context Snapshot Slots ──
 
@@ -5025,7 +4618,146 @@ class AnionBackend(QObject):
             self.errorToast.emit(f"Undo error: {msg}")
         self._start_worker(fn, done, err)
 
-    # ── Phase 6 Hardening: Semantic Layer Integration ──
+    # ── Phase 11: Automation Properties & Slots ──
+
+    @Property(QObject, notify=automationModelChanged, constant=False)
+    def automationModel(self):
+        return self._automation_model
+
+    @Slot()
+    def loadAutomations(self) -> None:
+        """Fetch all automations via D-Bus and populate the model."""
+        if not self._dbus_bridge:
+            return
+        def fn():
+            try:
+                bus = self._dbus_bridge._bus
+                if not bus:
+                    return []
+                srv = bus.get("org.anion.v1.Automation")
+                raw = srv.ListAutomations("")
+                return json.loads(raw) if isinstance(raw, str) else raw
+            except Exception:
+                return []
+        def done(autos):
+            if isinstance(autos, list):
+                self._automation_model.set_items(autos)
+                self.automationModelChanged.emit()
+                self._log_ui_event("ui.automation_view_loaded", {"count": len(autos)})
+        def err(msg):
+            pass  # Silent degradation
+        self._start_worker(fn, done, err)
+
+    @Slot(str, result=str)
+    def createRule(self, spec_json: str) -> str:
+        """Create a rule automation via D-Bus."""
+        try:
+            if not self._dbus_bridge:
+                return json.dumps({"ok": False, "error": "D-Bus bridge not available"})
+            bus = self._dbus_bridge._bus
+            if not bus:
+                return json.dumps({"ok": False, "error": "D-Bus not connected"})
+            srv = bus.get("org.anion.v1.Automation")
+            result = srv.CreateAutomation(spec_json)
+            self.loadAutomations()
+            return result
+        except Exception as e:
+            return json.dumps({"ok": False, "error": str(e)})
+
+    @Slot(str, result=str)
+    def createRoutine(self, spec_json: str) -> str:
+        """Create a routine automation via D-Bus."""
+        try:
+            spec = json.loads(spec_json)
+            spec["type"] = "routine"
+            spec.setdefault("trigger", {"type": "manual"})
+            return self.createRule(json.dumps(spec))
+        except Exception as e:
+            return json.dumps({"ok": False, "error": str(e)})
+
+    @Slot(str)
+    def toggleAutomation(self, automation_id: str) -> None:
+        """Toggle automation enabled/disabled via D-Bus."""
+        if not self._dbus_bridge:
+            return
+        def fn():
+            bus = self._dbus_bridge._bus
+            if not bus:
+                return False
+            srv = bus.get("org.anion.v1.Automation")
+            raw = srv.GetAutomation(automation_id)
+            auto = json.loads(raw) if isinstance(raw, str) else raw
+            if auto.get("enabled"):
+                return srv.DisableAutomation(automation_id)
+            else:
+                return srv.EnableAutomation(automation_id)
+        def done(result):
+            self.loadAutomations()
+            self._log_ui_event("ui.automation_toggled", {"automation_id": automation_id})
+        def err(msg):
+            self.errorToast.emit(f"Toggle error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot(str)
+    def deleteAutomation(self, automation_id: str) -> None:
+        """Delete an automation via D-Bus."""
+        if not self._dbus_bridge:
+            return
+        def fn():
+            bus = self._dbus_bridge._bus
+            if not bus:
+                return False
+            srv = bus.get("org.anion.v1.Automation")
+            return srv.DeleteAutomation(automation_id)
+        def done(result):
+            self.loadAutomations()
+        def err(msg):
+            self.errorToast.emit(f"Delete error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot(str, result=str)
+    def runRoutine(self, automation_id: str) -> str:
+        """Execute a routine via D-Bus."""
+        try:
+            if not self._dbus_bridge:
+                return json.dumps({"ok": False, "error": "D-Bus bridge not available"})
+            bus = self._dbus_bridge._bus
+            if not bus:
+                return json.dumps({"ok": False, "error": "D-Bus not connected"})
+            srv = bus.get("org.anion.v1.Automation")
+            result = srv.RunRoutine(automation_id)
+            self.loadAutomations()  # refresh last_run
+            return result
+        except Exception as e:
+            return json.dumps({"ok": False, "error": str(e)})
+
+    @Slot(str, result=str)
+    def explainAutomation(self, automation_id: str) -> str:
+        """Get explanation for an automation via D-Bus."""
+        try:
+            if not self._dbus_bridge:
+                return json.dumps({"incomplete": True, "error": "D-Bus not available"})
+            bus = self._dbus_bridge._bus
+            if not bus:
+                return json.dumps({"incomplete": True, "error": "D-Bus not connected"})
+            srv = bus.get("org.anion.v1.Automation")
+            return srv.ExplainAutomation(automation_id)
+        except Exception as e:
+            return json.dumps({"incomplete": True, "error": str(e)})
+
+    @Slot(str, result=str)
+    def rollbackAutomation(self, automation_id: str) -> str:
+        """Rollback last automation execution via D-Bus."""
+        try:
+            if not self._dbus_bridge:
+                return json.dumps({"ok": False, "error": "D-Bus not available"})
+            bus = self._dbus_bridge._bus
+            if not bus:
+                return json.dumps({"ok": False, "error": "D-Bus not connected"})
+            srv = bus.get("org.anion.v1.Automation")
+            return srv.RollbackAutomation(automation_id)
+        except Exception as e:
+            return json.dumps({"ok": False, "error": str(e)})
 
     @Slot(str, int, result=str)
     def semanticRelatedFiles(self, file_path: str, limit: int = 10) -> str:
