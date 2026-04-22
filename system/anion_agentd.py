@@ -144,6 +144,14 @@ def _emit_nudge(kind: str, title: str, detail: str, suggested_cmd: str = "", evi
             json.dump(st, f)
     except Exception:
         pass
+        
+    try:
+        import shutil
+        import subprocess
+        if shutil.which("notify-send"):
+            subprocess.Popen(["notify-send", "--app-name=AnionOS AI", f"AI Agent: {title}", detail])
+    except Exception:
+        pass
 
     return True
 

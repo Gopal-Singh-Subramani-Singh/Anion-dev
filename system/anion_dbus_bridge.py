@@ -41,6 +41,7 @@ SERVICES = {
     "memory":      "org.anion.v1.Memory",
     "clipboard_sync": "org.anion.v1.ClipboardSync",
     "triage":      "org.anion.v1.Triage",
+    "assistant":   "org.anion.v1.Assistant",
 }
 
 
@@ -231,6 +232,19 @@ class DBusBridge:
         except Exception:
             self._invalidate("intent")
             return {}
+
+    # ─── Assistant ───
+
+    def ask_assistant(self, message: str) -> Dict:
+        proxy = self._get_proxy("assistant")
+        if not proxy:
+            return {"error": "Assistant service unavailable"}
+        try:
+            raw = proxy.Chat(message)
+            return self._safe_json(raw)
+        except Exception as e:
+            self._invalidate("assistant")
+            return {"error": str(e)}
 
     # ─── Workspace ───
 

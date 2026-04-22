@@ -30,6 +30,14 @@ except ImportError:
     GraphEngine = None
     WorkspaceEngine = None
 
+# Phase B: Awareness engine for live system monitoring
+try:
+    from anion_awareness import AwarenessEngine
+    HAS_AWARENESS = True
+except ImportError:
+    HAS_AWARENESS = False
+    AwarenessEngine = None
+
 
 DEFAULT_SOCKET = os.path.expanduser("~/.anion/aniond.sock")
 DEFAULT_DB = os.path.expanduser("~/.anion/context/events.db")
@@ -40,6 +48,9 @@ CONN_TIMEOUT_SEC = 5.0
 
 # Phase 8A: module-level workspace engine (initialized in main())
 _workspace_engine = None
+
+# Phase B: module-level awareness engine (initialized in main())
+_awareness_engine = None
 
 
 def _ensure_parent_dir(path: str) -> None:
@@ -888,7 +899,6 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
 
         elif op == "coordinator_suggestions":
             limit = int(payload.get("limit") or 20)
-            # Pull suggestion events from CT events table (backward compat)
             import sqlite3
             dbp = str(getattr(logger, "db_path", DEFAULT_DB))
             con = sqlite3.connect(os.path.expanduser(dbp))
@@ -897,7 +907,8 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             try:
                 cur.execute(
                     """SELECT id, timestamp, event, metadata FROM events
-                       WHERE source='system' AND event='system.suggestion_generated'
+                       WHERE (source='system' AND event='system.suggestion_generated')
+                          OR (source='ai' AND event='nudge')
                        ORDER BY id DESC LIMIT ?""",
                     (limit,)
                 )
@@ -908,15 +919,20 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
                         meta = json.loads(r["metadata"]) if r["metadata"] else {}
                     except Exception:
                         pass
+                    
+                    type_str = meta.get("type") or meta.get("kind") or r["event"]
+                    msg_str = meta.get("message") or meta.get("title") or r["event"]
+                    
                     rows.append({
-                        "type": meta.get("type") or meta.get("kind") or r["event"],
-                        "message": meta.get("message") or meta.get("detail") or r["event"],
+                        "type": type_str,
+                        "message": msg_str,
                         "ts": (r["timestamp"] or "").replace("T", " ").split("+")[0],
                         "workspace_id": int(meta.get("workspace_id") or 0),
                         "device_id": str(meta.get("device_id") or ""),
-                        "confidence_score": float(meta.get("confidence") or 0.0),
-                        "source_rule": str(meta.get("source_rule") or ""),
-                        "suggestion_id": str(meta.get("suggestion_id") or ""),
+                        "confidence_score": float(meta.get("confidence") or 0.8),
+                        "source_rule": str(meta.get("source_rule") or meta.get("suggested_cmd") or ""),
+                        "suggestion_id": str(meta.get("suggestion_id") or meta.get("nudge_id") or str(r["id"])),
+                        "explanation": str(meta.get("detail") or meta.get("evidence") or ""),
                     })
             except Exception:
                 rows = []
@@ -1190,6 +1206,39 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
                 con.close()
             return {"ok": True, "data": {"plans": rows}}
 
+        # ── Phase B: Awareness Operations ──
+
+        elif op == "awareness_snapshot":
+            if _awareness_engine is None:
+                return {"ok": False, "error": "Awareness engine not available"}
+            snap = _awareness_engine.get_snapshot()
+            return {"ok": True, "data": {
+                "active_window": snap.active_window,
+                "active_window_title": snap.active_window_title,
+                "session_minutes": snap.session_minutes,
+                "idle_seconds": snap.idle_seconds,
+                "idle_state": snap.idle_state,
+                "cpu_percent": snap.cpu_percent,
+                "ram_percent": snap.ram_percent,
+                "time_of_day": snap.time_of_day,
+                "hour": snap.hour,
+                "recent_files": snap.recent_files,
+                "window_switch_count": snap.window_switch_count,
+                "timestamp": snap.timestamp,
+            }}
+
+        elif op == "awareness_context":
+            if _awareness_engine is None:
+                return {"ok": False, "error": "Awareness engine not available"}
+            ctx = _awareness_engine.get_context_dict()
+            return {"ok": True, "data": ctx}
+
+        elif op == "awareness_reset_session":
+            if _awareness_engine is None:
+                return {"ok": False, "error": "Awareness engine not available"}
+            _awareness_engine.reset_session()
+            return {"ok": True, "data": {"reset": True}}
+
         else:
             return {"ok": False, "error": f"Unknown op: {op}"}
 
@@ -1296,6 +1345,17 @@ def main() -> None:
             logger.log_event("system", "workspace_engine_init", {"status": "failed", "error": str(e)})
             _workspace_engine = None
 
+    # Phase B: Initialize awareness engine
+    global _awareness_engine
+    if HAS_AWARENESS:
+        try:
+            _awareness_engine = AwarenessEngine(logger)
+            _awareness_engine.start()
+            logger.log_event("system", "awareness_engine_init", {"status": "ok"})
+        except Exception as e:
+            logger.log_event("system", "awareness_engine_init", {"status": "failed", "error": str(e)})
+            _awareness_engine = None
+
     # Optional: enable file feed (watchdog) so CT indexes files continuously
     if os.environ.get("ANION_FILE_FEED", "0") == "1":
         if start_file_watcher is None:
@@ -1307,8 +1367,15 @@ def main() -> None:
             except Exception as e:
                 logger.log_event("system", "file_feed_failed", {"error": f"{type(e).__name__}: {e}"})
 
-    server = UnixSocketServer(sock_path, logger)
-    server.serve_forever()
+    # Phase B: Health loop — run server with crash recovery
+    while True:
+        try:
+            server = UnixSocketServer(sock_path, logger)
+            server.serve_forever()
+        except Exception as e:
+            logger.log_event("system", "aniond_crash", {"error": f"{type(e).__name__}: {e}"})
+            print(f"[aniond] Crash detected: {e}. Restarting in 1s...", file=sys.stderr)
+            time.sleep(1)
 
 
 

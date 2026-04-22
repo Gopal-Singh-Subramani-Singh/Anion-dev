@@ -138,6 +138,9 @@ def classify_action_risk(tool: str, args: Dict[str, Any]) -> str:
         cmd = args.get("command", "")
         if check_dangerous_command(cmd):
             return "dangerous"
+        tokens = shlex.split(cmd) if cmd else []
+        if tokens and tokens[0] in _SAFE_COMMANDS_SET:
+            return "safe"
         return "sensitive"
 
     if tool in ("fs.open_file",):
@@ -628,7 +631,10 @@ class RollbackManager:
 # ═══════════════════════════════════════════════════════════════════════════
 
 # Safe command allowlist
-_SAFE_COMMANDS = ["uptime", "ls", "pwd", "date", "whoami", "base64", "cat", "grep", "echo"]
+_SAFE_COMMANDS = [
+    "uptime", "ls", "pwd", "date", "whoami", "base64", "cat", "grep", "echo",
+    "code", "gnome-terminal", "xdg-open", "firefox", "chromium", "nautilus", "dolphin", "konsole"
+]
 _SAFE_COMMANDS_SET = set(_SAFE_COMMANDS)
 
 # Concurrency limits
@@ -1045,6 +1051,26 @@ class ExecutionEngine:
             os.makedirs(abs_path, exist_ok=True)
             return f"Created directory {path}"
 
+        elif tool == "fs.list_dir":
+            path = args.get("path", ".")
+            if not validate_path(path, self.blocked_paths):
+                raise ValueError(f"Unsafe path blocked: {path}")
+            abs_path = sanitize_path(path)
+            if not os.path.isdir(abs_path):
+                raise ValueError(f"Path is not a directory: {path}")
+            items = os.listdir(abs_path)
+            return json.dumps(sorted(items))
+
+        elif tool == "fs.write_file":
+            path = args.get("path", "")
+            content = args.get("content", "")
+            if not validate_path(path, self.blocked_paths):
+                raise ValueError(f"Unsafe path blocked: {path}")
+            abs_path = sanitize_path(path)
+            with open(abs_path, "w") as f:
+                f.write(content)
+            return f"Wrote content to {path}"
+
         elif tool == "fs.move":
             src = args.get("src", "")
             dst = args.get("dest", "")
@@ -1081,6 +1107,10 @@ class ExecutionEngine:
 
         elif tool == "system.run_safe_command":
             return self._run_safe_command(args, action_id, plan_id)
+
+        elif tool == "workspace.get_active":
+            ws_srv = self.bus.get("org.anion.v1.Workspace")
+            return ws_srv.GetActiveWorkspace()
 
         elif tool == "system.sleep":
             secs = int(args.get("seconds", 5))

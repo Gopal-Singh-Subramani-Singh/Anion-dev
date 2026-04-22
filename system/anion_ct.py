@@ -541,10 +541,25 @@ class EventLogger:
                     )
             self._conn.commit()
         print(f"[nudge] {n.message}")
-        try:
-            _notify_desktop("Anion OS — Nudge", n.message)
-        except Exception:
-            pass
+        
+        # Route the nudge to the Qt UI feed instead of spamming desktop notifications
+        suggestion_meta = {
+            "type": "nudge:" + n.key,
+            "message": n.message,
+            "confidence": 0.85,
+        }
+        # Add the first action as the source_rule if available, so it's executable in UI
+        if actions and len(actions) > 0:
+            suggestion_meta["source_rule"] = actions[0].command
+            suggestion_meta["detail"] = actions[0].label
+
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "INSERT INTO events(timestamp, source, event, metadata, cpu, mem, net_in, net_out) VALUES (?,?,?,?,?,?,?,?)",
+                (now, "system", "system.suggestion_generated", json.dumps(suggestion_meta), 0.0, 0.0, 0, 0)
+            )
+            self._conn.commit()
         return True
 
 
@@ -1567,6 +1582,10 @@ class EventLogger:
                     cur = self._conn.cursor()
                     # Enable FK enforcement (SQLite doesn't do this by default)
                     cur.execute("PRAGMA foreign_keys = ON;")
+                    # Phase B: WAL mode for concurrent reads + safe multi-module writes
+                    cur.execute("PRAGMA journal_mode=WAL;")
+                    cur.execute("PRAGMA synchronous=NORMAL;")
+                    cur.execute("PRAGMA cache_size=10000;")
                     cur.execute(
                         """
                         CREATE TABLE IF NOT EXISTS events (
@@ -2666,6 +2685,8 @@ def rule_reopened_without_edit(logger: "EventLogger") -> Optional[Nudge]:
                 meta = {}
             p = (meta or {}).get("path")
             if isinstance(p, str):
+                if p.startswith(("/usr/bin", "/usr/sbin", "/bin", "/sbin", "/usr/lib", "/usr/libexec", "/lib", "/opt")):
+                    continue
                 opens[p] = opens.get(p, 0) + 1
         elif r["source"] == "terminal":
             ev = str(r["event"])

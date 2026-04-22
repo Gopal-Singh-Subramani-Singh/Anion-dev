@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""
+assistant/prompt_builder.py — Phase B: Shared Enriched Prompt Builder
+
+Single prompt-construction layer that injects current context, memory,
+and retrieved knowledge into all assistant-facing LLM calls.
+
+Phase A: Basic context, memory, retrieval injection.
+Phase B: Live awareness signals — active window, session duration,
+         idle state, CPU/RAM, time-of-day.
+
+All assistant entry points (conversation, greeting, suggestion, nudge,
+plan_explanation) route through build_enriched_prompt().
+"""
+
+import json
+from typing import Any, Dict, List, Optional
+
+from assistant.personality import ANION_SYSTEM_PROMPT, ANION_COMPACT_SUFFIX, ANION_PLAN_SUFFIX
+
+
+# Maximum prompt size (characters) to stay within model context windows
+MAX_PROMPT_CHARS = 6000
+MAX_CONTEXT_BLOCK_CHARS = 1800
+MAX_MEMORY_BLOCK_CHARS = 1200
+MAX_RETRIEVAL_BLOCK_CHARS = 800
+
+
+def build_enriched_prompt(
+    user_input: str,
+    context: Dict[str, Any],
+    memory: Dict[str, Any],
+    mode: str = "conversation",
+    retrieved_memories: Optional[List[Dict]] = None,
+    plan_data: Optional[Dict] = None,
+) -> Dict[str, str]:
+    """Build a structured prompt for the LLM.
+
+    Args:
+        user_input: The user's message or query
+        context: Current system context (workspace, files, events, etc.)
+        memory: Session and long-term memory (facts, history, etc.)
+        mode: One of 'conversation', 'greeting', 'suggestion', 'nudge', 'plan_explanation'
+        retrieved_memories: RAG-retrieved memory items (from retrieval.py)
+        plan_data: Structured plan data (for plan_explanation mode)
+
+    Returns:
+        Dict with 'system_prompt' and 'user_prompt' keys ready for LLM call.
+    """
+    system_prompt = ANION_SYSTEM_PROMPT
+    blocks = []
+
+    # 1. Context block — what's happening right now
+    ctx_block = _format_context_block(context)
+    if ctx_block:
+        blocks.append(ctx_block)
+
+    # 2. Memory block — what we know from the past
+    mem_block = _format_memory_block(memory)
+    if mem_block:
+        blocks.append(mem_block)
+
+    # 3. Retrieved memories block — semantically relevant past knowledge
+    if retrieved_memories:
+        ret_block = _format_retrieval_block(retrieved_memories)
+        if ret_block:
+            blocks.append(ret_block)
+
+    # 4. Mode-specific behavioral hints
+    hint_block = _format_mode_hints(mode, plan_data)
+    if hint_block:
+        blocks.append(hint_block)
+
+    # 5. User request
+    user_block = _format_user_block(user_input, mode)
+
+    # Assemble final user prompt
+    combined_blocks = "\n\n".join(blocks)
+    user_prompt = f"{combined_blocks}\n\n{user_block}" if combined_blocks else user_block
+
+    # Enforce size bound
+    if len(user_prompt) > MAX_PROMPT_CHARS:
+        user_prompt = user_prompt[:MAX_PROMPT_CHARS]
+
+    return {
+        "system_prompt": system_prompt,
+        "user_prompt": user_prompt,
+    }
+
+
+def _format_context_block(context: Dict[str, Any]) -> str:
+    """Format current system context into a clean prompt block."""
+    if not context:
+        return ""
+
+    lines = []
+
+    workspace = context.get("workspace") or context.get("workspace_name", "")
+    if workspace:
+        lines.append(f"Workspace: {workspace}")
+
+    # Phase B: Active window (from awareness engine)
+    active_window = context.get("active_window") or context.get("active_app", "")
+    active_title = context.get("active_window_title", "")
+    if active_window:
+        if active_title and active_title != active_window:
+            lines.append(f"Focused: {active_window} ({active_title[:80]})")
+        else:
+            lines.append(f"Focused: {active_window}")
+    elif context.get("active_app"):
+        lines.append(f"Active app: {context['active_app']}")
+
+    # Recent files — compact list
+    files = context.get("recent_files") or context.get("files", [])
+    if files:
+        file_names = []
+        for f in files[:5]:
+            if isinstance(f, dict):
+                name = f.get("path") or f.get("name", "")
+            else:
+                name = str(f)
+            if name:
+                # Use basename for readability
+                short = name.rsplit("/", 1)[-1] if "/" in name else name
+                file_names.append(short)
+        if file_names:
+            lines.append(f"Recent files: {', '.join(file_names)}")
+
+    # Most-returned file
+    most_returned = context.get("most_returned_file", "")
+    if most_returned:
+        short = most_returned.rsplit("/", 1)[-1] if "/" in most_returned else most_returned
+        lines.append(f"Frequently accessed: {short}")
+
+    # Phase B: Session duration (from awareness engine)
+    session_duration = context.get("session_duration_minutes")
+    if session_duration and session_duration > 0:
+        if session_duration < 60:
+            lines.append(f"Session: {int(session_duration)} min")
+        else:
+            hours = session_duration / 60
+            lines.append(f"Session: {hours:.1f}h")
+
+    # Phase B: Idle state (from awareness engine)
+    idle_state = context.get("idle_state", False)
+    idle_seconds = context.get("idle_seconds", 0)
+    if idle_state and idle_seconds > 0:
+        idle_min = idle_seconds // 60
+        lines.append(f"Idle: {idle_min} min")
+    elif idle_state is False and session_duration and session_duration > 0:
+        lines.append("Idle: no")
+
+    # Phase B: System resources (from awareness engine)
+    cpu = context.get("cpu_percent") or context.get("cpu")
+    ram = context.get("ram_percent") or context.get("ram")
+    if cpu is not None or ram is not None:
+        parts = []
+        if cpu is not None:
+            parts.append(f"CPU {cpu}%" if isinstance(cpu, (int, float)) else f"CPU {cpu}")
+        if ram is not None:
+            parts.append(f"RAM {ram}%" if isinstance(ram, (int, float)) else f"RAM {ram}")
+        if parts:
+            lines.append(f"System: {', '.join(parts)}")
+    else:
+        # Fallback to old system_metrics format
+        metrics = context.get("system_metrics", {})
+        if metrics:
+            parts = []
+            if metrics.get("cpu"):
+                parts.append(f"CPU {metrics['cpu']}")
+            if metrics.get("ram"):
+                parts.append(f"RAM {metrics['ram']}")
+            battery = metrics.get("battery")
+            if battery and battery != "N/A":
+                parts.append(f"Battery {battery}")
+            if parts:
+                lines.append(f"System: {', '.join(parts)}")
+
+    # Phase B: Time of day (from awareness engine)
+    tod = context.get("time_of_day", "")
+    if tod:
+        lines.append(f"Time: {tod}")
+
+    # Recent activity (compact summary, not raw events)
+    events = context.get("events") or context.get("recent_activity", [])
+    if events:
+        activity_summary = _summarize_events(events[:8])
+        if activity_summary:
+            lines.append(f"Recent activity: {activity_summary}")
+
+    if not lines:
+        return ""
+
+    block = "Current context:\n" + "\n".join(f"- {l}" for l in lines)
+    return block[:MAX_CONTEXT_BLOCK_CHARS]
+
+
+def _format_memory_block(memory: Dict[str, Any]) -> str:
+    """Format memory/facts into a clean prompt block."""
+    if not memory:
+        return ""
+
+    lines = []
+
+    # Last session summary
+    last_session = memory.get("last_session_summary", "")
+    if last_session:
+        lines.append(f"Last session: {_truncate(last_session, 200)}")
+
+    # Relevant facts
+    facts = memory.get("facts") or memory.get("relevant_facts", [])
+    if facts:
+        for fact in facts[:5]:
+            if isinstance(fact, dict):
+                key = fact.get("key", "")
+                val = fact.get("value_json", "")
+                if key:
+                    # Parse value_json if compact
+                    try:
+                        parsed = json.loads(val) if isinstance(val, str) else val
+                        if isinstance(parsed, dict):
+                            val = ", ".join(f"{k}: {v}" for k, v in list(parsed.items())[:3])
+                        elif isinstance(parsed, list):
+                            val = f"{len(parsed)} items"
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+                    lines.append(f"{key}: {_truncate(str(val), 120)}")
+            elif isinstance(fact, str):
+                lines.append(_truncate(fact, 120))
+
+    # Chat history (compact)
+    history = memory.get("chat_history", [])
+    if history:
+        recent = history[-3:]
+        for h in recent:
+            role = h.get("role", "")
+            text = _truncate(h.get("text", ""), 100)
+            if role and text:
+                lines.append(f"[{role}] {text}")
+
+    if not lines:
+        return ""
+
+    block = "Memory:\n" + "\n".join(f"- {l}" for l in lines)
+    return block[:MAX_MEMORY_BLOCK_CHARS]
+
+
+def _format_retrieval_block(retrieved: List[Dict]) -> str:
+    """Format retrieved memory items into a compact prompt block."""
+    if not retrieved:
+        return ""
+
+    lines = []
+    for item in retrieved[:5]:
+        text = item.get("text", "")
+        kind = item.get("kind", "")
+        if text:
+            prefix = f"[{kind}] " if kind else ""
+            lines.append(f"{prefix}{_truncate(text, 150)}")
+
+    if not lines:
+        return ""
+
+    block = "Relevant memory:\n" + "\n".join(f"- {l}" for l in lines)
+    return block[:MAX_RETRIEVAL_BLOCK_CHARS]
+
+
+def _format_mode_hints(mode: str, plan_data: Optional[Dict] = None) -> str:
+    """Add mode-specific behavioral instructions."""
+    if mode == "greeting":
+        return (
+            "Task: Generate a short greeting for the user.\n"
+            + ANION_COMPACT_SUFFIX
+        )
+    elif mode == "suggestion":
+        return (
+            "Task: Suggest one relevant action the user might want to take.\n"
+            + ANION_COMPACT_SUFFIX
+        )
+    elif mode == "nudge":
+        return (
+            "Task: Generate a brief, relevant proactive message.\n"
+            + ANION_COMPACT_SUFFIX
+        )
+    elif mode == "plan_explanation":
+        plan_text = ""
+        if plan_data:
+            steps = plan_data.get("steps") or plan_data.get("plan", [])
+            goal = plan_data.get("intent") or plan_data.get("goal", "action")
+            plan_text = f"Goal: {goal}\nSteps:\n"
+            for i, s in enumerate(steps[:6]):
+                if isinstance(s, dict):
+                    desc = s.get("intent") or s.get("tool") or s.get("command", "")
+                    plan_text += f"  {i+1}. {desc}\n"
+                else:
+                    plan_text += f"  {i+1}. {s}\n"
+        return f"Plan to explain:\n{plan_text}\n{ANION_PLAN_SUFFIX}"
+    elif mode == "conversation":
+        return ""
+    return ""
+
+
+def _format_user_block(user_input: str, mode: str) -> str:
+    """Format the user's input/request."""
+    if mode == "greeting":
+        return "Generate the greeting now."
+    elif mode == "suggestion":
+        return "Generate one suggestion chip now."
+    elif mode == "nudge":
+        return "Generate the nudge message now."
+    elif mode == "plan_explanation":
+        return "Rephrase the plan now."
+
+    return f"User: {user_input}" if user_input else ""
+
+
+def _summarize_events(events: list) -> str:
+    """Create a compact summary of recent events."""
+    if not events:
+        return ""
+    summaries = []
+    for ev in events[:5]:
+        if isinstance(ev, dict):
+            event_name = ev.get("event", "")
+            if event_name:
+                # Clean up event names for readability
+                clean = event_name.replace(".", " ").replace("_", " ")
+                summaries.append(clean)
+        elif isinstance(ev, str):
+            summaries.append(ev[:50])
+    return ", ".join(summaries) if summaries else ""
+
+
+def _truncate(text: str, max_len: int) -> str:
+    """Truncate text with ellipsis if too long."""
+    text = (text or "").strip()
+    if len(text) <= max_len:
+        return text
+    return text[:max_len - 3] + "..."

@@ -1,4 +1,4 @@
-// ui/Main.qml — Anion OS · Clean Scrollable Edition
+// ui/Main.qml — Anion OS · Phase 14: Premium UX Polish
 import QtQuick 2.15
 import QtQuick.Window 2.15
 import QtQuick.Controls 2.15
@@ -14,6 +14,9 @@ Window {
     color: "transparent"
     flags: Qt.Window | Qt.FramelessWindowHint
 
+    // ── Phase 14: Design token aliases for readability ──
+    readonly property var tokens: DesignTokens
+
     function toggleVisibility() {
         if (win.visible) {
             win.hide()
@@ -25,10 +28,10 @@ Window {
 
     Rectangle {
         anchors.fill: parent
-        radius: 14
-        color: Qt.rgba(0.04, 0.05, 0.08, 0.85) // Translucent glass effect
-        border.color: Qt.rgba(1, 1, 1, 0.08)
-        border.width: 1
+        radius: tokens.radiusWindow
+        color: tokens.windowBg
+        border.color: tokens.windowBorder
+        border.width: tokens.borderThin
         clip: true
 
         DragHandler {
@@ -89,6 +92,7 @@ Window {
     Shortcut { sequence: "Ctrl+4"; onActivated: { tabStack.currentIndex = 3; backend.setActiveTab(3); backend.refreshEvents(); backend.refreshSummaries() } }
     Shortcut { sequence: "Ctrl+5"; onActivated: { tabStack.currentIndex = 4; backend.setActiveTab(4); backend.refreshWorkspaces() } }
     Shortcut { sequence: "Ctrl+6"; onActivated: { tabStack.currentIndex = 5; backend.setActiveTab(5); backend.refreshSuggestionFeed() } }
+    Shortcut { sequence: "Ctrl+7"; onActivated: { tabStack.currentIndex = 6; backend.setActiveTab(6); backend.openAssistantChat() } }
 
     // ── Removed Background Grid ──
 
@@ -98,15 +102,15 @@ Window {
     Rectangle {
         id: toast
         anchors.horizontalCenter: parent.horizontalCenter
-        y: 14; z: 999; opacity: 0.0
+        y: tokens.spaceSM; z: 999; opacity: 0.0
         width: Math.min(parent.width - 40, 560)
-        height: toastLabel.implicitHeight + 28
-        radius: 12
-        color: "#0c1220"
-        border.color: "#2a5cff"
+        height: toastLabel.implicitHeight + tokens.spaceXXL
+        radius: tokens.radiusXL
+        color: tokens.bgOverlay
+        border.color: tokens.accentPrimary
         property string message: ""
-        Text { id: toastLabel; anchors.fill: parent; anchors.margins: 14; text: toast.message; color: "#d0e0ff"; wrapMode: Text.Wrap; font.pixelSize: 12 }
-        Behavior on opacity { NumberAnimation { duration: 200 } }
+        Text { id: toastLabel; anchors.fill: parent; anchors.margins: tokens.panelPadding; text: toast.message; color: "#d0e0ff"; wrapMode: Text.Wrap; font.pixelSize: tokens.fontBody }
+        Behavior on opacity { NumberAnimation { duration: tokens.motionNormal } }
         function show(msg) { toast.message = msg; toast.opacity = 1.0; hideTimer.restart() }
         Timer { id: hideTimer; interval: 2200; onTriggered: toast.opacity = 0.0 }
         Connections { target: backend; function onErrorToast(msg) { toast.show(msg) } }
@@ -118,19 +122,19 @@ Window {
     Rectangle {
         id: topBar
         anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-        height: 80
+        height: tokens.topBarHeight
         color: "transparent"
         z: 10
 
         RowLayout {
             anchors.fill: parent
-            anchors.margins: 20
-            spacing: 16
+            anchors.margins: tokens.spaceXL
+            spacing: tokens.spaceLG
 
             Text { 
                 text: "✨"
-                color: "#4a8cff"
-                font.pixelSize: 28
+                color: tokens.accentPrimary
+                font.pixelSize: tokens.iconHero
                 opacity: 0.8 
                 Layout.alignment: Qt.AlignVCenter
             }
@@ -139,14 +143,14 @@ Window {
                 id: q
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                placeholderText: "Ask Anion or search files... (Ctrl+L)"
-                color: "#ffffff"
-                selectionColor: "#2b6cff"
-                placeholderTextColor: "#4a5a7a"
+                placeholderText: "Ask Anion or search files… (Ctrl+L)"
+                color: tokens.textWhite
+                selectionColor: tokens.accentPrimaryMuted
+                placeholderTextColor: tokens.textPlaceholder
                 background: null
                 focus: true
-                font.pixelSize: 24
-                font.weight: Font.Light
+                font.pixelSize: tokens.fontHeading
+                font.weight: tokens.fontWeightLight
                 verticalAlignment: TextInput.AlignVCenter
                 
                 Keys.onDownPressed: { if (results.count > 0) { results.currentIndex = Math.min(results.currentIndex + 1, results.count - 1); results.forceActiveFocus() } }
@@ -169,7 +173,7 @@ Window {
         // Subtle divider separating search from content
         Rectangle {
             anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1
-            anchors.leftMargin: 20; anchors.rightMargin: 20
+            anchors.leftMargin: tokens.spaceXL; anchors.rightMargin: tokens.spaceXL
             color: Qt.rgba(1, 1, 1, 0.05)
         }
     }
@@ -183,8 +187,8 @@ Window {
         id: tabStrip
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: topBar.bottom
-        anchors.topMargin: -10
-        spacing: 8
+        anchors.topMargin: -tokens.cardPadding
+        spacing: tokens.spaceSM
         z: 10
 
         Repeater {
@@ -194,36 +198,41 @@ Window {
                 { icon: "🧠", label: "MEMORY", accent: "#a855f7" },
                 { icon: "🔍", label: "CONTEXT", accent: "#00ff88" },
                 { icon: "📂", label: "WORKSPACE", accent: "#22d3ee" },
-                { icon: "💡", label: "SUGGEST", accent: "#fbbf24" }
+                { icon: "💡", label: "SUGGEST", accent: "#fbbf24" },
+                { icon: "💬", label: "ASSIST", accent: "#34d399" }
             ]
             delegate: Rectangle {
-                width: 130; height: 32; radius: 16
+                width: tokens.tabPillWidth; height: tokens.tabPillHeight; radius: tokens.radiusPill
                 
-                // Helper properties to handle the 4 color conditions
+                // Helper properties to handle accent color decomposition
                 property real aR: modelData.accent === "#4a8cff" ? 0.29 : (modelData.accent === "#ff6a3d" ? 1 : (modelData.accent === "#00ff88" ? 0 : 0.66))
                 property real aG: modelData.accent === "#4a8cff" ? 0.55 : (modelData.accent === "#ff6a3d" ? 0.42 : (modelData.accent === "#00ff88" ? 1 : 0.33))
                 property real aB: modelData.accent === "#4a8cff" ? 1 : (modelData.accent === "#ff6a3d" ? 0.24 : (modelData.accent === "#00ff88" ? 0.53 : 0.97))
                 
-                // Glassy unselected state, bright selected state
-                color: tabStack.currentIndex === index ? Qt.rgba(aR, aG, aB, 0.15) : Qt.rgba(1, 1, 1, 0.03)
-                border.width: 1
-                border.color: tabStack.currentIndex === index ? Qt.rgba(aR, aG, aB, 0.4) : "transparent"
+                property bool isActive: tabStack.currentIndex === index
+                
+                color: isActive ? Qt.rgba(aR, aG, aB, 0.15) : Qt.rgba(1, 1, 1, 0.03)
+                border.width: tokens.borderThin
+                border.color: isActive ? Qt.rgba(aR, aG, aB, 0.4) : "transparent"
+
+                Behavior on color { ColorAnimation { duration: tokens.motionFast } }
+                Behavior on border.color { ColorAnimation { duration: tokens.motionFast } }
 
                 Row {
-                    anchors.centerIn: parent; spacing: 6
-                    Text { text: modelData.icon; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter; opacity: tabStack.currentIndex === index ? 1.0 : 0.6 }
+                    anchors.centerIn: parent; spacing: tokens.spaceSM
+                    Text { text: modelData.icon; font.pixelSize: tokens.iconMD; anchors.verticalCenter: parent.verticalCenter; opacity: isActive ? 1.0 : 0.6 }
                     Text {
-                        text: modelData.label; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1.2
-                        color: tabStack.currentIndex === index ? "#ffffff" : "#6a7a9a"
+                        text: modelData.label; font.pixelSize: tokens.fontCaption; font.bold: true; font.letterSpacing: tokens.letterSpacingLabel
+                        color: isActive ? tokens.textWhite : tokens.textMuted
                         anchors.verticalCenter: parent.verticalCenter
-                        Behavior on color { ColorAnimation { duration: 150 } }
+                        Behavior on color { ColorAnimation { duration: tokens.motionFast } }
                     }
                 }
                 MouseArea {
                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                     hoverEnabled: true
-                    onEntered: if (tabStack.currentIndex !== index) parent.color = Qt.rgba(1, 1, 1, 0.08)
-                    onExited: if (tabStack.currentIndex !== index) parent.color = Qt.rgba(1, 1, 1, 0.03)
+                    onEntered: if (!isActive) parent.color = Qt.rgba(1, 1, 1, 0.08)
+                    onExited: if (!isActive) parent.color = Qt.rgba(1, 1, 1, 0.03)
                     onClicked: { 
                         tabStack.currentIndex = index; backend.setActiveTab(index); 
                         if (index === 1) backend.refreshGoals(); 
@@ -231,6 +240,7 @@ Window {
                         if (index === 3) { backend.refreshEvents(); backend.refreshSummaries() }
                         if (index === 4) backend.refreshWorkspaces();
                         if (index === 5) backend.refreshSuggestionFeed();
+                        if (index === 6) backend.openAssistantChat();
                     }
                 }
             }
@@ -1344,6 +1354,7 @@ Window {
                             model: suggestionFeedModel; spacing: 8
 
                             delegate: Rectangle {
+                                id: sugDelegateRoot
                                 width: sugFeedList.width; height: sugDel.implicitHeight + 22; radius: 12
                                 color: "#080c16"
                                 border.color: sugType === "idle_workspace_resume" || sugType === "resume_workspace" ? "#0a2a3a"
@@ -1351,6 +1362,8 @@ Window {
                                     : (sugType === "suggest_snapshot" ? "#1a0a2a"
                                     : "#0c1420"))
                                 border.width: sugConfidence > 0.6 ? 1 : 0
+
+                                property bool sugShowExplain: false
 
                                 ColumnLayout {
                                     id: sugDel
@@ -1498,22 +1511,20 @@ Window {
                                             }
                                         }
                                         
-                                        property bool sugShowExplain: false
-
                                         RowLayout {
                                             Layout.fillWidth: true
                                             visible: sugExplain !== ""
                                             Rectangle {
                                                 width: sugWhyText.implicitWidth + 12; height: 18; radius: 4; color: "#1a1a2e"
-                                                Text { id: sugWhyText; anchors.centerIn: parent; text: sugShowExplain ? "▼ Hide Reasoning" : "(?) Why?"; color: "#a855f7"; font.pixelSize: 9 }
+                                                Text { id: sugWhyText; anchors.centerIn: parent; text: sugDelegateRoot.sugShowExplain ? "▼ Hide Reasoning" : "(?) Why?"; color: "#a855f7"; font.pixelSize: 9 }
                                                 MouseArea {
                                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                                    onClicked: { sugShowExplain = !sugShowExplain; if(sugShowExplain) backend.requestExplanation(sugId); }
+                                                    onClicked: { sugDelegateRoot.sugShowExplain = !sugDelegateRoot.sugShowExplain; if(sugDelegateRoot.sugShowExplain) backend.requestExplanation(sugId); }
                                                 }
                                             }
                                         }
                                         Text {
-                                            visible: sugShowExplain && sugExplain !== ""
+                                            visible: sugDelegateRoot.sugShowExplain && sugExplain !== ""
                                             Layout.fillWidth: true; text: sugExplain ? sugExplain : "Explanation not available"
                                             color: "#8a9ac0"; font.pixelSize: 10; wrapMode: Text.Wrap; font.italic: true
                                         }
@@ -1597,7 +1608,7 @@ Window {
                                                 model: stepArray
                                                 delegate: RowLayout {
                                                     Layout.fillWidth: true
-                                                    Text { text: "• " + (modelData.cmd || modelData.command || modelData.type || "unknown"); color: "#8a9ac0"; font.pixelSize: 10; Layout.fillWidth: true; elide: Text.ElideRight }
+                                                    Text { text: "• " + (modelData.tool || modelData.cmd || modelData.command || modelData.type || "unknown") + (modelData.args ? " " + JSON.stringify(modelData.args) : ""); color: "#8a9ac0"; font.pixelSize: 10; Layout.fillWidth: true; elide: Text.ElideRight }
                                                     Text {
                                                         text: (modelData.status || "pending").toUpperCase()
                                                         color: modelData.status === "completed" ? "#00ff88" :
@@ -1678,30 +1689,303 @@ Window {
             }
         } // End Suggestions Tab
 
+        // ════════════════════════════════════════
+        // TAB 6: ASSISTANT (Phase 12 + Phase 14 Polish)
+        // ════════════════════════════════════════
+        Flickable {
+            contentHeight: assistCol.implicitHeight + 40
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            ColumnLayout {
+                id: assistCol
+                width: parent.width - 2 * tokens.spaceXL
+                x: tokens.spaceXL
+                y: tokens.spaceLG
+                spacing: tokens.sectionSpacing
+
+                // ── Header ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: tokens.headerHeight
+                    radius: tokens.radiusXL
+                    color: tokens.bgElevated
+                    border.color: "#14532d"
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: tokens.panelPadding
+                        spacing: tokens.spaceSM
+                        Text { text: "💬"; font.pixelSize: tokens.iconXL }
+                        Text {
+                            text: "CONVERSATIONAL ASSISTANT"
+                            color: tokens.accentAssist
+                            font.pixelSize: tokens.fontBody
+                            font.bold: true
+                            font.letterSpacing: 1
+                        }
+                        Item { Layout.fillWidth: true }
+                        // Message count indicator
+                        Text {
+                            text: assistantChatList.count > 0 ? assistantChatList.count + " messages" : ""
+                            color: tokens.textGhost
+                            font.pixelSize: tokens.fontCaption
+                        }
+                        Button { text: "Open"; onClicked: backend.openAssistantChat() }
+                    }
+                }
+
+                // ── Chat Messages ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 420
+                    radius: tokens.radiusXL
+                    color: tokens.bgElevated
+                    border.color: tokens.borderDefault
+
+                    // Empty state
+                    Text {
+                        anchors.centerIn: parent
+                        visible: assistantChatList.count === 0
+                        text: "No messages yet — type below to start"
+                        color: tokens.textEmpty
+                        font.pixelSize: tokens.fontBody
+                    }
+
+                    ListView {
+                        id: assistantChatList
+                        anchors.fill: parent
+                        anchors.margins: tokens.panelPadding
+                        model: assistantChatModel
+                        spacing: tokens.spaceSM
+                        clip: true
+
+                        // Auto-scroll to bottom on new messages
+                        onCountChanged: {
+                            if (count > 0) positionViewAtEnd()
+                        }
+
+                        delegate: Rectangle {
+                            width: assistantChatList.width
+                            height: chatCol.implicitHeight + tokens.spaceLG
+                            radius: tokens.radiusLG
+                            color: chatSender === "user" ? "#0c1628" : (chatKind === "system_action" ? "#0a1a12" : tokens.bgSurface)
+                            border.color: chatSender === "user" ? "#1a3060" : (chatKind === "system_action" ? "#14352d" : tokens.borderSubtle)
+                            border.width: tokens.borderThin
+
+                            // Left accent bar for visual sender distinction
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.topMargin: tokens.spaceSM
+                                anchors.bottomMargin: tokens.spaceSM
+                                width: 3
+                                radius: 2
+                                color: chatSender === "user" ? "#60a5fa" : (chatKind === "system_action" ? tokens.accentAssist : tokens.accentSuggest)
+                                opacity: 0.7
+                            }
+
+                            ColumnLayout {
+                                id: chatCol
+                                anchors.fill: parent
+                                anchors.margins: tokens.cardPadding
+                                anchors.leftMargin: tokens.panelPadding + tokens.spaceSM  // offset for accent bar
+                                spacing: tokens.spaceXS
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: tokens.spaceSM
+                                    Text {
+                                        text: chatSender === "user" ? "YOU" : (chatKind === "system_action" ? "SYSTEM" : "ASSISTANT")
+                                        color: chatSender === "user" ? "#60a5fa" : (chatKind === "system_action" ? tokens.accentAssist : tokens.accentSuggest)
+                                        font.pixelSize: tokens.fontMeta
+                                        font.bold: true
+                                        font.letterSpacing: tokens.letterSpacingPill
+                                    }
+                                    Text {
+                                        text: chatQueryType.length > 0 ? ("[" + chatQueryType + "]") : ""
+                                        color: tokens.textMuted
+                                        font.pixelSize: tokens.fontMeta
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    Text { text: chatTs; color: tokens.textGhost; font.pixelSize: tokens.fontMicro }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: chatText
+                                    color: chatSender === "user" ? tokens.textPrimary : tokens.textSecondary
+                                    font.pixelSize: tokens.fontBody
+                                    wrapMode: Text.Wrap
+                                    lineHeight: 1.4
+                                }
+
+                                // Reasoning / explanation (collapsed by default)
+                                Text {
+                                    visible: chatWhy.length > 0
+                                    Layout.fillWidth: true
+                                    text: chatWhy
+                                    color: tokens.textTertiary
+                                    font.pixelSize: tokens.fontMeta
+                                    wrapMode: Text.Wrap
+                                    font.italic: true
+                                    opacity: tokens.opacityTertiary
+                                }
+
+                                // Confidence for suggestions
+                                RowLayout {
+                                    visible: chatKind === "suggestion"
+                                    spacing: tokens.spaceSM
+                                    Rectangle {
+                                        width: confLbl.implicitWidth + tokens.spaceMD; height: tokens.badgeHeight; radius: tokens.badgeRadius
+                                        color: tokens.successBg
+                                        Text {
+                                            id: confLbl; anchors.centerIn: parent
+                                            text: (chatConfidence * 100).toFixed(0) + "% confidence"
+                                            color: tokens.success; font.pixelSize: tokens.fontMicro; font.bold: true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── Input Bar ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 56
+                    radius: tokens.radiusXL
+                    color: tokens.bgElevated
+                    border.color: assistantInput.activeFocus ? tokens.accentAssist : tokens.borderDefault
+                    border.width: tokens.borderThin
+                    Behavior on border.color { ColorAnimation { duration: tokens.motionFast } }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: tokens.cardPadding
+                        spacing: tokens.spaceSM
+                        TextField {
+                            id: assistantInput
+                            Layout.fillWidth: true
+                            placeholderText: "Ask about state or request an action…"
+                            color: tokens.textPrimary
+                            placeholderTextColor: tokens.textPlaceholder
+                            font.pixelSize: tokens.fontBody + 1
+                            onAccepted: {
+                                var t = assistantInput.text.trim()
+                                if (t.length > 0) {
+                                    backend.sendAssistantMessage(t)
+                                    assistantInput.text = ""
+                                }
+                            }
+                            background: Rectangle { color: tokens.bgSurface; radius: tokens.radiusMD; border.color: tokens.borderDefault }
+                        }
+                        Rectangle {
+                            width: 64; height: tokens.buttonHeight; radius: tokens.buttonRadius
+                            color: assistantInput.text.trim().length > 0 ? tokens.accentAssist : tokens.bgSurface
+                            Behavior on color { ColorAnimation { duration: tokens.motionNormal } }
+                            Text { anchors.centerIn: parent; text: "SEND"; color: assistantInput.text.trim().length > 0 ? tokens.bgDeep : tokens.textMuted; font.pixelSize: tokens.fontCaption; font.bold: true; font.letterSpacing: 0.8 }
+                            MouseArea {
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    var t = assistantInput.text.trim()
+                                    if (t.length > 0) {
+                                        backend.sendAssistantMessage(t)
+                                        assistantInput.text = ""
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── Plan Approval (Inline) ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    height: 56
+                    radius: tokens.radiusXL
+                    color: tokens.bgElevated
+                    border.color: backend.assistantPendingPlanId.length > 0 ? tokens.accentAssist : tokens.borderDefault
+                    border.width: backend.assistantPendingPlanId.length > 0 ? tokens.borderThick : tokens.borderThin
+                    Behavior on border.color { ColorAnimation { duration: tokens.motionNormal } }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: tokens.cardPadding
+                        spacing: tokens.spaceSM
+                        
+                        // Status indicator dot
+                        Rectangle {
+                            width: tokens.spaceSM; height: tokens.spaceSM; radius: tokens.spaceXS
+                            color: backend.assistantPendingPlanId.length > 0 ? tokens.accentAssist : tokens.textMuted
+                            SequentialAnimation on opacity {
+                                running: backend.assistantPendingPlanId.length > 0
+                                loops: Animation.Infinite
+                                NumberAnimation { from: 0.4; to: 1.0; duration: 800 }
+                                NumberAnimation { from: 1.0; to: 0.4; duration: 800 }
+                            }
+                        }
+                        
+                        Text {
+                            text: backend.assistantPendingPlanId.length > 0 ?
+                                  ("Plan ready: " + backend.assistantPendingPlanId.substring(0, 8) + "…") :
+                                  "No pending plan"
+                            color: backend.assistantPendingPlanId.length > 0 ? tokens.accentAssist : tokens.textMuted
+                            font.pixelSize: tokens.fontCaption
+                        }
+                        Item { Layout.fillWidth: true }
+                        Rectangle {
+                            visible: backend.assistantPendingPlanId.length > 0
+                            width: 72; height: tokens.buttonHeight; radius: tokens.buttonRadius
+                            color: tokens.successBg; border.color: tokens.success; border.width: tokens.borderThin
+                            Text { anchors.centerIn: parent; text: "APPROVE"; color: tokens.success; font.pixelSize: tokens.fontMicro; font.bold: true }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.approveAssistantPendingPlan() }
+                        }
+                        Rectangle {
+                            visible: backend.assistantPendingPlanId.length > 0
+                            width: 72; height: tokens.buttonHeight; radius: tokens.buttonRadius
+                            color: tokens.accentPrimaryBg; border.color: tokens.accentPrimary; border.width: tokens.borderThin
+                            Text { anchors.centerIn: parent; text: "EXECUTE"; color: tokens.accentPrimary; font.pixelSize: tokens.fontMicro; font.bold: true }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.executeAssistantPendingPlan() }
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true; height: tokens.spaceXL }
+            }
+        } // End Assistant Tab
+
     } // End of StackLayout
 
     // -------------------------------------------------------------------------
-    // DISCONNECTED STATE OVERLAY
+    // DISCONNECTED STATE OVERLAY (Phase 14 polish)
     // -------------------------------------------------------------------------
     Rectangle {
         anchors.fill: tabStack
-        color: Qt.rgba(0.04, 0.05, 0.08, 0.8)
+        color: Qt.rgba(0.04, 0.05, 0.08, 0.85)
         visible: backend.status.indexOf("not reachable") >= 0
         z: 50
         
         ColumnLayout {
             anchors.centerIn: parent
-            spacing: 12
+            spacing: tokens.spaceLG
             Text { text: "⚠️"; font.pixelSize: 32; Layout.alignment: Qt.AlignHCenter }
             Text { 
                 text: "System Offline" 
-                color: "#ff4444"; font.pixelSize: 14; font.bold: true; font.letterSpacing: 1.5 
+                color: tokens.error; font.pixelSize: tokens.fontSubheading; font.bold: true; font.letterSpacing: 1.5 
                 Layout.alignment: Qt.AlignHCenter 
             }
             Text { 
-                text: "Attempting to reconnect..." 
-                color: "#6a8ac0"; font.pixelSize: 11
-                Layout.alignment: Qt.AlignHCenter 
+                text: "Attempting to reconnect…" 
+                color: tokens.textTertiary; font.pixelSize: tokens.fontBody
+                Layout.alignment: Qt.AlignHCenter
+                SequentialAnimation on opacity {
+                    loops: Animation.Infinite
+                    NumberAnimation { from: 0.4; to: 1.0; duration: 1200 }
+                    NumberAnimation { from: 1.0; to: 0.4; duration: 1200 }
+                }
             }
         }
         
@@ -1814,21 +2098,51 @@ Window {
     }
 
     // ══════════════════════════════════════
-    // SUBTLE FOOTER
+    // PHASE 13: FLOATING ASSISTANT PRESENCE ORB
+    // ══════════════════════════════════════
+    AssistantOrb {
+        id: assistantOrb
+        anchors.right: parent.right
+        anchors.rightMargin: 16
+        anchors.bottom: bottomDiag.top
+        anchors.bottomMargin: 12
+        z: 500
+
+        // Bind to backend presence state properties
+        presenceState: backend.presenceState
+        accentColor: backend.presenceAccentColor
+        glowIntensity: backend.presenceGlowIntensity
+        presenceScale: backend.presenceScale
+        presenceOpacity: backend.presenceOpacity
+        presenceLabel: backend.presenceLabel
+        degraded: backend.presenceDegraded
+
+        onOrbClicked: backend.presenceOrbClicked()
+    }
+
+    // Connect pulse signal from backend
+    Connections {
+        target: backend
+        function onPresencePulseTriggered() {
+            assistantOrb.pulseActive = true
+        }
+    }
+
+    // ══════════════════════════════════════
+    // SUBTLE FOOTER (Phase 14 tokens)
     // ══════════════════════════════════════
     Rectangle {
         id: bottomDiag
         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-        height: 38
-        color: Qt.rgba(0.04, 0.05, 0.08, 0.9)
+        height: tokens.footerHeight
+        color: Qt.rgba(0.04, 0.05, 0.08, 0.92)
         z: 99
         border.color: Qt.rgba(1, 1, 1, 0.05)
-        border.width: 1
+        border.width: tokens.borderThin
 
-        // Match the rounded corners of the main window so it doesn't clip awkwardly
-        radius: 14
+        // Match the rounded corners of the main window
+        radius: tokens.radiusWindow
         Rectangle {
-            // Square off top corners
             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
             height: parent.radius
             color: parent.color
@@ -1837,17 +2151,17 @@ Window {
         RowLayout {
             anchors.verticalCenter: parent.verticalCenter
             anchors.left: parent.left; anchors.right: parent.right
-            anchors.margins: 10; spacing: 16
+            anchors.margins: tokens.cardPadding; spacing: tokens.spaceLG
 
-            Text { text: "📌 " + (backend.pinnedModel ? backend.pinnedModel.rowCount() : 0); color: "#4a5a7a"; font.pixelSize: 10; opacity: 0.8 }
+            Text { text: "📌 " + (backend.pinnedModel ? backend.pinnedModel.rowCount() : 0); color: tokens.textPlaceholder; font.pixelSize: tokens.fontCaption; opacity: 0.8 }
 
             // Active window context pill
-            Item { Layout.preferredWidth: 2; height: 10 }
-            Text { text: "👁"; color: "#4a5a7a"; font.pixelSize: 10; opacity: 0.8 }
+            Item { Layout.preferredWidth: 2; height: tokens.cardPadding }
+            Text { text: "👁"; color: tokens.textPlaceholder; font.pixelSize: tokens.fontCaption; opacity: 0.8 }
             Text {
                 text: backend.activeWindowContext
-                color: "#6a8ac0"
-                font.pixelSize: 10
+                color: tokens.textTertiary
+                font.pixelSize: tokens.fontCaption
                 maximumLineCount: 1
                 elide: Text.ElideRight
                 Layout.maximumWidth: 150
@@ -1856,12 +2170,12 @@ Window {
             Item { Layout.fillWidth: true }
 
             // Model Selection
-            Text { text: "🤖"; font.pixelSize: 10; color: "#4a5a7a" }
+            Text { text: "🤖"; font.pixelSize: tokens.fontCaption; color: tokens.textPlaceholder }
             ComboBox {
                 id: modelBox; Layout.preferredWidth: 150; height: 24
                 model: backend.modelList; editable: false
                 background: Rectangle { color: "transparent" }
-                contentItem: Text { text: modelBox.displayText; color: "#6a8ac0"; font.pixelSize: 10; verticalAlignment: Text.AlignVCenter }
+                contentItem: Text { text: modelBox.displayText; color: tokens.textTertiary; font.pixelSize: tokens.fontCaption; verticalAlignment: Text.AlignVCenter }
                 Component.onCompleted: { if (backend.currentModel && backend.modelList && backend.modelList.length > 0) { var idx = backend.modelList.indexOf(backend.currentModel); if (idx >= 0) modelBox.currentIndex = idx } }
                 Connections {
                     target: backend
@@ -1871,12 +2185,12 @@ Window {
                 onActivated: backend.switchModel(modelBox.textAt(index))
             }
             
-            Item { Layout.preferredWidth: 8; height: 10 }
+            Item { Layout.preferredWidth: tokens.spaceSM; height: tokens.cardPadding }
 
             // Status + sparklines
             Rectangle {
                 width: 6; height: 6; radius: 3
-                color: backend.status.indexOf("connected") >= 0 ? "#00ff88" : "#ff4444"
+                color: backend.status.indexOf("connected") >= 0 ? tokens.success : tokens.error
                 Layout.alignment: Qt.AlignVCenter
                 SequentialAnimation on opacity {
                     loops: Animation.Infinite
@@ -1887,8 +2201,8 @@ Window {
             Text {
                 visible: backend.systemActivity !== ""
                 text: "⟳ " + backend.systemActivity
-                color: "#4a8cff"
-                font.pixelSize: 9
+                color: tokens.accentPrimary
+                font.pixelSize: tokens.fontMeta
                 opacity: activityPulse.running ? 1.0 : 0.6
                 Layout.preferredWidth: 120
                 elide: Text.ElideRight
@@ -1900,7 +2214,7 @@ Window {
                     NumberAnimation { from: 1.0; to: 0.4; duration: 600 }
                 }
             }
-            Text { text: backend.status; color: "#4a5a7a"; font.pixelSize: 10; elide: Text.ElideRight; Layout.preferredWidth: 60; visible: backend.systemActivity === "" }
+            Text { text: backend.status; color: tokens.textPlaceholder; font.pixelSize: tokens.fontCaption; elide: Text.ElideRight; Layout.preferredWidth: 60; visible: backend.systemActivity === "" }
             MiniSparkline { label: "CPU"; valueText: backend.cpuText; series: backend.cpuSeries }
             MiniSparkline { label: "RAM"; valueText: backend.ramText; series: backend.ramSeries }
             MiniSparkline { visible: backend.hasBattery; label: "BAT"; valueText: backend.batText; series: backend.batSeries }

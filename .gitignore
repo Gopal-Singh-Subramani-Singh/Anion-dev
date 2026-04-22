@@ -3,5 +3,6 @@
 !*.py
 !*.md
 !*.qml
+!*.sh
 !README.md
 !.gitignore

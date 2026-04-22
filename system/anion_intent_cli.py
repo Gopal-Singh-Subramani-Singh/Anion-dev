@@ -86,8 +86,9 @@ def main():
 def tool_summary(step):
     tool = step.get("tool")
     args = step.get("args", {})
-    if tool == "fs.create_dir": return f"Created {args.get('path')}"
-    if tool == "system.run_safe_command": return f"Ran '{args.get('command')}'"
+    if tool == "fs.create_dir": return f"Create directory: {args.get('path')}"
+    if tool == "fs.list_dir": return f"List directory: {args.get('path')}"
+    if tool == "system.run_safe_command": return f"Run command: '{args.get('command')}'"
     return tool
 
 if __name__ == "__main__":

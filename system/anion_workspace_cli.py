@@ -33,6 +33,19 @@ def get_service():
     return bus.get("org.anion.v1.Workspace")
 
 
+def resolve_id(svc, id_or_name: str) -> int:
+    """Tries to convert input to ID, otherwise searches by name."""
+    try:
+        return int(id_or_name)
+    except ValueError:
+        # Search by name
+        data = json.loads(svc.ListWorkspaces())
+        for ws in data:
+            if ws["name"].lower() == id_or_name.lower():
+                return int(ws["id"])
+        raise ValueError(f"Could not find workspace ID or name matching '{id_or_name}'")
+
+
 def cmd_list(args):
     svc = get_service()
     data = json.loads(svc.ListWorkspaces())
@@ -55,10 +68,11 @@ def cmd_detect(args):
 
 def cmd_resume(args):
     svc = get_service()
-    result = json.loads(svc.ResumeWorkspace(int(args.id)))
+    ws_id = resolve_id(svc, args.id)
+    result = json.loads(svc.ResumeWorkspace(ws_id))
     opened = result.get("opened", [])
     if opened:
-        print(f"Resumed workspace {args.id}. Opened {len(opened)} file(s):")
+        print(f"Resumed workspace {ws_id}. Opened {len(opened)} file(s):")
         for f in opened:
             print(f"  → {f}")
     else:
@@ -78,11 +92,12 @@ def cmd_create(args):
 
 def cmd_rename(args):
     svc = get_service()
-    ok = svc.RenameWorkspace(int(args.id), args.name)
+    ws_id = resolve_id(svc, args.id)
+    ok = svc.RenameWorkspace(ws_id, args.name)
     if ok:
-        print(f"Renamed workspace {args.id} to \"{args.name}\"")
+        print(f"Renamed workspace {ws_id} to \"{args.name}\"")
     else:
-        print(f"Failed to rename workspace {args.id}")
+        print(f"Failed to rename workspace {ws_id}")
 
 
 def _print_ws_details(data: dict):
@@ -106,7 +121,8 @@ def _print_ws_details(data: dict):
 
 def cmd_get(args):
     svc = get_service()
-    data = json.loads(svc.GetWorkspace(int(args.id)))
+    ws_id = resolve_id(svc, args.id)
+    data = json.loads(svc.GetWorkspace(ws_id))
     _print_ws_details(data)
 
 
@@ -121,10 +137,11 @@ def cmd_active(args):
 
 def cmd_pin(args):
     svc = get_service()
-    if svc.PinWorkspace(int(args.id)):
-        print(f"Pinned workspace {args.id}. It is now the active workspace.")
+    ws_id = resolve_id(svc, args.id)
+    if svc.PinWorkspace(ws_id):
+        print(f"Pinned workspace {ws_id}. It is now the active workspace.")
     else:
-        print(f"Failed to pin workspace {args.id}")
+        print(f"Failed to pin workspace {ws_id}")
 
 
 def cmd_unpin(args):
@@ -137,8 +154,9 @@ def cmd_unpin(args):
 
 def cmd_preview(args):
     svc = get_service()
-    data = json.loads(svc.PreviewWorkspace(int(args.id)))
-    print(f"Preview workspace {args.id}:")
+    ws_id = resolve_id(svc, args.id)
+    data = json.loads(svc.PreviewWorkspace(ws_id))
+    print(f"Preview workspace {ws_id}:")
     print(f"  {data.get('summary', '')}")
     print("Files targeted for resume:")
     for f in data.get("files", []):
@@ -147,10 +165,11 @@ def cmd_preview(args):
 
 def cmd_history(args):
     svc = get_service()
+    ws_id = resolve_id(svc, args.id)
     limit = getattr(args, "limit", 50)
-    data = json.loads(svc.GetWorkspaceHistory(int(args.id), limit))
+    data = json.loads(svc.GetWorkspaceHistory(ws_id, limit))
     if not data:
-        print(f"No recent activity found for workspace {args.id}.")
+        print(f"No recent activity found for workspace {ws_id}.")
         return
     print(f"Recent Activity (Workspace {args.id}):")
     for r in data:
@@ -159,16 +178,19 @@ def cmd_history(args):
 
 def cmd_merge(args):
     svc = get_service()
-    data = json.loads(svc.MergeWorkspaces(int(args.target_id), int(args.source_id)))
-    print(f"Merged workspace {args.source_id} into workspace {args.target_id}.")
+    t_id = resolve_id(svc, args.target_id)
+    s_id = resolve_id(svc, args.source_id)
+    data = json.loads(svc.MergeWorkspaces(t_id, s_id))
+    print(f"Merged workspace {s_id} into workspace {t_id}.")
     _print_ws_details(data)
 
 
 def cmd_remove(args):
     svc = get_service()
+    ws_id = resolve_id(svc, args.id)
     abs_path = os.path.abspath(os.path.expanduser(args.file))
-    if svc.RemoveFromWorkspace(int(args.id), abs_path, "file"):
-        print(f"Removed '{abs_path}' from workspace {args.id}")
+    if svc.RemoveFromWorkspace(ws_id, abs_path, "file"):
+        print(f"Removed '{abs_path}' from workspace {ws_id}")
     else:
         print(f"Failed to remove '{abs_path}' from workspace {args.id}")
 

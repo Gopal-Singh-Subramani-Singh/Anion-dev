@@ -26,6 +26,38 @@ from PySide6.QtCore import (
 import json
 import urllib.request
 from aniond_client import call as daemon_call, DEFAULT_SOCK  # uses daemon RPC contract
+from anion_assistant import (
+    QUERY_COMMAND,
+    QUERY_HYBRID,
+    QUERY_QUERY,
+    AssistantSessionMemory,
+    build_assistant_suggestions,
+    build_grounded_response,
+    classify_message,
+    sanitize_user_message,
+)
+
+# Phase A: Alive Core imports
+try:
+    from assistant.personality import ANION_SYSTEM_PROMPT
+    from assistant.nudges import NudgeEngine, NudgeEvent
+    from assistant.suggestions import SuggestionEngine, SuggestionChip
+    from assistant.plan_formatter import format_plan_conversational
+    from assistant.cache import AssistantCache
+    HAS_PHASE_A = True
+except ImportError:
+    HAS_PHASE_A = False
+    NudgeEngine = None
+    SuggestionEngine = None
+
+# Phase 13: Presence state engine
+try:
+    from anion_presence import PresenceEngine, PresenceState, PresenceEvent, VISUAL_TOKENS
+    HAS_PRESENCE = True
+except ImportError:
+    HAS_PRESENCE = False
+    PresenceEngine = None
+    PresenceState = None
 
 # Phase 8A: D-Bus integration bridge
 try:
@@ -724,6 +756,87 @@ class SummaryModel(QAbstractListModel):
     def clear(self):
         self.set_items([])
 
+
+@dataclass
+class AssistantChatRow:
+    sender: str = "assistant"      # user | assistant | system
+    kind: str = "assistant"        # user | assistant | system_action | suggestion
+    text: str = ""
+    ts: str = ""
+    query_type: str = ""
+    why: str = ""
+    confidence: float = 0.0
+    plan_id: str = ""
+
+
+class AssistantChatModel(QAbstractListModel):
+    SenderRole = Qt.UserRole + 1
+    KindRole = Qt.UserRole + 2
+    TextRole = Qt.UserRole + 3
+    TsRole = Qt.UserRole + 4
+    QueryTypeRole = Qt.UserRole + 5
+    WhyRole = Qt.UserRole + 6
+    ConfidenceRole = Qt.UserRole + 7
+    PlanIdRole = Qt.UserRole + 8
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._items: List[AssistantChatRow] = []
+
+    def roleNames(self):
+        return {
+            self.SenderRole: b"chatSender",
+            self.KindRole: b"chatKind",
+            self.TextRole: b"chatText",
+            self.TsRole: b"chatTs",
+            self.QueryTypeRole: b"chatQueryType",
+            self.WhyRole: b"chatWhy",
+            self.ConfidenceRole: b"chatConfidence",
+            self.PlanIdRole: b"chatPlanId",
+        }
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._items)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        it = self._items[index.row()]
+        if role == self.SenderRole: return it.sender
+        if role == self.KindRole: return it.kind
+        if role == self.TextRole: return it.text
+        if role == self.TsRole: return it.ts
+        if role == self.QueryTypeRole: return it.query_type
+        if role == self.WhyRole: return it.why
+        if role == self.ConfidenceRole: return float(it.confidence)
+        if role == self.PlanIdRole: return it.plan_id
+        return None
+
+    def append(self, row: AssistantChatRow) -> None:
+        # Keep this model bounded so rapid input does not degrade UI responsiveness.
+        if len(self._items) >= 200:
+            self.beginRemoveRows(QModelIndex(), 0, 0)
+            self._items.pop(0)
+            self.endRemoveRows()
+        pos = len(self._items)
+        self.beginInsertRows(QModelIndex(), pos, pos)
+        self._items.append(row)
+        self.endInsertRows()
+
+    def clear(self) -> None:
+        self.beginResetModel()
+        self._items = []
+        self.endResetModel()
+
+    def update_last_text(self, text: str) -> None:
+        """Phase A: Update the text of the last row (for streaming)."""
+        if not self._items:
+            return
+        idx = len(self._items) - 1
+        self._items[idx].text = text
+        model_idx = self.index(idx, 0)
+        self.dataChanged.emit(model_idx, model_idx, [self.TextRole])
+
 class UndoHintModel(QAbstractListModel):
     CommandRole = Qt.UserRole + 1
 
@@ -1320,6 +1433,17 @@ class AnionBackend(QObject):
     triageModelChanged = Signal()
     # Phase 5 UI Hardening signals
     systemActivityChanged = Signal()
+    # Phase 12 signals
+    assistantChatChanged = Signal()
+    assistantPendingPlanChanged = Signal()
+    # Phase 13: Presence Layer signals
+    presenceStateChanged = Signal()
+    presencePulseTriggered = Signal()
+    # Phase A: Alive Core signals
+    assistantStreamToken = Signal(str)
+    assistantGreetingChanged = Signal()
+    assistantSuggestionChipChanged = Signal()
+    assistantNudgeReceived = Signal(str)
 
 
     def __init__(self, sock_path: str = DEFAULT_SOCK) -> None:
@@ -1360,7 +1484,7 @@ class AnionBackend(QObject):
         self._goals_model = GoalModel()
         self._memory_model = MemoryModel()
         self._plan_model = PlanStepModel()
-        self._active_tab = 0  # 0=Spotlight, 1=Goals, 2=Memory, 3=Context, 4=Workspace, 5=Suggestions
+        self._active_tab = 0  # 0=Spotlight, 1=Goals, 2=Memory, 3=Context, 4=Workspace, 5=Suggestions, 6=Assistant
 
         # ── Phase 8A models ──
         self._workspace_list_model = WorkspaceListModel()
@@ -1372,6 +1496,26 @@ class AnionBackend(QObject):
         self._active_workspace_id = 0
         self._pending_plan_id = ""
         self._pending_plan_data = {}
+
+        # ── Phase 12: Conversational assistant state ──
+        self._assistant_chat_model = AssistantChatModel()
+        self._assistant_session = AssistantSessionMemory(max_messages=30, max_actions=15)
+        self._assistant_pending_plan_id = ""
+        self._assistant_chat_opened_once = False
+
+        # ── Phase A: Alive Core state ──
+        self._nudge_engine = NudgeEngine(
+            on_nudge=self._on_nudge_fired,
+        ) if HAS_PHASE_A and NudgeEngine else None
+        self._suggestion_engine = SuggestionEngine() if HAS_PHASE_A and SuggestionEngine else None
+        self._current_suggestion: Optional[dict] = None
+        self._assistant_streaming = False
+        self._assistant_greeting_text = ""
+
+        # ── Phase 13: Presence engine ──
+        self._presence_engine = PresenceEngine(
+            event_callback=self._on_presence_event,
+        ) if HAS_PRESENCE else None
 
         # ── Phase 10: Triage model ──
         self._triage_model = TriageItemModel()
@@ -1437,6 +1581,20 @@ class AnionBackend(QObject):
 
         self._connect_timer.start()
         QTimer.singleShot(5000, self.refreshProactiveBulletin) # Initial scan after startup
+
+        # Phase 13: Auto-clear timer for transient presence states (every 2s)
+        if self._presence_engine:
+            self._presence_autoclear_timer = QTimer(self)
+            self._presence_autoclear_timer.setInterval(2000)
+            self._presence_autoclear_timer.timeout.connect(self._presence_auto_clear)
+            self._presence_autoclear_timer.start()
+
+            # Phase 13.1: Focus state sync timer (every 10s, lightweight D-Bus query)
+            self._presence_focus_timer = QTimer(self)
+            self._presence_focus_timer.setInterval(10000)
+            self._presence_focus_timer.timeout.connect(self._presence_sync_focus)
+            self._presence_focus_timer.start()
+            self._last_behavior_focus_state = "active"  # default: non-suppressed
         # ---- System monitor ----
         self._cpu_series = deque(maxlen=60)
         self._ram_series = deque(maxlen=60)
@@ -1484,6 +1642,105 @@ class AnionBackend(QObject):
         """Called by the bulletin coalescer to apply the latest text."""
         self._set_situation_bulletin(text if isinstance(text, str) else str(text))
 
+    # ── Phase 13: Presence Layer Properties ──
+
+    @Property(str, notify=presenceStateChanged)
+    def presenceState(self) -> str:
+        if self._presence_engine:
+            return self._presence_engine.state.value
+        return "idle"
+
+    @Property(str, notify=presenceStateChanged)
+    def presenceAccentColor(self) -> str:
+        if self._presence_engine:
+            return self._presence_engine.visual.accent_color
+        return "#4a8cff"
+
+    @Property(float, notify=presenceStateChanged)
+    def presenceGlowIntensity(self) -> float:
+        if self._presence_engine:
+            return self._presence_engine.visual.glow_intensity
+        return 0.15
+
+    @Property(float, notify=presenceStateChanged)
+    def presenceScale(self) -> float:
+        if self._presence_engine:
+            return self._presence_engine.visual.scale
+        return 1.0
+
+    @Property(float, notify=presenceStateChanged)
+    def presenceOpacity(self) -> float:
+        if self._presence_engine:
+            return self._presence_engine.visual.opacity
+        return 0.7
+
+    @Property(str, notify=presenceStateChanged)
+    def presenceLabel(self) -> str:
+        if self._presence_engine:
+            return self._presence_engine.visual.label
+        return "idle"
+
+    @Property(bool, notify=presenceStateChanged)
+    def presenceDegraded(self) -> bool:
+        if self._presence_engine:
+            return self._presence_engine.degraded
+        return False
+
+    def _on_presence_event(self, event) -> None:
+        """Callback from the PresenceEngine when state changes or events fire."""
+        if not event:
+            return
+        if event.event_type == "presence.state_changed":
+            self.presenceStateChanged.emit()
+        elif event.event_type == "presence.attention_triggered":
+            self.presencePulseTriggered.emit()
+        # Phase 13.1: suppressed events are logged but NOT emitted to UI
+        # (that's the whole point — the orb stays calm)
+
+        # Log observability event to daemon
+        self._log_ui_event(event.event_type, {
+            "state": event.state,
+            "trigger": event.trigger,
+            "previous_state": getattr(event, "previous_state", ""),
+        })
+
+    def _presence_auto_clear(self) -> None:
+        """Periodic check to auto-clear transient presence states."""
+        if self._presence_engine:
+            self._presence_engine.check_auto_clear()
+
+    def _presence_sync_focus(self) -> None:
+        """Phase 13.1: Poll behavior engine focus state via D-Bus.
+
+        Lightweight: single D-Bus call, constant-time processing.
+        Fail-open: if behavior state is unavailable, defaults to non-suppressed.
+        Only calls set_focused when state actually changes.
+        """
+        if not self._presence_engine:
+            return
+
+        focus_state = "active"  # fail-open default
+        try:
+            if self._dbus_bridge:
+                behavior = self._dbus_bridge.get_behavior_state()
+                if isinstance(behavior, dict):
+                    focus_state = behavior.get("focus_state", "active") or "active"
+        except Exception:
+            pass  # fail-open: non-suppressed behavior
+
+        # Only call on_focus_changed if state actually changed
+        if focus_state != self._last_behavior_focus_state:
+            self._last_behavior_focus_state = focus_state
+            self._presence_engine.on_focus_changed(focus_state)
+
+    @Slot()
+    def presenceOrbClicked(self) -> None:
+        """Handle click on the presence orb — open assistant panel."""
+        if self._presence_engine:
+            self._presence_engine.record_interaction("click")
+        # Switch to assistant tab
+        self.setActiveTab(6)
+
     # ── Phase 5: Transparency Layer ──
 
     @Property(str, notify=systemActivityChanged)
@@ -1522,6 +1779,8 @@ class AnionBackend(QObject):
             self._workspace_timer.start()
         elif tab_idx == 5:  # Suggestions
             self._suggestion_timer.start()
+        elif tab_idx == 6:  # Assistant
+            pass
 
     # ── Phase 5: UI Event Logging ──
 
@@ -1548,8 +1807,14 @@ class AnionBackend(QObject):
             self.notificationTriggered.emit("✅ Daemon reconnected")
             # Auto-refresh active tab data
             self._activate_tab_timers(self._active_tab)
+            # Phase 13: Mark presence as recovered
+            if self._presence_engine:
+                self._presence_engine.on_backend_connected()
         elif service == "daemon" and not healthy:
             self._was_disconnected = True
+            # Phase 13: Mark presence as degraded
+            if self._presence_engine:
+                self._presence_engine.on_backend_disconnected()
 
     @Slot()
     def refreshProactiveBulletin(self) -> None:
@@ -3203,6 +3468,9 @@ class AnionBackend(QObject):
             return
 
         self._set_system_activity("Processing intent…")
+        # Phase 13: Presence → thinking on intent processing
+        if self._presence_engine:
+            self._presence_engine.on_llm_processing()
         # Log safe telemetry (just length, not raw query)
         self._log_ui_event("ui.intent_submitted", {"query_len": len(t)})
 
@@ -4236,6 +4504,477 @@ class AnionBackend(QObject):
             # Phase 5: Tab-aware polling — only poll for the active tab
             self._activate_tab_timers(idx)
             self._log_ui_event("ui.tab_switched", {"tab": idx})
+            if idx == 6:
+                self.openAssistantChat()
+
+    def _assistant_append_message(
+        self,
+        sender: str,
+        kind: str,
+        text: str,
+        query_type: str = "",
+        why: str = "",
+        confidence: float = 0.0,
+        plan_id: str = "",
+    ) -> None:
+        ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        self._assistant_chat_model.append(AssistantChatRow(
+            sender=sender,
+            kind=kind,
+            text=(text or "").strip(),
+            ts=ts,
+            query_type=query_type,
+            why=(why or "").strip(),
+            confidence=float(confidence or 0.0),
+            plan_id=(plan_id or "").strip(),
+        ))
+        self.assistantChatChanged.emit()
+
+    def _assistant_collect_context(self, message: str) -> Dict[str, Any]:
+        msg = (message or "").strip()
+        out: Dict[str, Any] = {
+            "events": [],
+            "memory": [],
+            "files": [],
+            "behavior": [],
+            "workspace": "",
+            "system_metrics": {
+                "cpu": self.cpuText,
+                "ram": self.ramText,
+                "battery": self.batText if self.hasBattery else "N/A"
+            }
+        }
+
+        try:
+            r = self._call("events_tail", {"n": 24, "exclude_telemetry": True}, timeout=4.0)
+            if r.get("ok"):
+                out["events"] = ((r.get("data") or {}).get("rows") or [])[:12]
+        except Exception:
+            pass
+
+        try:
+            r = self._call("memory_recall", {"limit": 12}, timeout=4.0)
+            if r.get("ok"):
+                out["memory"] = ((r.get("data") or {}).get("rows") or [])[:8]
+        except Exception:
+            pass
+
+        try:
+            r = self._call("files_search", {"query": msg, "k": 8, "mode": "hybrid"}, timeout=6.0)
+            if r.get("ok"):
+                data = r.get("data") or {}
+                out["files"] = (data.get("results") or data.get("rows") or [])[:8]
+        except Exception:
+            pass
+
+        try:
+            r = self._call("coordinator_suggestions", {"limit": 6}, timeout=5.0)
+            if r.get("ok"):
+                data = r.get("data") or {}
+                out["behavior"] = (data.get("suggestions") or data.get("rows") or [])[:6]
+        except Exception:
+            pass
+
+        try:
+            if self._dbus_bridge:
+                ws = self._dbus_bridge.get_active_workspace() or {}
+                out["workspace"] = str(ws.get("name") or "")
+            if not out["workspace"]:
+                r = self._call("workspace_list", {}, timeout=4.0)
+                if r.get("ok"):
+                    for ws in ((r.get("data") or {}).get("workspaces") or []):
+                        if ws.get("is_active"):
+                            out["workspace"] = str(ws.get("name") or "")
+                            break
+        except Exception:
+            pass
+
+        return out
+
+    def _assistant_llm_explain(self, user_msg: str, grounded_text: str) -> str:
+        model = (self._current_model or "").strip() or os.environ.get("ANION_LLM_MODEL", "")
+        if not model:
+            return ""
+        prompt = (
+            "You are Anion assistant. Use ONLY the grounded facts below.\n"
+            "If the facts are insufficient, reply exactly: I don't have enough context.\n\n"
+            f"User message:\n{user_msg}\n\n"
+            f"Grounded facts:\n{grounded_text}\n\n"
+            "Respond in 4-8 concise lines, clear and structured."
+        )
+        ans = self._ollama_generate_text(prompt, model, num_predict=220)
+        if not ans or ans.startswith("__ERR_AI__"):
+            return ""
+        return ans.strip()
+
+    @Slot()
+    def openAssistantChat(self) -> None:
+        self._log_ui_event("assistant.chat_opened", {"tab": self._active_tab})
+        if not self._assistant_chat_opened_once:
+            self._assistant_chat_opened_once = True
+            # Phase A: Context-aware greeting instead of static message
+            greeting = self._build_assistant_greeting()
+            self._assistant_append_message(
+                sender="assistant",
+                kind="assistant",
+                text=greeting,
+            )
+        # Phase A: Generate suggestion chip on open
+        self._update_suggestion_chip()
+        # Phase A: Start nudge evaluation timer
+        self._start_nudge_timer()
+
+    @Slot(str)
+    def sendAssistantMessage(self, text: str) -> None:
+        raw = (text or "").strip()
+        if not raw:
+            return
+
+        msg = sanitize_user_message(raw)
+        qtype = classify_message(msg)
+        self._assistant_session.push_message("user", msg, qtype)
+        self._assistant_append_message("user", "user", msg, query_type=qtype)
+
+        self._log_ui_event("assistant.message_sent", {"query_type": qtype, "len": len(msg)})
+        self._log_ui_event("assistant.query_received", {"query_type": qtype})
+        self._set_system_activity("Assistant responding…")
+        # Phase 13: Presence → thinking while assistant processes
+        if self._presence_engine:
+            self._presence_engine.on_llm_processing()
+
+        def fn():
+            t0 = time.time()
+            res = {}
+            if self._dbus_bridge:
+                res = self._dbus_bridge.ask_assistant(msg)
+            
+            # Map the D-Bus assistant payload to what the UI expects
+            plan_data = res.get("plan") or {}
+            plan_id = str(plan_data.get("id") or plan_data.get("plan_id") or "")
+            
+            latency_ms = int((time.time() - t0) * 1000)
+
+            return {
+                "query_type": res.get("type", qtype),
+                "response_text": res.get("content", ""),
+                "plan": plan_data,
+                "plan_id": plan_id,
+                "suggestions": res.get("suggestions", []),
+                "llm_failed": False,
+                "latency_ms": latency_ms,
+            }
+
+        def done(res: Dict[str, Any]):
+            qtype_local = res.get("query_type") or QUERY_QUERY
+            response_text = (res.get("response_text") or "").strip() or "I don't have enough context."
+            plan = res.get("plan") or {}
+            plan_id = str(res.get("plan_id") or "")
+            latency_ms = int(res.get("latency_ms") or 0)
+
+            self._assistant_session.push_message("assistant", response_text, qtype_local)
+            self._assistant_append_message(
+                sender="assistant",
+                kind="assistant",
+                text=response_text,
+                query_type=qtype_local,
+                why="Response grounded in current memory, semantic, history, and behavior data.",
+            )
+            self._log_ui_event("assistant.message_received", {"query_type": qtype_local})
+
+            if plan:
+                plan_lines = []
+                goal = str(plan.get("intent") or plan.get("goal") or "action plan")
+
+                # Phase A: Use conversational plan formatter
+                if HAS_PHASE_A:
+                    human_text = plan.get("human_text") or format_plan_conversational(plan)
+                    plan_lines.append(human_text)
+                else:
+                    plan_lines.append(f"Proposed plan: {goal}")
+                    steps = plan.get("steps") or plan.get("plan") or []
+                    if isinstance(steps, list):
+                        for s in steps[:5]:
+                            if isinstance(s, dict):
+                                label = s.get("tool") or s.get("command") or s.get("type") or "step"
+                                plan_lines.append(f"- {label}")
+                            else:
+                                plan_lines.append(f"- {s}")
+                if plan_id:
+                    plan_lines.append(f"plan_id: {plan_id}")
+
+                self._assistant_pending_plan_id = plan_id
+                self.assistantPendingPlanChanged.emit()
+                self._assistant_session.push_action(goal, plan_id=plan_id, confidence=float(plan.get("confidence") or 0.0))
+                self._assistant_append_message(
+                    sender="system",
+                    kind="system_action",
+                    text="\n".join(plan_lines),
+                    query_type=qtype_local,
+                    plan_id=plan_id,
+                )
+
+            for s in (res.get("suggestions") or []):
+                self._assistant_append_message(
+                    sender="assistant",
+                    kind="suggestion",
+                    text=s.text,
+                    why=s.reason,
+                    confidence=s.confidence,
+                    query_type=qtype_local,
+                )
+                self._log_ui_event("assistant.suggestion_shown", {
+                    "query_type": qtype_local,
+                    "confidence": float(s.confidence),
+                    "suggestion_type": s.suggestion_type,
+                    "latency_ms": latency_ms,
+                })
+
+            if res.get("llm_failed"):
+                self._log_ui_event("assistant.response_failed", {
+                    "query_type": qtype_local,
+                    "reason": "llm_fallback",
+                    "latency_ms": latency_ms,
+                })
+
+            self._log_ui_event("assistant.response_generated", {
+                "query_type": qtype_local,
+                "latency_ms": latency_ms,
+            })
+            if qtype_local in (QUERY_COMMAND, QUERY_HYBRID):
+                self._log_ui_event("assistant.command_validated", {
+                    "command": msg,
+                    "success": not res.get("llm_failed", False),
+                    "latency_ms": latency_ms,
+                })
+            if qtype_local in (QUERY_QUERY, QUERY_HYBRID):
+                self._log_ui_event("assistant.query_validated", {
+                    "query_type": qtype_local,
+                    "success": not res.get("llm_failed", False),
+                    "latency_ms": latency_ms,
+                })
+            self._set_system_activity("")
+            # Phase 13: Presence → idle after assistant response completes
+            if self._presence_engine:
+                self._presence_engine.on_execution_completed()
+
+        def err(msg_err: str):
+            self._assistant_append_message(
+                sender="system",
+                kind="assistant",
+                text="I don't have enough context.",
+                why=msg_err,
+            )
+            self._log_ui_event("assistant.response_failed", {
+                "query_type": "unknown",
+                "reason": msg_err,
+            })
+            self._set_system_activity("")
+            # Phase 13: Presence → needs_attention on assistant error
+            if self._presence_engine:
+                self._presence_engine.on_execution_failed()
+
+        self._start_worker(fn, done, err)
+
+    @Slot()
+    def approveAssistantPendingPlan(self) -> None:
+        pid = (self._assistant_pending_plan_id or "").strip()
+        if not pid or not self._dbus_bridge:
+            return
+
+        self._set_system_activity("Approving plan…")
+        # Phase 13: Presence → acting during plan approval
+        if self._presence_engine:
+            self._presence_engine.on_execution_started()
+        def fn():
+            return self._dbus_bridge.approve_plan(pid)
+
+        def done(ok: bool):
+            if ok:
+                self._assistant_append_message(
+                    sender="system",
+                    kind="system_action",
+                    text=f"Plan approved: {pid}",
+                    plan_id=pid,
+                )
+            else:
+                self._assistant_append_message(
+                    sender="system",
+                    kind="assistant",
+                    text="Plan approval failed.",
+                    plan_id=pid,
+                )
+            self._set_system_activity("")
+
+        def err(msg: str):
+            self._assistant_append_message(sender="system", kind="assistant", text=f"Plan approval error: {msg}")
+            self._set_system_activity("")
+
+        self._start_worker(fn, done, err)
+
+    @Slot()
+    def executeAssistantPendingPlan(self) -> None:
+        pid = (self._assistant_pending_plan_id or "").strip()
+        if not pid or not self._dbus_bridge:
+            return
+
+        self._set_system_activity("Executing approved plan…")
+        # Phase 13: Presence → acting during plan execution
+        if self._presence_engine:
+            self._presence_engine.on_execution_started()
+        def fn():
+            return self._dbus_bridge.execute_plan(pid)
+
+        def done(ok: bool):
+            if ok:
+                self._assistant_append_message(
+                    sender="system",
+                    kind="system_action",
+                    text=f"Execution started via intent pipeline: {pid}",
+                    plan_id=pid,
+                )
+            else:
+                self._assistant_append_message(
+                    sender="system",
+                    kind="assistant",
+                    text="Execution was not started. Confirm approval and pipeline status.",
+                    plan_id=pid,
+                )
+            self._set_system_activity("")
+
+        def err(msg: str):
+            self._assistant_append_message(sender="system", kind="assistant", text=f"Execution error: {msg}")
+            self._set_system_activity("")
+
+        self._start_worker(fn, done, err)
+
+    # ── Phase A: Alive Core Helpers ──
+
+    def _build_assistant_greeting(self) -> str:
+        """Build context-aware greeting for assistant open."""
+        try:
+            from assistant.greeting import build_session_greeting
+            ctx = self._assistant_collect_context("")
+            context = {
+                "workspace": ctx.get("workspace", ""),
+                "files": ctx.get("files", []),
+                "events": ctx.get("events", []),
+                "system_metrics": ctx.get("system_metrics", {}),
+            }
+            memory = {}
+            # Try to get last session facts
+            try:
+                r = self._call("memory_recall", {"limit": 5}, timeout=3.0)
+                if r.get("ok"):
+                    facts = ((r.get("data") or {}).get("rows") or [])[:5]
+                    memory["relevant_facts"] = facts
+            except Exception:
+                pass
+            greeting = build_session_greeting(context, memory)
+            self._assistant_greeting_text = greeting
+            self.assistantGreetingChanged.emit()
+            return greeting
+        except Exception as e:
+            return "Ready when you are."
+
+    def _update_suggestion_chip(self) -> None:
+        """Generate and emit a suggestion chip."""
+        if not self._suggestion_engine:
+            return
+        try:
+            ctx = self._assistant_collect_context("")
+            context = {
+                "workspace": ctx.get("workspace", ""),
+                "files": ctx.get("files", []),
+                "session_duration_minutes": 0,
+                "most_returned_file": "",
+            }
+            memory = {}
+            chip = self._suggestion_engine.generate(context, memory)
+            if chip:
+                self._current_suggestion = {
+                    "label": chip.label,
+                    "action_type": chip.action_type,
+                    "payload": chip.payload,
+                    "confidence": chip.confidence,
+                }
+                self.assistantSuggestionChipChanged.emit()
+                self._log_ui_event("assistant_suggestion", {
+                    "label": chip.label,
+                    "action_type": chip.action_type,
+                    "confidence": chip.confidence,
+                })
+        except Exception:
+            pass
+
+    def _start_nudge_timer(self) -> None:
+        """Start periodic nudge evaluation (every 60 seconds)."""
+        if not self._nudge_engine:
+            return
+        if not hasattr(self, "_nudge_timer_started"):
+            self._nudge_timer_started = True
+            nudge_timer = QTimer(self)
+            nudge_timer.setInterval(60000)  # 60 seconds
+            nudge_timer.timeout.connect(self._evaluate_nudges)
+            nudge_timer.start()
+
+    def _evaluate_nudges(self) -> None:
+        """Periodically evaluate nudge triggers."""
+        if not self._nudge_engine:
+            return
+        try:
+            ctx = self._assistant_collect_context("")
+            context = {
+                "workspace": ctx.get("workspace", ""),
+                "session_duration_minutes": 0,
+                "session_active": True,
+                "idle_minutes": 0,
+                "files": ctx.get("files", []),
+            }
+            self._nudge_engine.evaluate(context)
+        except Exception:
+            pass
+
+    def _on_nudge_fired(self, nudge) -> None:
+        """Handle a nudge event from the nudge engine."""
+        try:
+            self._assistant_append_message(
+                sender="assistant",
+                kind="assistant",
+                text=nudge.text,
+                why=f"nudge:{nudge.nudge_type}",
+                confidence=nudge.confidence,
+            )
+            self.assistantNudgeReceived.emit(nudge.text)
+            self._log_ui_event("assistant_nudge", {
+                "type": nudge.nudge_type,
+                "text": nudge.text,
+                "confidence": nudge.confidence,
+            })
+        except Exception:
+            pass
+
+    @Slot(str)
+    def dismissSuggestionChip(self, label: str) -> None:
+        """Dismiss a suggestion chip."""
+        if self._suggestion_engine:
+            self._suggestion_engine.dismiss(label)
+        self._current_suggestion = None
+        self.assistantSuggestionChipChanged.emit()
+
+    @Slot(result=str)
+    def getSuggestionChip(self) -> str:
+        """Get current suggestion chip as JSON."""
+        if self._current_suggestion:
+            return json.dumps(self._current_suggestion)
+        return ""
+
+    @Slot(str)
+    def applySuggestionChip(self, payload: str) -> None:
+        """Apply a suggestion chip by sending it as an assistant message."""
+        if payload:
+            self.sendAssistantMessage(payload)
+        self._current_suggestion = None
+        self.assistantSuggestionChipChanged.emit()
 
     @Slot()
     def refreshGoals(self) -> None:
@@ -4504,6 +5243,10 @@ class AnionBackend(QObject):
     def contextSnapshotModel(self):
         return self._context_snapshot_model
 
+    @Property(QObject, notify=assistantChatChanged, constant=False)
+    def assistantChatModel(self):
+        return self._assistant_chat_model
+
     @Property(str, notify=activeWorkspaceInfoChanged)
     def activeWorkspaceName(self):
         return self._active_workspace_name
@@ -4515,6 +5258,10 @@ class AnionBackend(QObject):
     @Property(str, notify=pendingPlanChanged)
     def pendingPlanId(self):
         return self._pending_plan_id
+
+    @Property(str, notify=assistantPendingPlanChanged)
+    def assistantPendingPlanId(self):
+        return self._assistant_pending_plan_id
 
     # ── Workspace Slots ──
 
@@ -4705,7 +5452,11 @@ class AnionBackend(QObject):
             self.resumeWorkspace(item.workspace_id)
         else:
             # Route all generic/AI suggestions to the Intent Engine!
-            query = f"Execute action for suggestion type '{item.suggestion_type}'. Context: {item.message}"
+            if item.source_rule and item.source_rule.strip():
+                query = item.source_rule.strip()
+            else:
+                query = f"Execute action for suggestion type '{item.suggestion_type}'. Context: {item.message}"
+            
             # Also emit that we are planning it
             self.notificationTriggered.emit(f"Planning suggestion: {item.suggestion_type}...")
             self.createIntentPlan(query)
@@ -4869,6 +5620,51 @@ class AnionBackend(QObject):
                         self._pending_plan_id = str(p.get("id") or p.get("plan_id") or "")
                         self._pending_plan_data = p
                         self.pendingPlanChanged.emit()
+                        break
+                    elif p.get("status") in ("COMPLETED", "FAILED", "success", "failed"):
+                        # If this plan was our pending plan, clear it
+                        pid = str(p.get("id") or p.get("plan_id") or "")
+                        succeeded = p.get("status") in ("COMPLETED", "success")
+
+                        if pid and pid == self._assistant_pending_plan_id:
+                            self._assistant_pending_plan_id = ""
+                            self.assistantPendingPlanChanged.emit()
+                            if succeeded:
+                                self._assistant_append_message(
+                                    sender="system",
+                                    kind="system_action",
+                                    text=f"Execution finished successfully: {pid}",
+                                    plan_id=pid
+                                )
+                            else:
+                                self._assistant_append_message(
+                                    sender="system",
+                                    kind="assistant",
+                                    text="Action execution failed.",
+                                    plan_id=pid
+                                )
+
+                        if pid and pid == self._pending_plan_id:
+                            self._pending_plan_id = ""
+                            self._pending_plan_data = {}
+                            self.pendingPlanChanged.emit()
+                            self._intent_plan_model.clear()
+                            self.intentPlansChanged.emit()
+                            
+                            # Emit validation event
+                            succeeded = p.get("status") in ("COMPLETED", "success")
+                            self._log_ui_event("assistant.command_validated", {
+                                "command": p.get("intent"),
+                                "normalized_input": p.get("normalized_input", ""),
+                                "classified_as": p.get("classified_as", "unknown"),
+                                "plan_created": True,
+                                "execution_attempted": True,
+                                "execution_succeeded": succeeded,
+                                "latency_ms": 0
+                            })
+                            
+                            if not succeeded:
+                                self.errorToast.emit("Action execution failed.")
                         break
         def err(msg):
             pass

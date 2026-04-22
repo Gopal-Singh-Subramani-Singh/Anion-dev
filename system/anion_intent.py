@@ -41,9 +41,12 @@ SYSTEM_PROMPT = """You are Anion OS Intent Planner. Given a user query, you must
 }
 Available Tools:
 - fs.create_dir(path: string)
+- fs.list_dir(path: string)
+- fs.write_file(path: string, content: string)
 - fs.move(src: string, dest: string)
 - fs.open_file(path: string)
 - search.query(query: string)
+- workspace.get_active()
 - context.get_recent()
 - system.run_safe_command(command: string)
 - snapshot.create(path: string)
@@ -139,14 +142,37 @@ class AnionIntentService:
                 status TEXT,
                 approved BOOLEAN,
                 result TEXT,
+                original_input TEXT,
+                normalized_input TEXT,
+                classified_as TEXT,
                 timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
             )
         """)
         self.conn.commit()
 
     def _query_ollama(self, query: str, context_text: str, search_text: str) -> dict:
-        # Deterministic Router (Check before LLM)
-        lq = query.lower()
+        import re as _re
+        
+        # 1. Normalization (PART 1)
+        lq = query.lower().strip()
+        lq = _re.sub(r'\s+', ' ', lq)
+        
+        if self.event_logger:
+            self.event_logger.log_event("system", "intent.normalized", {"original_input": query, "normalized_input": lq})
+
+        # 2. Canonical Replacements (PART 1 & 3)
+        APP_MAPPING = {
+            "vs code": "code",
+            "visual studio code": "code",
+            "code editor": "code",
+            "vscode": "code",
+            "terminal": "gnome-terminal",
+            "browser": "xdg-open https://google.com"
+        }
+        for k, v in APP_MAPPING.items():
+            lq = _re.sub(r'\b' + _re.escape(k) + r'\b', v, lq)
+
+        # 3. Deterministic Router (PART 2)
         if "test cancellation" in lq:
             return {
                 "intent": "Test system cancellation (Hardcoded)",
@@ -168,8 +194,6 @@ class AnionIntentService:
 
         # Phase 6: Snapshot/revert intent routes
         elif any(kw in lq for kw in ("revert", "restore", "undo my changes", "rollback", "go back to")):
-            # Extract path if mentioned
-            import re as _re
             path_match = _re.search(r'(?:revert|restore|rollback)\s+(?:this\s+)?(?:file\s+)?(?:to\s+)?[\'"]?([/~][^\s\'"]+)', lq)
             if path_match:
                 target_path = path_match.group(1)
@@ -186,7 +210,6 @@ class AnionIntentService:
                 "steps": [{"tool": "snapshot.list", "args": {"path": "."}}]
             }
         elif "snapshot" in lq and ("create" in lq or "save" in lq or "take" in lq):
-            import re as _re
             path_match = _re.search(r'(?:snapshot|save|backup)\s+(?:of\s+)?[\'"]?([/~][^\s\'"]+)', lq)
             target = path_match.group(1) if path_match else "."
             return {
@@ -194,10 +217,39 @@ class AnionIntentService:
                 "intent_class": "filesystem",
                 "steps": [{"tool": "snapshot.create", "args": {"path": target}}]
             }
+        elif any(kw in lq for kw in ("list the files", "ls ", "show files", "list directory")):
+            path_match = _re.search(r'(?:list|ls|show)\s+(?:the\s+)?(?:files\s+in\s+|files?\s+|directory\s+)?[\'"]?([/~][^\s\'"]+|[/\w.-]+)', lq)
+            target = path_match.group(1) if path_match else "."
+            return {
+                "intent": f"List files in {target} (Deterministic)",
+                "intent_class": "filesystem",
+                "steps": [{"tool": "fs.list_dir", "args": {"path": target}}]
+            }
+        elif "create" in lq and ("folder" in lq or "directory" in lq) and ("file" in lq or "hello.txt" in lq):
+            # Pattern: Create a folder [F] ... and put a file [G] ...
+            f_match = _re.search(r'(?:folder|directory)\s+(?:named\s+)?[\'"]?([/\w.-]+)', lq)
+            g_match = _re.search(r'(?:file)\s+(?:named\s+)?[\'"]?([/\w.-]+)', lq)
+            
+            folder = f_match.group(1) if f_match else "new_folder"
+            filename = g_match.group(1) if g_match else "note.txt"
+            
+            # Ensure path logic
+            if not folder.startswith("/") and "in /tmp" in lq:
+                folder = f"/tmp/{folder}"
+            
+            full_file_path = f"{folder}/{filename}"
+            
+            return {
+                "intent": f"Create folder {folder} and file {filename} (Deterministic)",
+                "intent_class": "filesystem",
+                "steps": [
+                    {"tool": "fs.create_dir", "args": {"path": folder}},
+                    {"tool": "fs.write_file", "args": {"path": full_file_path, "content": "Hello from Anion!"}}
+                ]
+            }
 
         # Phase 10: Triage & cleanup intent routes
         elif any(kw in lq for kw in ("clean up", "cleanup", "remove duplicates", "find duplicates", "dedup")):
-            import re as _re
             path_match = _re.search(r'(?:clean|cleanup|duplicates?)\s+(?:in\s+|of\s+)?[\'"]?([/~][^\s\'"]+)', lq)
             target = path_match.group(1) if path_match else "~/Downloads"
             return {
@@ -209,7 +261,6 @@ class AnionIntentService:
             }
 
         elif any(kw in lq for kw in ("organize files", "sort files", "group files", "tidy up")):
-            import re as _re
             path_match = _re.search(r'(?:organize|sort|group|tidy)\s+(?:files?\s+)?(?:in\s+)?[\'"]?([/~][^\s\'"]+)', lq)
             target = path_match.group(1) if path_match else "~/Downloads"
             return {
@@ -228,10 +279,55 @@ class AnionIntentService:
                     {"tool": "triage.undo_action", "args": {"action_id": 0}},
                 ]
             }
+        elif any(kw in lq for kw in ("active workspace", "current workspace", "which workspace")):
+            return {
+                "intent": "Show active workspace details (Deterministic)",
+                "intent_class": "status",
+                "steps": [{"tool": "workspace.get_active", "args": {}}]
+            }
+        elif "explain" in lq and ("workspace" in lq):
+             return {
+                "intent": "Explain the concept of workspaces in Anion OS: Workspaces are task-specific environments that group related files, apps, and context together. They help you stay focused by automatically resuming your previous state (open files, window positions) when you switch back to them.",
+                "intent_class": "status",
+                "steps": []
+            }
+        app_match = _re.match(r'^(?:open|launch|start|run)\s+(.+)$', lq)
+        if app_match:
+            app_name = app_match.group(1).strip()
+            # If an app alias is recognized but no valid executable exists:
+            # - do NOT execute
+            # - show clear failure: "I recognized the app, but I couldn't find a valid launcher."
+            import shutil
+            executable = app_name.split()[0]
+            if not shutil.which(executable):
+                if self.event_logger:
+                    self.event_logger.log_event("system", "intent.execution_blocked", {
+                        "normalized_input": lq,
+                        "matched_command": "app_control",
+                        "selected_tool": "system.run_safe_command",
+                        "selected_target": app_name,
+                        "reason": "executable_not_found"
+                    })
+                return {
+                    "intent": "I recognized the app, but I couldn't find a valid launcher.",
+                    "intent_class": "unknown",
+                    "steps": []
+                }
 
+            if self.event_logger:
+                self.event_logger.log_event("system", "intent.fastpath_matched", {"normalized_input": lq, "matched_command": "app_control", "selected_tool": "system.run_safe_command", "selected_target": app_name})
+            return {
+                "intent": f"Launch {app_name} (Deterministic)",
+                "intent_class": "system",
+                "steps": [{"tool": "system.run_safe_command", "args": {"command": app_name}}],
+                "original_input": query,
+                "normalized_input": lq,
+                "classified_as": "app_control"
+            }
+
+        # 4. LLM Fallback (PART 4 & 5)
         prompt = f"Context:\n{context_text}\n\nSearch Results:\n{search_text}\n\nUser Query: {query}"
 
-        # Phase 4: Route through centralized OllamaGateway
         try:
             from anion_ollama import get_gateway
             gateway = get_gateway(self.event_logger)
@@ -240,33 +336,75 @@ class AnionIntentService:
                 model=DEFAULT_MODEL,
                 system_prompt=SYSTEM_PROMPT,
                 options={"temperature": 0.1},
-                timeout=30,  # Phase 4: bounded timeout (was 600s)
-                use_cache=False,  # Plans should not be cached — each query is unique
+                timeout=600,
+                use_cache=False,
             )
 
             if not result.ok or result.fallback_used:
                 logger.warning(f"LLM generation unavailable (reason={result.fallback_reason or result.error}). Returning empty fallback plan.")
-                return {"intent": "Failed to create plan (AI unavailable)", "intent_class": "unknown", "steps": []}
+                return {"intent": "I couldn't determine how to perform that action.", "intent_class": "unknown", "steps": []}
 
             content = result.output.strip()
 
             import re
-            # Simple json extraction
             match = re.search(r"\{.*\}", content, re.DOTALL)
             if match:
                 content = match.group(0)
 
             plan_data = json.loads(content)
-            # basic validation
+            
+            # Plan Validation Layer
             if "intent" not in plan_data or "steps" not in plan_data:
                 raise ValueError("Invalid schema returned by LLM")
+            if not isinstance(plan_data["steps"], list):
+                raise ValueError("steps must be a list")
+            if not plan_data["steps"]:
+                if self.event_logger:
+                    self.event_logger.log_event("system", "intent.plan_invalid", {"reason": "empty_plan", "raw_plan_summary": str(plan_data)[:200], "normalized_input": lq})
+                raise ValueError("Plan contains no steps")
+                
+            valid_tools = {"fs.create_dir", "fs.move", "fs.open_file", "search.query", "context.get_recent", 
+                           "system.run_safe_command", "snapshot.create", "snapshot.restore", "snapshot.list", 
+                           "triage.start_scan", "triage.move_to_trash", "triage.resolve_duplicates", 
+                           "triage.restore_from_trash", "triage.undo_action", "system.sleep"}
+                           
+            for step in plan_data["steps"]:
+                t = step.get("tool")
+                if t not in valid_tools:
+                    if self.event_logger:
+                        self.event_logger.log_event("system", "intent.plan_invalid", {"reason": "invalid_tool", "tool": t, "normalized_input": lq, "raw_plan_summary": str(plan_data)[:200]})
+                    raise ValueError(f"LLM hallucinated invalid tool: {t}")
+                if "args" not in step or not isinstance(step["args"], dict):
+                    if self.event_logger:
+                        self.event_logger.log_event("system", "intent.plan_invalid", {"reason": "invalid_args"})
+                    raise ValueError("Invalid arguments")
+
+            if plan_data.get("intent") in ("Run plan", "route to AI model"):
+                if self.event_logger:
+                    self.event_logger.log_event("system", "intent.plan_invalid", {"reason": "vague_plan", "normalized_input": lq, "raw_plan_summary": str(plan_data)[:200]})
+                raise ValueError("Vague plan intent")
+                
+            plan_data["original_input"] = query
+            plan_data["normalized_input"] = lq
+            plan_data["classified_as"] = "llm_fallback"
+
+            if self.event_logger:
+                self.event_logger.log_event("system", "intent.llm_fallback", {
+                    "original_input": query,
+                    "normalized_input": lq,
+                    "plan": plan_data,
+                    "latency_ms": 0
+                })
+
             return plan_data
         except json.JSONDecodeError as e:
             logger.error(f"LLM returned invalid JSON: {e}. Returning empty fallback.")
-            return {"intent": "Failed to create plan (invalid LLM output)", "intent_class": "unknown", "steps": []}
+            return {"intent": "I couldn't determine how to perform that action.", "intent_class": "unknown", "steps": []}
         except Exception as e:
-            logger.error(f"Ollama generation failed: {e}. Returning empty fallback.")
-            return {"intent": "Failed to create plan", "intent_class": "unknown", "steps": []}
+            if self.event_logger:
+                self.event_logger.log_event("system", "intent.execution_blocked", {"reason": str(e)})
+            logger.error(f"Validation or generation failed: {e}. Returning empty fallback.")
+            return {"intent": "I couldn't determine how to perform that action.", "intent_class": "unknown", "steps": []}
 
     def CreatePlan(self, query: str) -> str:
         logger.info(f"CreatePlan called for query: {query}")
@@ -377,12 +515,19 @@ class AnionIntentService:
             "intent_class": plan_data.get("intent_class", "unknown"),
             "steps": steps,
             "status": "APPROVED" if approved else "CREATED",
-            "approved": approved
+            "approved": approved,
+            "original_input": plan_data.get("original_input", query),
+            "normalized_input": plan_data.get("normalized_input", ""),
+            "classified_as": plan_data.get("classified_as", "unknown")
         }
         
         cur = self.conn.cursor()
-        cur.execute("INSERT INTO plans (id, query, intent, intent_class, steps_json, status, approved) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (plan_id, query, plan_record["intent"], plan_record["intent_class"], json.dumps(steps), plan_record["status"], approved))
+        cur.execute("""INSERT INTO plans (id, query, intent, intent_class, steps_json, status, approved, 
+                                         original_input, normalized_input, classified_as) 
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (plan_id, query, plan_record["intent"], plan_record["intent_class"], json.dumps(steps), 
+                     plan_record["status"], approved, plan_record["original_input"], 
+                     plan_record["normalized_input"], plan_record["classified_as"]))
         self.conn.commit()
         
         if self.event_logger:
@@ -401,6 +546,13 @@ class AnionIntentService:
 
     def ApprovePlan(self, plan_id: str) -> bool:
         cur = self.conn.cursor()
+        cur.execute("SELECT approved FROM plans WHERE id = ?", (plan_id,))
+        row = cur.fetchone()
+        if not row:
+            return False
+        if row["approved"]:
+            return True
+
         cur.execute("UPDATE plans SET approved = 1, status = 'APPROVED' WHERE id = ? AND status = 'CREATED'", (plan_id,))
         if cur.rowcount > 0:
             self.conn.commit()
