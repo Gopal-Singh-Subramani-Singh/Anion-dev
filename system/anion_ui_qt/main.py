@@ -67,7 +67,7 @@ def main() -> int:
     engine.rootContext().setContextProperty("contextSnapshotModel", backend._context_snapshot_model)
     engine.rootContext().setContextProperty("assistantChatModel", backend._assistant_chat_model)
 
-    qml_path = os.path.join(os.path.dirname(__file__), "ui", "Main.qml")
+    qml_path = os.path.join(os.path.dirname(__file__), "ui", "Main_new.qml")
     engine.load(qml_path)
 
     if not engine.rootObjects():

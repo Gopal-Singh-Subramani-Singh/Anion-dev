@@ -38,6 +38,18 @@ except ImportError:
     HAS_AWARENESS = False
     AwarenessEngine = None
 
+# Phase C: Continuity engine for cross-session memory
+try:
+    from anion_continuity import ContinuityEngine
+    from assistant.retrieval import MemoryRetrieval
+    from assistant.gateway import LocalGateway
+    HAS_CONTINUITY = True
+except ImportError:
+    HAS_CONTINUITY = False
+    ContinuityEngine = None
+    MemoryRetrieval = None
+    LocalGateway = None
+
 
 DEFAULT_SOCKET = os.path.expanduser("~/.anion/aniond.sock")
 DEFAULT_DB = os.path.expanduser("~/.anion/context/events.db")
@@ -51,6 +63,9 @@ _workspace_engine = None
 
 # Phase B: module-level awareness engine (initialized in main())
 _awareness_engine = None
+
+# Phase C: module-level continuity engine (initialized in main())
+_continuity_engine = None
 
 
 def _ensure_parent_dir(path: str) -> None:
@@ -833,7 +848,34 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
                 updated = logger.backfill_file_summaries(model=model, max_files=max_files)
                 return {"ok": True, "data": {"updated": updated}}
             except Exception as e:
-                return {"ok": False, "error": f"fs_backfill_summaries failed: {e}"}
+                return {"ok": False, "error": f"Backfill failed: {e}"}
+
+        # --- Phase C: Continuity Engine API ---
+        elif op == "continuity_summary":
+            if not _continuity_engine:
+                return {"ok": False, "error": "ContinuityEngine not available"}
+            return {"ok": True, "data": _continuity_engine.get_memory_summary()}
+            
+        elif op == "continuity_list":
+            if not _continuity_engine:
+                return {"ok": False, "error": "ContinuityEngine not available"}
+            limit = int(payload.get("limit", 50))
+            return {"ok": True, "data": {"items": _continuity_engine.list_memory_items(limit)}}
+            
+        elif op == "continuity_delete":
+            if not _continuity_engine:
+                return {"ok": False, "error": "ContinuityEngine not available"}
+            item_id = payload.get("item_id")
+            if not item_id:
+                return {"ok": False, "error": "Missing item_id"}
+            deleted = _continuity_engine.delete_memory_item(item_id)
+            return {"ok": True, "data": {"deleted": deleted}}
+            
+        elif op == "continuity_reset":
+            if not _continuity_engine:
+                return {"ok": False, "error": "ContinuityEngine not available"}
+            count = _continuity_engine.reset_memory()
+            return {"ok": True, "data": {"deleted_count": count}}
 
         elif op == "run_summarizer":
             # Generate a summary of recent events
@@ -1345,11 +1387,39 @@ def main() -> None:
             logger.log_event("system", "workspace_engine_init", {"status": "failed", "error": str(e)})
             _workspace_engine = None
 
+    # Phase C: Initialize continuity engine
+    global _continuity_engine
+    if HAS_CONTINUITY:
+        try:
+            gateway = LocalGateway()
+            retrieval = MemoryRetrieval(gateway=gateway)
+            _continuity_engine = ContinuityEngine(
+                event_logger=logger,
+                retrieval=retrieval,
+                awareness=None, # will be set if awareness exists
+                gateway=gateway,
+            )
+            logger.log_event("system", "continuity_engine_init", {"status": "ok"})
+        except Exception as e:
+            logger.log_event("system", "continuity_engine_init", {"status": "failed", "error": str(e)})
+            _continuity_engine = None
+
     # Phase B: Initialize awareness engine
     global _awareness_engine
     if HAS_AWARENESS:
         try:
-            _awareness_engine = AwarenessEngine(logger)
+            def _on_session_reset(reason: str):
+                if _continuity_engine:
+                    _continuity_engine.on_session_end(reason)
+            
+            _awareness_engine = AwarenessEngine(
+                event_logger=logger,
+                on_session_reset=_on_session_reset
+            )
+            
+            if _continuity_engine:
+                _continuity_engine._awareness = _awareness_engine
+                
             _awareness_engine.start()
             logger.log_event("system", "awareness_engine_init", {"status": "ok"})
         except Exception as e:

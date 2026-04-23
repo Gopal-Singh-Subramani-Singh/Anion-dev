@@ -4847,6 +4847,52 @@ class AnionBackend(QObject):
 
         self._start_worker(fn, done, err)
 
+    # ── Phase D: Cancel pending plan (delegates to rejectPlan) ──
+    @Slot()
+    def cancelAssistantPendingPlan(self) -> None:
+        pid = (self._assistant_pending_plan_id or "").strip()
+        if not pid:
+            return
+        self.rejectPlan(pid)
+        self._assistant_pending_plan_id = ""
+        self.assistantPendingPlanChanged.emit()
+        self._assistant_append_message(
+            sender="system",
+            kind="system_action",
+            text="Plan cancelled.",
+            plan_id=pid,
+        )
+
+    # ── Phase D: Session summary on demand ──
+    @Slot()
+    def requestSessionSummary(self) -> None:
+        """Generate and display an inline session summary."""
+        def fn():
+            try:
+                from anion_continuity import ContinuityEngine
+                ce = ContinuityEngine()
+                summary = ce.generate_session_summary()
+                return summary or "No session activity to summarize."
+            except Exception as e:
+                return f"Session summary: {e}"
+
+        def done(text: str):
+            self._assistant_append_message(
+                sender="assistant",
+                kind="assistant",
+                text=text,
+                why="session_summary",
+            )
+
+        def err(msg: str):
+            self._assistant_append_message(
+                sender="assistant",
+                kind="assistant",
+                text=f"Could not generate summary: {msg}",
+            )
+
+        self._start_worker(fn, done, err)
+
     # ── Phase A: Alive Core Helpers ──
 
     def _build_assistant_greeting(self) -> str:

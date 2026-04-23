@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """
-assistant/greeting.py — Phase A: Context-Aware Session Greeting
+assistant/greeting.py — Phase C: Memory-Aware Session Greeting
 
 Generates a natural, context-aware greeting when the assistant opens.
-Uses the shared prompt builder and unified system prompt.
+Uses the shared prompt builder, unified system prompt, and cross-session
+memory to reference previous work and suggest continuation.
+
+Phase A: Basic context-based greeting
+Phase C: Last session summary, patterns, continuity suggestions
 """
 
 import logging
@@ -16,6 +20,7 @@ def build_session_greeting(
     context: Dict[str, Any],
     memory: Dict[str, Any],
     retrieved_memories: Optional[List[Dict]] = None,
+    continuity_context: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Build a context-aware session greeting.
 
@@ -26,10 +31,17 @@ def build_session_greeting(
         context: Current system context (workspace, files, etc.)
         memory: Session/long-term memory
         retrieved_memories: RAG-retrieved relevant memories
+        continuity_context: Phase C memory (last_session_summary, patterns)
 
     Returns:
         A short, natural greeting string (under 2 sentences).
     """
+    # Phase C: Try continuity-aware greeting first
+    if continuity_context:
+        greeting = _build_continuity_greeting(context, continuity_context)
+        if greeting:
+            return greeting
+
     # Try to build a specific greeting from context
     greeting = _build_specific_greeting(context, memory, retrieved_memories)
     if greeting:
@@ -121,6 +133,60 @@ def _build_specific_greeting(
         greeting = ". ".join(sentences[:2]) + "."
 
     return greeting if greeting else None
+
+
+def _build_continuity_greeting(
+    context: Dict[str, Any],
+    continuity_context: Dict[str, Any],
+) -> Optional[str]:
+    """Build a greeting from Phase C continuity memory.
+
+    Uses last session summary to suggest continuation.
+    Max 2 sentences, natural tone.
+    """
+    last_summary = continuity_context.get("last_session_summary", "")
+    patterns = continuity_context.get("patterns", [])
+    workspace = context.get("workspace") or context.get("workspace_name", "")
+
+    if not last_summary and not patterns:
+        return None
+
+    parts = []
+
+    if last_summary:
+        # Extract the first bullet point as a continuity hint
+        lines = [l.strip().lstrip("•-").strip() for l in last_summary.split("\n") if l.strip()]
+        if lines:
+            first_work = lines[0]
+            # Check for unfinished work
+            unfinished = ""
+            for line in lines:
+                lower = line.lower()
+                if any(w in lower for w in ["unfinish", "error", "not finish", "did not", "failing"]):
+                    unfinished = line
+                    break
+
+            if unfinished and workspace:
+                parts.append(f"Last time in {workspace} you had unfinished work: {unfinished.rstrip('.')}. Want to pick up there?")
+            elif workspace:
+                parts.append(f"You were {first_work.rstrip('.').lower()} last time. Want to continue?")
+            else:
+                parts.append(f"Last session: {first_work.rstrip('.')}. Ready to continue?")
+    elif patterns:
+        # Use a behavioral pattern
+        parts.append(patterns[0].rstrip(".") + ".")
+
+    if not parts:
+        return None
+
+    greeting = " ".join(parts)
+
+    # Enforce 2-sentence max
+    sentences = greeting.split(". ")
+    if len(sentences) > 2:
+        greeting = ". ".join(sentences[:2]) + "."
+
+    return greeting if len(greeting) < 300 else greeting[:297] + "..."
 
 
 def build_greeting_with_llm(

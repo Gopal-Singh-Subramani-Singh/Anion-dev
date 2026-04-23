@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-assistant/prompt_builder.py — Phase B: Shared Enriched Prompt Builder
+assistant/prompt_builder.py — Phase C: Shared Enriched Prompt Builder
 
 Single prompt-construction layer that injects current context, memory,
 and retrieved knowledge into all assistant-facing LLM calls.
@@ -8,6 +8,8 @@ and retrieved knowledge into all assistant-facing LLM calls.
 Phase A: Basic context, memory, retrieval injection.
 Phase B: Live awareness signals — active window, session duration,
          idle state, CPU/RAM, time-of-day.
+Phase C: Cross-session memory — last session summary, relevant memories,
+         behavioral patterns.
 
 All assistant entry points (conversation, greeting, suggestion, nudge,
 plan_explanation) route through build_enriched_prompt().
@@ -24,6 +26,7 @@ MAX_PROMPT_CHARS = 6000
 MAX_CONTEXT_BLOCK_CHARS = 1800
 MAX_MEMORY_BLOCK_CHARS = 1200
 MAX_RETRIEVAL_BLOCK_CHARS = 800
+MAX_CONTINUITY_BLOCK_CHARS = 600
 
 
 def build_enriched_prompt(
@@ -33,6 +36,7 @@ def build_enriched_prompt(
     mode: str = "conversation",
     retrieved_memories: Optional[List[Dict]] = None,
     plan_data: Optional[Dict] = None,
+    continuity_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, str]:
     """Build a structured prompt for the LLM.
 
@@ -43,6 +47,7 @@ def build_enriched_prompt(
         mode: One of 'conversation', 'greeting', 'suggestion', 'nudge', 'plan_explanation'
         retrieved_memories: RAG-retrieved memory items (from retrieval.py)
         plan_data: Structured plan data (for plan_explanation mode)
+        continuity_context: Phase C cross-session memory (last_session_summary, patterns)
 
     Returns:
         Dict with 'system_prompt' and 'user_prompt' keys ready for LLM call.
@@ -60,18 +65,24 @@ def build_enriched_prompt(
     if mem_block:
         blocks.append(mem_block)
 
-    # 3. Retrieved memories block — semantically relevant past knowledge
+    # 3. Phase C: Continuity block — cross-session memory + patterns
+    if continuity_context:
+        cont_block = _format_continuity_block(continuity_context)
+        if cont_block:
+            blocks.append(cont_block)
+
+    # 4. Retrieved memories block — semantically relevant past knowledge
     if retrieved_memories:
         ret_block = _format_retrieval_block(retrieved_memories)
         if ret_block:
             blocks.append(ret_block)
 
-    # 4. Mode-specific behavioral hints
+    # 5. Mode-specific behavioral hints
     hint_block = _format_mode_hints(mode, plan_data)
     if hint_block:
         blocks.append(hint_block)
 
-    # 5. User request
+    # 6. User request
     user_block = _format_user_block(user_input, mode)
 
     # Assemble final user prompt
@@ -263,6 +274,47 @@ def _format_retrieval_block(retrieved: List[Dict]) -> str:
 
     block = "Relevant memory:\n" + "\n".join(f"- {l}" for l in lines)
     return block[:MAX_RETRIEVAL_BLOCK_CHARS]
+
+
+def _format_continuity_block(continuity_context: Dict[str, Any]) -> str:
+    """Phase C: Format cross-session memory into a clean prompt block.
+
+    Includes:
+      - Last session summary (condensed)
+      - Relevant retrieved memories
+      - Behavioral patterns (max 3)
+    """
+    if not continuity_context:
+        return ""
+
+    lines = []
+
+    # Last session summary
+    last_summary = continuity_context.get("last_session_summary", "")
+    if last_summary:
+        # Take first 2 bullet points
+        bullets = [l.strip() for l in last_summary.split("\n") if l.strip()][:2]
+        condensed = "; ".join(b.lstrip("•- ").strip() for b in bullets)
+        lines.append(f"Last session: {_truncate(condensed, 200)}")
+
+    # Relevant memories (from retrieval)
+    memories = continuity_context.get("relevant_memories", [])
+    for m in memories[:3]:
+        text = m.get("text", "")
+        kind = m.get("kind", "")
+        if text and kind != "session_summary":  # avoid duplication
+            lines.append(f"Relevant: {_truncate(text, 120)}")
+
+    # Behavioral patterns
+    patterns = continuity_context.get("patterns", [])
+    for p in patterns[:3]:
+        lines.append(_truncate(p, 120))
+
+    if not lines:
+        return ""
+
+    block = "Memory:\n" + "\n".join(f"- {l}" for l in lines[:5])
+    return block[:MAX_CONTINUITY_BLOCK_CHARS]
 
 
 def _format_mode_hints(mode: str, plan_data: Optional[Dict] = None) -> str:

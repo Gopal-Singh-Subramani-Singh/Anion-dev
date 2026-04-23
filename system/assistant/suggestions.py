@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-assistant/suggestions.py — Phase B: Suggestion Chip Logic
+assistant/suggestions.py — Phase C: Suggestion Chip Logic
 
 Phase A suggestions:
   - Resume work from last session
@@ -13,6 +13,11 @@ Phase B suggestions (using real awareness signals):
   - Time-of-day aware suggestion
   - Idle recovery suggestion
   - Session milestone suggestion
+
+Phase C suggestions (using cross-session memory):
+  - Continue unfinished work
+  - Revisit important file from last session
+  - Review yesterday's changes
 """
 
 import logging
@@ -54,6 +59,10 @@ class SuggestionEngine:
             self._active_file_suggest,
             self._time_of_day_suggest,
             self._session_milestone,
+            # Phase C: memory-driven suggestion generators
+            self._continue_unfinished,
+            self._revisit_file_from_memory,
+            self._review_changes,
         ]:
             c = fn(context, memory, retrieved)
             if c and c.confidence >= MIN_CONFIDENCE and c.label not in self._dismissed:
@@ -194,5 +203,76 @@ class SuggestionEngine:
                 f"You've been working for {hours} hour{'s' if hours > 1 else ''}. Want a session summary?",
                 0.53,
                 "session_milestone",
+            )
+        return None
+
+    # ── Phase C suggestion generators (cross-session memory) ──
+
+    def _continue_unfinished(self, ctx, mem, ret) -> Optional[SuggestionChip]:
+        """Suggest continuing unfinished work from last session."""
+        continuity = mem.get("continuity_context") or {}
+        last_summary = continuity.get("last_session_summary", "")
+        if not last_summary:
+            return None
+
+        # Look for unfinished work signals
+        for line in last_summary.split("\n"):
+            lower = line.lower()
+            if any(w in lower for w in ["unfinish", "error", "not finish", "did not", "failing"]):
+                work = line.strip().lstrip("•- ").strip()
+                if work:
+                    return SuggestionChip(
+                        "Continue unfinished work",
+                        "prefill",
+                        f"Last session had unfinished work: {work}. Want to continue?",
+                        0.78,
+                        "continuity_unfinished",
+                    )
+        return None
+
+    def _revisit_file_from_memory(self, ctx, mem, ret) -> Optional[SuggestionChip]:
+        """Suggest revisiting a file that was important in last session."""
+        continuity = mem.get("continuity_context") or {}
+        patterns = continuity.get("patterns", [])
+        if not patterns:
+            return None
+
+        for p in patterns:
+            if "edits" in p.lower() or "frequently" in p.lower():
+                # Extract file name from pattern text
+                import re
+                match = re.search(r"`([^`]+)`", p)
+                if match:
+                    filename = match.group(1)
+                    return SuggestionChip(
+                        f"Revisit {filename}",
+                        "prefill",
+                        f"You've been frequently editing {filename}. Want to open it?",
+                        0.65,
+                        "continuity_revisit",
+                    )
+        return None
+
+    def _review_changes(self, ctx, mem, ret) -> Optional[SuggestionChip]:
+        """Suggest reviewing changes from the last session."""
+        continuity = mem.get("continuity_context") or {}
+        last_summary = continuity.get("last_session_summary", "")
+        if not last_summary:
+            return None
+
+        ws = ctx.get("workspace") or ""
+        session_min = ctx.get("session_duration_minutes", 0)
+
+        # Only suggest at session start (first 5 minutes)
+        if session_min > 5:
+            return None
+
+        if ws:
+            return SuggestionChip(
+                "Review last session",
+                "prefill",
+                f"Review what happened in {ws} during the last session.",
+                0.58,
+                "continuity_review",
             )
         return None

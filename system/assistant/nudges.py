@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """
-assistant/nudges.py — Phase B: Proactive Nudge Engine
-
-Lightweight proactive behavior layer that emits assistant messages
-without the user explicitly asking. Reads existing event/context data.
+assistant/nudges.py — Phase C: Proactive Nudge Engine
 
 Phase A nudge types (4):
-1. Long session — active session > 2 hours
-2. Repeated file access — same file touched 5+ times recently
-3. Time-of-day workspace pattern — suggest workspace based on usage history
-4. Idle too long — idle > 20 minutes during active session
+1. Long session
+2. Repeated file access
+3. Time-of-day workspace pattern
+4. Idle too long
 
-Phase B nudge types (3 new, using real system signals):
-5. High CPU spike — CPU > 85% sustained
-6. Long idle recovery — welcome back after extended idle
-7. Rapid window switching — user switching windows frequently
+Phase B nudge types (3, real system signals):
+5. High CPU spike
+6. Long idle recovery
+7. Rapid window switching
+
+Phase C nudge types (2, cross-session memory):
+8. Stuck file — returning to a file that had errors last session
+9. Similar work — detecting you're doing similar work to a past session
 
 Cooldown: minimum 30 minutes between same nudge type.
 Only one nudge active at a time.
@@ -113,6 +114,8 @@ class NudgeEngine:
             self._check_cpu_spike(context, now) or
             self._check_idle_recovery(context, now) or
             self._check_rapid_switching(context, now) or
+            self._check_stuck_file(context, now) or
+            self._check_similar_work(context, now) or
             self._check_idle_timeout(context, now) or
             self._check_long_session(context, now) or
             self._check_repeated_file(context, now) or
@@ -322,6 +325,70 @@ class NudgeEngine:
             timestamp=now,
             metadata={"switch_count": switch_count},
         )
+
+    # ── Phase C nudge checks (cross-session memory) ──
+
+    def _check_stuck_file(self, ctx: Dict, now: float) -> Optional[NudgeEvent]:
+        """Trigger when user is working on a file that had errors last session."""
+        if not self._can_fire("stuck_file", now):
+            return None
+
+        continuity = ctx.get("continuity_context") or {}
+        last_summary = continuity.get("last_session_summary", "")
+        if not last_summary:
+            return None
+
+        # Check if last session had errors
+        has_errors = any(
+            w in last_summary.lower()
+            for w in ["error", "failing", "unfinish", "stuck"]
+        )
+        if not has_errors:
+            return None
+
+        # Check if user is returning to the same file
+        most_returned = ctx.get("most_returned_file", "")
+        if not most_returned:
+            return None
+
+        short = most_returned.rsplit("/", 1)[-1] if "/" in most_returned else most_returned
+        if short.lower() in last_summary.lower():
+            return NudgeEvent(
+                nudge_type="stuck_file",
+                text=f"You were stuck on `{short}` yesterday. Want a fresh look or different approach?",
+                confidence=0.72,
+                timestamp=now,
+                context_ref=most_returned,
+                metadata={"file": most_returned},
+            )
+        return None
+
+    def _check_similar_work(self, ctx: Dict, now: float) -> Optional[NudgeEvent]:
+        """Trigger when current work looks similar to a past session."""
+        if not self._can_fire("similar_work", now):
+            return None
+
+        continuity = ctx.get("continuity_context") or {}
+        memories = continuity.get("relevant_memories", [])
+        if not memories:
+            return None
+
+        # Check for high-similarity retrieved memories
+        for m in memories[:3]:
+            sim = m.get("similarity", 0)
+            text = m.get("text", "")
+            kind = m.get("kind", "")
+            if sim > 0.8 and kind == "session_summary" and text:
+                first_line = text.split("\n")[0].strip().lstrip("•- ").strip()
+                if first_line:
+                    return NudgeEvent(
+                        nudge_type="similar_work",
+                        text=f"This looks similar to what you worked on earlier: {first_line.rstrip('.')}.",
+                        confidence=0.6,
+                        timestamp=now,
+                        metadata={"similarity": sim},
+                    )
+        return None
 
     # ── Internals ──
 

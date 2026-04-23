@@ -212,8 +212,9 @@ class AwarenessEngine:
         engine.stop()
     """
 
-    def __init__(self, event_logger=None):
+    def __init__(self, event_logger=None, on_session_reset=None):
         self._logger = event_logger
+        self._on_session_reset = on_session_reset
         self._stop = threading.Event()
         self._lock = threading.RLock()
 
@@ -322,11 +323,19 @@ class AwarenessEngine:
             "session_active": not snap.idle_state,
         }
 
-    def reset_session(self) -> None:
+    def reset_session(self, reason: str = "manual_or_idle") -> None:
         """Reset session timer (called on long idle recovery or reboot)."""
+        # Phase C: Trigger callback before resetting so we can capture the ending session
+        if self._on_session_reset:
+            try:
+                self._on_session_reset(reason)
+            except Exception as e:
+                import logging
+                logging.getLogger("anion-awareness").error(f"Session reset callback failed: {e}")
+
         with self._lock:
             self._session_start = time.time()
-        self._emit_event("session_reset", {"reason": "manual_or_idle"})
+        self._emit_event("session_reset", {"reason": reason})
 
     # ── Private: Event emission ──
 
@@ -421,7 +430,7 @@ class AwarenessEngine:
                     # Check for session reset on very long idle
                     if idle_seconds >= LONG_IDLE_THRESHOLD_SECONDS and not self._was_idle:
                         self._was_idle = True
-                        self.reset_session()
+                        self.reset_session(reason="suspend_gap")
                     elif idle_seconds < LONG_IDLE_THRESHOLD_SECONDS:
                         self._was_idle = False
 
@@ -531,7 +540,7 @@ class AwarenessEngine:
             self._emit_event("suspend_resume_detected", {
                 "gap_seconds": round(gap, 1),
             })
-            self.reset_session()
+            self.reset_session(reason="long_idle_recovery")
 
     def refresh_recent_files(self) -> None:
         """Pull recent file events from the event log."""
