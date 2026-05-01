@@ -67,6 +67,24 @@ except ImportError:
     HAS_DBUS_BRIDGE = False
     DBusBridge = None
 
+# Phase E: Ambient Presence formatting helpers
+try:
+    from assistant.presence_formatter import (
+        format_session_duration,
+        format_focus_context,
+        format_workspace_label,
+        format_nudge_preview,
+        format_anion_status,
+    )
+    HAS_PRESENCE_FMT = True
+except ImportError:
+    HAS_PRESENCE_FMT = False
+    def format_session_duration(m): return f"{int(m)}m"
+    def format_focus_context(c, max_len=28): return (c or "")[:max_len]
+    def format_workspace_label(n, max_len=18): return (n or "default")[:max_len]
+    def format_nudge_preview(t, max_len=48): return (t or "")[:max_len]
+    def format_anion_status(**kw): return "available"
+
 
 # -----------------------------
 # Utilities
@@ -1444,6 +1462,9 @@ class AnionBackend(QObject):
     assistantGreetingChanged = Signal()
     assistantSuggestionChipChanged = Signal()
     assistantNudgeReceived = Signal(str)
+    # Phase E: Ambient Presence Layer signals
+    ambientPresenceChanged = Signal()
+    ambientNudgeChanged = Signal()
 
 
     def __init__(self, sock_path: str = DEFAULT_SOCK) -> None:
@@ -1516,6 +1537,17 @@ class AnionBackend(QObject):
         self._presence_engine = PresenceEngine(
             event_callback=self._on_presence_event,
         ) if HAS_PRESENCE else None
+
+        # ── Phase E: Ambient Presence Layer state ──
+        self._session_start_time = time.monotonic()
+        self._ambient_workspace_label = "default"
+        self._ambient_focus_context = "Desktop"
+        self._ambient_session_duration = "just now"
+        self._ambient_anion_status = "available"
+        self._ambient_has_nudge = False
+        self._ambient_nudge_preview = ""
+        self._ambient_is_thinking = False
+        self._ambient_last_attention_ts = 0.0
 
         # ── Phase 10: Triage model ──
         self._triage_model = TriageItemModel()
@@ -1595,6 +1627,14 @@ class AnionBackend(QObject):
             self._presence_focus_timer.timeout.connect(self._presence_sync_focus)
             self._presence_focus_timer.start()
             self._last_behavior_focus_state = "active"  # default: non-suppressed
+
+        # Phase E: Ambient presence aggregation timer (every 10s, lightweight)
+        self._ambient_timer = QTimer(self)
+        self._ambient_timer.setInterval(10000)
+        self._ambient_timer.timeout.connect(self._refresh_ambient_presence)
+        self._ambient_timer.start()
+        # Initial ambient refresh after 2s
+        QTimer.singleShot(2000, self._refresh_ambient_presence)
         # ---- System monitor ----
         self._cpu_series = deque(maxlen=60)
         self._ram_series = deque(maxlen=60)
@@ -1740,6 +1780,126 @@ class AnionBackend(QObject):
             self._presence_engine.record_interaction("click")
         # Switch to assistant tab
         self.setActiveTab(6)
+
+    # ══════════════════════════════════════════════════════════════
+    # Phase E: Ambient Presence Layer — Properties & Logic
+    # ══════════════════════════════════════════════════════════════
+
+    @Property(str, notify=ambientPresenceChanged)
+    def ambientAnionStatus(self) -> str:
+        return self._ambient_anion_status
+
+    @Property(str, notify=ambientPresenceChanged)
+    def ambientWorkspaceLabel(self) -> str:
+        return self._ambient_workspace_label
+
+    @Property(str, notify=ambientPresenceChanged)
+    def ambientSessionDuration(self) -> str:
+        return self._ambient_session_duration
+
+    @Property(str, notify=ambientPresenceChanged)
+    def ambientFocusContext(self) -> str:
+        return self._ambient_focus_context
+
+    @Property(bool, notify=ambientNudgeChanged)
+    def ambientHasNudge(self) -> bool:
+        return self._ambient_has_nudge
+
+    @Property(str, notify=ambientNudgeChanged)
+    def ambientNudgePreview(self) -> str:
+        return self._ambient_nudge_preview
+
+    @Property(bool, notify=ambientPresenceChanged)
+    def ambientIsThinking(self) -> bool:
+        return self._ambient_is_thinking
+
+    @Property(str, notify=ambientPresenceChanged)
+    def ambientPresenceColor(self) -> str:
+        """Accent color for the ambient bar status dot."""
+        if self._presence_engine:
+            return self._presence_engine.visual.accent_color
+        return "#4a8cff"
+
+    def _refresh_ambient_presence(self) -> None:
+        """Lightweight periodic aggregation of ambient presence state.
+
+        Pulls from existing cached data only — no new daemon calls.
+        Event-driven updates happen via _on_ambient_nudge / _on_ambient_thinking.
+        """
+        changed = False
+
+        # 1. Session duration
+        elapsed_min = (time.monotonic() - self._session_start_time) / 60.0
+        new_dur = format_session_duration(elapsed_min)
+        if new_dur != self._ambient_session_duration:
+            self._ambient_session_duration = new_dur
+            changed = True
+
+        # 2. Focus context — reuse existing active window context
+        new_focus = format_focus_context(self._active_window_context)
+        if new_focus != self._ambient_focus_context:
+            self._ambient_focus_context = new_focus
+            changed = True
+
+        # 3. Workspace label — reuse existing cached workspace name
+        ws_name = self._active_workspace_name or ""
+        new_ws = format_workspace_label(ws_name)
+        if new_ws != self._ambient_workspace_label:
+            self._ambient_workspace_label = new_ws
+            changed = True
+
+        # 4. Anion status
+        pe = self._presence_engine
+        new_status = format_anion_status(
+            is_thinking=self._ambient_is_thinking,
+            has_nudge=self._ambient_has_nudge,
+            is_degraded=(pe.degraded if pe else False),
+            presence_state=(pe.state.value if pe else "idle"),
+        )
+        if new_status != self._ambient_anion_status:
+            self._ambient_anion_status = new_status
+            changed = True
+
+        # 5. Nudge state — check from nudge engine
+        has_nudge = False
+        nudge_text = ""
+        if self._nudge_engine and self._nudge_engine.active_nudge:
+            has_nudge = True
+            nudge_text = format_nudge_preview(
+                self._nudge_engine.active_nudge.text
+            )
+        if has_nudge != self._ambient_has_nudge or nudge_text != self._ambient_nudge_preview:
+            self._ambient_has_nudge = has_nudge
+            self._ambient_nudge_preview = nudge_text
+            self.ambientNudgeChanged.emit()
+
+        if changed:
+            self.ambientPresenceChanged.emit()
+
+    @Slot()
+    def ambientBarClicked(self) -> None:
+        """Handle click on the ambient presence bar — open full assistant."""
+        self._log_ui_event("ambient.bar_clicked", {})
+        if self._presence_engine:
+            self._presence_engine.record_interaction("ambient_bar_click")
+        # Clear nudge indicator
+        if self._ambient_has_nudge:
+            self._ambient_has_nudge = False
+            self._ambient_nudge_preview = ""
+            self.ambientNudgeChanged.emit()
+        # Open assistant
+        self.openAssistantChat()
+        self.setActiveTab(6)
+
+    @Slot()
+    def dismissAmbientNudge(self) -> None:
+        """Dismiss the ambient nudge indicator without opening assistant."""
+        if self._nudge_engine:
+            self._nudge_engine.dismiss_nudge()
+        self._ambient_has_nudge = False
+        self._ambient_nudge_preview = ""
+        self.ambientNudgeChanged.emit()
+        self._log_ui_event("ambient.nudge_dismissed", {})
 
     # ── Phase 5: Transparency Layer ──
 
@@ -3471,6 +3631,9 @@ class AnionBackend(QObject):
         # Phase 13: Presence → thinking on intent processing
         if self._presence_engine:
             self._presence_engine.on_llm_processing()
+        # Phase E: Ambient bar → thinking
+        self._ambient_is_thinking = True
+        self.ambientPresenceChanged.emit()
         # Log safe telemetry (just length, not raw query)
         self._log_ui_event("ui.intent_submitted", {"query_len": len(t)})
 
@@ -4641,6 +4804,9 @@ class AnionBackend(QObject):
         # Phase 13: Presence → thinking while assistant processes
         if self._presence_engine:
             self._presence_engine.on_llm_processing()
+        # Phase E: Ambient bar → thinking
+        self._ambient_is_thinking = True
+        self.ambientPresenceChanged.emit()
 
         def fn():
             t0 = time.time()
@@ -4703,6 +4869,10 @@ class AnionBackend(QObject):
                     plan_lines.append(f"plan_id: {plan_id}")
 
                 self._assistant_pending_plan_id = plan_id
+                
+                # Phase G: Capture the full plan dictionary for interception
+                self._assistant_pending_plan_data = plan
+
                 self.assistantPendingPlanChanged.emit()
                 self._assistant_session.push_action(goal, plan_id=plan_id, confidence=float(plan.get("confidence") or 0.0))
                 self._assistant_append_message(
@@ -4756,6 +4926,9 @@ class AnionBackend(QObject):
             # Phase 13: Presence → idle after assistant response completes
             if self._presence_engine:
                 self._presence_engine.on_execution_completed()
+            # Phase E: Ambient bar → not thinking
+            self._ambient_is_thinking = False
+            self.ambientPresenceChanged.emit()
 
         def err(msg_err: str):
             self._assistant_append_message(
@@ -4772,6 +4945,9 @@ class AnionBackend(QObject):
             # Phase 13: Presence → needs_attention on assistant error
             if self._presence_engine:
                 self._presence_engine.on_execution_failed()
+            # Phase E: Ambient bar → not thinking
+            self._ambient_is_thinking = False
+            self.ambientPresenceChanged.emit()
 
         self._start_worker(fn, done, err)
 
@@ -4786,6 +4962,12 @@ class AnionBackend(QObject):
         if self._presence_engine:
             self._presence_engine.on_execution_started()
         def fn():
+            # Phase G Interception: Check if this is an environment plan
+            plan_data = getattr(self, "_assistant_pending_plan_data", {})
+            if plan_data and plan_data.get("intent_class") == "environment":
+                return True # Environment plans are approved locally when executed
+            
+            # Normal plan
             return self._dbus_bridge.approve_plan(pid)
 
         def done(ok: bool):
@@ -4822,6 +5004,29 @@ class AnionBackend(QObject):
         if self._presence_engine:
             self._presence_engine.on_execution_started()
         def fn():
+            # Phase G Interception: Execute desktop environment plans locally
+            plan_data = getattr(self, "_assistant_pending_plan_data", {})
+            if plan_data and (plan_data.get("intent_class") == "environment" or "env_" in pid or any(s.get("action_type") for s in plan_data.get("steps", []))):
+                try:
+                    from anion_desktop import WindowManager
+                    from anion_desktop_actions import DesktopActionExecutor
+                    wm = WindowManager()
+                    executor = DesktopActionExecutor(wm=wm)
+                    
+                    # Create and approve a temporary plan in the executor
+                    p = executor.create_plan(
+                        intent=plan_data.get("intent", "Environment Action"),
+                        description=plan_data.get("description", ""),
+                        steps=plan_data.get("steps", [])
+                    )
+                    executor.approve_plan(p.plan_id)
+                    results = executor.execute_plan(p.plan_id)
+                    
+                    return all(r.success for r in results) if results else False
+                except Exception as e:
+                    print(f"Environment Execution failed: {e}")
+                    return False
+
             return self._dbus_bridge.execute_plan(pid)
 
         def done(ok: bool):
@@ -4996,6 +5201,13 @@ class AnionBackend(QObject):
                 "text": nudge.text,
                 "confidence": nudge.confidence,
             })
+            # Phase E: Surface nudge in ambient bar
+            self._ambient_has_nudge = True
+            self._ambient_nudge_preview = format_nudge_preview(nudge.text)
+            self.ambientNudgeChanged.emit()
+            # Update status to reflect nudge
+            self._ambient_anion_status = "has nudge"
+            self.ambientPresenceChanged.emit()
         except Exception:
             pass
 

@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
 """
-anion_assistant.py — Anion OS Phase 12: Conversational Assistant Layer
+anion_assistant.py — Anion OS Phase F: Deep Intelligence Loop
 
-Provides a conversational interface grounded in system state without
-allowing direct execution of actions from LLM output. Routes commands
-to Phase 9 intent engine and queries to semantic grounding.
+Provides a conversational interface grounded in system state.
+All requests route through the canonical Phase F request pipeline:
+  classify → deterministic route → grounded handler → LLM fallback
+
+Phase F additions:
+  - Unified request router for all UI surfaces
+  - Deterministic grounded handlers for system-state queries
+  - Insight synthesis from combined signals
+  - Meta transparency (why did you say that)
+  - Behavior timing / interruption control
+  - Grounded fallback policy
 """
 
 import json
@@ -26,6 +34,14 @@ from assistant.greeting import build_session_greeting, build_greeting_with_llm
 from assistant.plan_formatter import format_plan_conversational
 from assistant.retrieval import MemoryRetrieval
 from assistant.streaming import StreamingSession, StreamEvent
+
+# Phase F imports
+from assistant.request_router import RequestRouter, classify_request, RequestClass
+from assistant.grounded_handlers import GroundedHandlers
+from assistant.response_composer import compose_grounded_response
+from assistant.insights import InsightEngine
+from assistant.interruption import InterruptionTimer
+from assistant.meta_explain import MetaExplainer
 
 QUERY_COMMAND = "command"
 QUERY_QUERY = "query"
@@ -200,6 +216,33 @@ class AnionAssistantService:
         # Phase A: Active streaming session
         self._streaming_session: Optional[StreamingSession] = None
 
+        # Phase F: Initialize intelligence loop components
+        self._insight_engine = InsightEngine(event_logger=self.event_logger)
+        self._interruption_timer = InterruptionTimer(event_logger=self.event_logger)
+        self._grounded_handlers = GroundedHandlers(
+            event_logger=self.event_logger,
+        )
+        self._meta_explainer = MetaExplainer(
+            insight_engine=self._insight_engine,
+            continuity_engine=None,
+            event_logger=self.event_logger,
+        )
+        # Phase G: Initialize Desktop Action Layer
+        from anion_desktop import WindowManager
+        from anion_desktop_actions import DesktopActionExecutor
+        self._wm = WindowManager()
+        self._desktop_executor = DesktopActionExecutor(wm=self._wm, event_logger=self.event_logger)
+
+        self._request_router = RequestRouter(
+            grounded_handlers=self._grounded_handlers,
+            response_composer=None,
+            insight_engine=self._insight_engine,
+            meta_explainer=self._meta_explainer,
+            interruption_controller=self._interruption_timer,
+            event_logger=self.event_logger,
+            desktop_action_executor=self._desktop_executor,  # Phase G
+        )
+
     def _fetch_grounding_context(self, query: str) -> str:
         """Fetch data from Memory, Context, Workspace, and Search."""
         context_parts = []
@@ -277,26 +320,73 @@ Respond with ONLY the category name (command, query, or hybrid)."""
         return "query"
 
     def Chat(self, message: str) -> str:
-        """Process a chat message from the user."""
+        """Process a chat message — Phase F canonical pipeline.
+
+        All requests route through:
+          1. Phase F request router (classify + deterministic grounding)
+          2. Semantic interception (existing)
+          3. Intent/plan path (existing)
+          4. LLM enriched prompt (fallback)
+        """
         start_time = time.time()
         msg_id = str(uuid.uuid4())
-        
+
         if self.event_logger:
             self.event_logger.log_event("system", "assistant.query_received", {"message_id": msg_id, "length": len(message)})
             self.event_logger.log_event("system", "assistant.message_received", {"role": "user", "content": message})
-        
+
         with self.lock:
             self.history.append({"role": "user", "content": message, "id": msg_id})
 
-        # 1. Classify
+        # Phase F: Signal user input for interruption timing
+        self._interruption_timer.on_user_input()
+
+        # ── Phase F: Canonical request routing ──
+        context_data = self._build_context_dict()
+        memory_data = self._build_memory_dict(message)
+        continuity_ctx = self._build_continuity_context()
+
+        routed = self._request_router.route(
+            message=message,
+            context=context_data,
+            memory=memory_data,
+            continuity_context=continuity_ctx,
+            gateway=self.gateway,
+        )
+
+        # If deterministic handler answered, return immediately
+        if not routed.get("needs_llm", True) and routed.get("content"):
+            route_meta = routed.get("meta", {})
+            result_payload = {
+                "id": msg_id,
+                "role": "assistant",
+                "content": routed["content"],
+                "explanation": "",
+                "suggestions": [],
+                "plan": None,
+                "type": route_meta.get("request_class", "query"),
+                "route": route_meta,
+            }
+            # Attach insight preview if available
+            if routed.get("insight"):
+                result_payload["insight"] = routed["insight"].to_dict() if hasattr(routed["insight"], "to_dict") else {}
+
+            self._finalize_response(result_payload, msg_id, start_time)
+            result_str = json.dumps(result_payload)
+            GLib.idle_add(self.MessageReceived, result_str)
+            return result_str
+
+        # ── Existing paths for non-deterministic requests ──
+
+        # 1. Classify via existing method
         msg_type = self._classify_intent(message)
-        
-        # Part 5 & 6: Semantic Query Interception
+
+        # Semantic Query Interception
         lq = message.lower()
-        is_semantic = any(kw in lq for kw in ("related files", "similar to", "belongs to", "what files", "show related"))
-        
+        is_semantic = any(kw in lq for kw in ("related files", "similar to", "belongs to", "show related"))
+
         plan_data = None
-        
+
         if is_semantic:
             semantic_results = []
             context_target = None
@@ -307,7 +397,6 @@ Respond with ONLY the category name (command, query, or hybrid)."""
                     context_target = json.loads(ws_json).get("id")
             except Exception:
                 pass
-                
             if context_target:
                 try:
                     sem_srv = self.bus.get("org.anion.v1.Semantic")
@@ -315,30 +404,19 @@ Respond with ONLY the category name (command, query, or hybrid)."""
                     semantic_results = json.loads(sem_res_str)
                 except Exception:
                     pass
-
             if self.event_logger:
                 self.event_logger.log_event("system", "semantic.assistant_query_executed", {
-                    "query": message,
-                    "resolved_context": str(context_target),
+                    "query": message, "resolved_context": str(context_target),
                     "result_count": len(semantic_results),
                     "latency_ms": int((time.time() - start_time) * 1000)
                 })
-
             if msg_type in ("command", "hybrid") or "open" in lq:
                 msg_type = "hybrid"
-
             if not semantic_results:
-                payload = {
-                    "id": str(uuid.uuid4()),
-                    "role": "assistant",
-                    "content": "I don't have enough context.",
-                    "explanation": "",
-                    "suggestions": [],
-                    "plan": None,
-                    "type": msg_type
-                }
+                payload = {"id": str(uuid.uuid4()), "role": "assistant",
+                           "content": "I don't have enough context.",
+                           "explanation": "", "suggestions": [], "plan": None, "type": msg_type}
                 return json.dumps(payload)
-                
             if msg_type in ("command", "hybrid") or "open" in lq:
                 msg_type = "hybrid"
                 plan_data = {
@@ -346,26 +424,16 @@ Respond with ONLY the category name (command, query, or hybrid)."""
                     "intent_class": "filesystem",
                     "steps": [{"tool": "system.run_safe_command", "args": {"command": f"xdg-open {r['path']}"}} for r in semantic_results if "path" in r]
                 }
-                
             files_list = "\n".join([f"- {r.get('path', '')}" for r in semantic_results])
             result_payload = {
-                "id": str(uuid.uuid4()),
-                "role": "assistant",
+                "id": str(uuid.uuid4()), "role": "assistant",
                 "content": f"Here are the related files:\n{files_list}",
                 "explanation": "Retrieved from Semantic UX engine based on current context.",
-                "suggestions": [],
-                "plan": plan_data,
-                "type": msg_type
+                "suggestions": [], "plan": plan_data, "type": msg_type
             }
-            if self.event_logger:
-                self.event_logger.log_event("system", "assistant.query_validated", {
-                    "query": message,
-                    "classified_as": msg_type,
-                    "latency_ms": int((time.time() - start_time) * 1000)
-                })
             return json.dumps(result_payload)
-        
-        # 2. Handle non-semantic commands via Intent Engine
+
+        # 2. Handle commands via Intent Engine
         if msg_type in ("command", "hybrid"):
             try:
                 intent_srv = self.bus.get("org.anion.v1.Intent")
@@ -375,10 +443,8 @@ Respond with ONLY the category name (command, query, or hybrid)."""
             except Exception as e:
                 logger.error(f"Failed to create plan: {e}")
 
-        # Phase A: Check cache first
-        cache_fp = AssistantCache.context_fingerprint(
-            workspace=self._get_workspace_name(),
-        )
+        # Check cache
+        cache_fp = AssistantCache.context_fingerprint(workspace=self._get_workspace_name())
         cached = self._cache.get(message, "conversation", cache_fp)
         if cached:
             result_payload = json.loads(cached)
@@ -387,11 +453,7 @@ Respond with ONLY the category name (command, query, or hybrid)."""
             GLib.idle_add(self.MessageReceived, result_str)
             return result_str
 
-        # 3. Phase A: Build enriched prompt via shared builder
-        context_data = self._build_context_dict()
-        memory_data = self._build_memory_dict(message)
-
-        # Phase A: Retrieve relevant memories
+        # 3. Build enriched prompt via shared builder
         retrieved = []
         try:
             ret_ctx = self._retrieval.build_retrieval_context(message, context_data)
@@ -400,70 +462,70 @@ Respond with ONLY the category name (command, query, or hybrid)."""
             pass
 
         prompt_parts = build_enriched_prompt(
-            user_input=message,
-            context=context_data,
-            memory=memory_data,
-            mode="conversation",
-            retrieved_memories=retrieved,
-            plan_data=plan_data,
+            user_input=message, context=context_data, memory=memory_data,
+            mode="conversation", retrieved_memories=retrieved, plan_data=plan_data,
         )
 
         result_payload = {
-            "id": str(uuid.uuid4()),
-            "role": "assistant",
+            "id": msg_id, "role": "assistant",
             "content": "I don't have enough context.",
-            "explanation": "",
-            "suggestions": [],
-            "plan": plan_data,
-            "type": msg_type
+            "explanation": "", "suggestions": [], "plan": plan_data, "type": msg_type,
+            "route": routed.get("meta", {}),
         }
 
-        # Phase A: Format plan conversationally if present
         if plan_data:
             plan_data["human_text"] = format_plan_conversational(plan_data)
 
         if self.gateway:
             res = self.gateway.generate(
-                prompt=prompt_parts["user_prompt"],
-                model=DEFAULT_MODEL,
+                prompt=prompt_parts["user_prompt"], model=DEFAULT_MODEL,
                 system_prompt=prompt_parts["system_prompt"],
-                options={"temperature": 0.2},
-                timeout=15.0
+                options={"temperature": 0.2}, timeout=15.0
             )
-            
             if res.ok and not res.fallback_used:
-                content = res.output.strip()
-                result_payload["content"] = content
+                result_payload["content"] = res.output.strip()
             else:
                 if self.event_logger:
-                    self.event_logger.log_event("system", "assistant.response_failed", {"reason": res.error or res.fallback_reason})
+                    self.event_logger.log_event("system", "assistant.response_failed",
+                                                {"reason": res.error or res.fallback_reason})
 
-        latency_ms = int((time.time() - start_time) * 1000)
-        
-        with self.lock:
-            self.history.append({
-                "role": "assistant", 
-                "content": result_payload["content"], 
-                "id": result_payload["id"]
-            })
-            if len(self.history) > 20:
-                self.history = self.history[-20:]
+        self._finalize_response(result_payload, msg_id, start_time)
 
-        if self.event_logger:
-            self.event_logger.log_event("system", "assistant.response_generated", {
-                "message_id": result_payload["id"],
-                "type": msg_type,
-                "latency_ms": latency_ms,
-                "has_plan": bool(plan_data)
-            })
-            self.event_logger.log_event("system", "assistant.message_sent", {"role": "assistant", "content": result_payload["content"]})
-
-        # Phase A: Cache the response
         result_str = json.dumps(result_payload)
         self._cache.put(message, "conversation", result_str, cache_fp)
-
         GLib.idle_add(self.MessageReceived, result_str)
         return result_str
+
+    def _finalize_response(self, payload: Dict, msg_id: str, start_time: float) -> None:
+        """Phase F: Common response finalization — history, logging, timing."""
+        latency_ms = int((time.time() - start_time) * 1000)
+        with self.lock:
+            self.history.append({"role": "assistant", "content": payload["content"], "id": msg_id})
+            if len(self.history) > 20:
+                self.history = self.history[-20:]
+        if self.event_logger:
+            self.event_logger.log_event("system", "assistant.response_generated", {
+                "message_id": msg_id, "type": payload.get("type", ""),
+                "latency_ms": latency_ms, "has_plan": bool(payload.get("plan")),
+                "route": payload.get("route", {}),
+            })
+        self._interruption_timer.on_assistant_interaction()
+
+    def _build_continuity_context(self) -> Optional[Dict[str, Any]]:
+        """Phase F: Build continuity context from D-Bus or local continuity engine."""
+        try:
+            mem_srv = self.bus.get("org.anion.v1.Memory")
+            summary_json = mem_srv.GetRelevantFacts("session summary", 3)
+            if summary_json and summary_json != "[]":
+                facts = json.loads(summary_json)
+                return {
+                    "last_session_summary": facts[0].get("value_json", "") if facts else "",
+                    "relevant_memories": facts,
+                    "patterns": [],
+                }
+        except Exception:
+            pass
+        return None
 
     def GetHistory(self) -> str:
         with self.lock:
@@ -543,8 +605,12 @@ Respond with ONLY the category name (command, query, or hybrid)."""
     # Phase A: Helper methods for building context/memory dicts
 
     def _build_context_dict(self) -> Dict[str, Any]:
-        """Build context dict from D-Bus services."""
+        """Build context dict from D-Bus services and local Desktop State."""
         ctx: Dict[str, Any] = {}
+        
+        # Phase G: Inject real-time desktop state
+        if hasattr(self, '_wm'):
+            ctx["desktop"] = self._wm.get_context_dict()
         try:
             ws_srv = self.bus.get("org.anion.v1.Workspace")
             ws_json = ws_srv.GetActiveWorkspace()

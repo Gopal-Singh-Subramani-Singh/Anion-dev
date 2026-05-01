@@ -45,7 +45,8 @@ class SuggestionEngine:
         self._dismissed: set = set()
 
     def generate(self, context: Dict, memory: Dict,
-                 retrieved: Optional[List[Dict]] = None) -> Optional[SuggestionChip]:
+                 retrieved: Optional[List[Dict]] = None,
+                 insight=None) -> Optional[SuggestionChip]:
         now = time.time()
         if (now - self._last_time) < SUGGESTION_DEBOUNCE:
             return None
@@ -67,6 +68,20 @@ class SuggestionEngine:
             c = fn(context, memory, retrieved)
             if c and c.confidence >= MIN_CONFIDENCE and c.label not in self._dismissed:
                 candidates.append(c)
+
+        # Phase F: Insight-driven grounded suggestions
+        for fn in [
+            self._grounded_review_changes,
+            self._grounded_resume_debugging,
+            self._grounded_check_cpu,
+            self._grounded_compare_sessions,
+            self._grounded_workspace_summary,
+            self._grounded_focus_mode,  # Phase G
+        ]:
+            c = fn(context, memory, retrieved, insight)
+            if c and c.confidence >= MIN_CONFIDENCE and c.label not in self._dismissed:
+                candidates.append(c)
+
         if not candidates:
             return None
         best = max(candidates, key=lambda c: c.confidence)
@@ -274,5 +289,113 @@ class SuggestionEngine:
                 f"Review what happened in {ws} during the last session.",
                 0.58,
                 "continuity_review",
+            )
+        return None
+
+    # ── Phase F: Grounded insight-driven suggestion generators ──
+
+    def _grounded_review_changes(self, ctx, mem, ret, insight) -> Optional[SuggestionChip]:
+        """Suggest reviewing recent changes in a specific file."""
+        import os
+        most_returned = ctx.get("most_returned_file", "")
+        if not most_returned:
+            return None
+        short = os.path.basename(most_returned)
+        session_min = ctx.get("session_duration_minutes", 0)
+        if session_min < 10:
+            return None
+        return SuggestionChip(
+            f"Review recent changes in `{short}`",
+            "prefill",
+            f"Show me what changed in {most_returned} recently",
+            0.72,
+            "grounded_review",
+        )
+
+    def _grounded_resume_debugging(self, ctx, mem, ret, insight) -> Optional[SuggestionChip]:
+        """Suggest resuming debugging when insight detects stuck pattern."""
+        if not insight or not hasattr(insight, "kind"):
+            return None
+        if insight.kind != "stuck_debugging":
+            return None
+        import os
+        most_returned = ctx.get("most_returned_file", "")
+        short = os.path.basename(most_returned) if most_returned else "the file"
+        return SuggestionChip(
+            f"Resume unfinished debugging",
+            "prefill",
+            f"Help me debug `{short}` — I've been stuck on it",
+            0.82,
+            "grounded_debug_resume",
+        )
+
+    def _grounded_check_cpu(self, ctx, mem, ret, insight) -> Optional[SuggestionChip]:
+        """Suggest checking CPU usage when build pressure detected."""
+        cpu = ctx.get("cpu_percent", 0)
+        if not isinstance(cpu, (int, float)) or cpu < 70:
+            return None
+        return SuggestionChip(
+            "Check the process driving CPU usage",
+            "prefill",
+            "What's consuming CPU right now?",
+            0.68,
+            "grounded_cpu_check",
+        )
+
+    def _grounded_compare_sessions(self, ctx, mem, ret, insight) -> Optional[SuggestionChip]:
+        """Suggest comparing today's edits with last session."""
+        continuity = mem.get("continuity_context") or {}
+        last_summary = continuity.get("last_session_summary", "")
+        if not last_summary:
+            return None
+        session_min = ctx.get("session_duration_minutes", 0)
+        if session_min < 20:
+            return None
+        return SuggestionChip(
+            "Compare today's edits with last session",
+            "prefill",
+            "Compare what I've done today with my last session",
+            0.60,
+            "grounded_compare",
+        )
+
+    def _grounded_workspace_summary(self, ctx, mem, ret, insight) -> Optional[SuggestionChip]:
+        """Suggest summarizing workspace changes."""
+        ws = ctx.get("workspace") or ""
+        recent = ctx.get("recent_files") or []
+        if not ws or len(recent) < 3:
+            return None
+        session_min = ctx.get("session_duration_minutes", 0)
+        if session_min < 30:
+            return None
+        return SuggestionChip(
+            f"Summarize what changed in {ws}",
+            "prefill",
+            f"Summarize all changes in the {ws} workspace this session",
+            0.62,
+            "grounded_ws_summary",
+        )
+
+    # ── Phase G: Environment-driven suggestions ──
+
+    def _grounded_focus_mode(
+        self, ctx, mem, ret, insight,
+    ) -> Optional[SuggestionChip]:
+        """Suggest Focus Mode when high window count + context switching."""
+        desktop = ctx.get("desktop", {})
+        if not desktop or not desktop.get("desktop_available"):
+            return None
+
+        window_count = desktop.get("desktop_window_count", 0)
+        workspace_count = desktop.get("desktop_workspace_count", 0)
+        switch_count = ctx.get("window_switch_count", 0)
+
+        if window_count > 6 and workspace_count == 1 and switch_count > 5:
+            return SuggestionChip(
+                "Enter Focus Mode",
+                "command",
+                "enter focus mode",
+                0.85,
+                "grounded_layout",
             )
         return None
