@@ -156,7 +156,7 @@ QtObject {
     readonly property int headerHeight: 56
     readonly property int footerHeight: 38
     readonly property int topBarHeight: 80
-    readonly property int tabPillWidth: 130
+    readonly property int tabPillWidth: 110
     readonly property int tabPillHeight: 32
 
     // ══════════════════════════════════════

@@ -68,12 +68,60 @@ try:
 except ImportError:
     HAS_PHASE_HPP = False
 
+# Phase R imports
+try:
+    from assistant.activation import ActivationEngine
+    from assistant.validation import ValidationEngine
+    from assistant.policy_refinement import PolicyRefinementEngine
+    HAS_PHASE_R = True
+except ImportError:
+    HAS_PHASE_R = False
+
+# Phase S imports
+try:
+    from semantic_threads import SemanticThreadEngine
+    from semantic_time_views import TemporalViewEngine
+    from semantic_activation import SemanticActivationLayer
+    from semantic_thread_ux import SemanticThreadUX
+    from semantic_thread_audit import SemanticThreadAudit
+    HAS_PHASE_S = True
+except ImportError:
+    HAS_PHASE_S = False
+
 # Import presence engine
 try:
     from anion_presence import PresenceEngine, PresenceState
     HAS_PRESENCE = True
 except ImportError:
     HAS_PRESENCE = False
+
+# Phase K imports
+try:
+    from anion_deep_context import DeepContextEngine
+    from anion_resource_control import (
+        ResourceMonitor as ResourceMonitorK,
+        ResourcePolicyEngine,
+        CgroupController,
+        ActivePolicyTracker,
+    )
+    from anion_time_travel import TimeTravelEngine
+    from assistant.resource_policy import ResourcePolicyAssistant
+    from assistant.recovery_assistant import RecoveryAssistant
+    HAS_PHASE_K = True
+except ImportError:
+    HAS_PHASE_K = False
+
+# Phase UX-K+++ Brain Health imports
+try:
+    from anion_brain_health import (
+        get_brain_snapshot as _brain_snapshot,
+        get_subsystem_nodes as _brain_nodes,
+        get_recent_events as _brain_events,
+        check_subsystem as _brain_check,
+    )
+    HAS_BRAIN_HEALTH = True
+except ImportError:
+    HAS_BRAIN_HEALTH = False
 
 # ── Daemon RPC ──
 
@@ -149,6 +197,197 @@ class BridgeState:
             self.session_metrics = None
             self.wow_engine = None
             self.trust_guard = None
+
+        # Phase R engines
+        if HAS_PHASE_R:
+            self.activation_engine = ActivationEngine()
+            validation_path = os.path.expanduser("~/.anion/validation_state.json")
+            self.validation_engine = ValidationEngine(persist_path=validation_path)
+            self.refinement_engine = PolicyRefinementEngine()
+            self.validation_engine.record_session_start()
+        else:
+            self.activation_engine = None
+            self.validation_engine = None
+            self.refinement_engine = None
+
+        # Phase S engines
+        if HAS_PHASE_S:
+            try:
+                from anion_ct import EventLogger as _EL
+                _logger = _EL()
+                self.thread_engine = SemanticThreadEngine(
+                    _logger._conn, _logger._lock, _logger)
+                self.time_engine = TemporalViewEngine(
+                    thread_engine=self.thread_engine, event_logger=_logger)
+                self.semantic_activation = SemanticActivationLayer(
+                    thread_engine=self.thread_engine, time_engine=self.time_engine,
+                    event_logger=_logger)
+                self.thread_ux = SemanticThreadUX(
+                    activation_layer=self.semantic_activation,
+                    thread_engine=self.thread_engine)
+                self.thread_audit = SemanticThreadAudit(
+                    _logger._conn, _logger._lock, self.thread_engine)
+                # Note: run_thread_audit should be called periodically by the coordinator/tick
+            except Exception:
+                self.thread_engine = None
+                self.time_engine = None
+                self.semantic_activation = None
+                self.thread_ux = None
+                self.thread_audit = None
+        else:
+            self.thread_engine = None
+            self.time_engine = None
+            self.semantic_activation = None
+            self.thread_ux = None
+            self.thread_audit = None
+
+        # Phase K engines
+        if HAS_PHASE_K:
+            try:
+                from anion_ct import EventLogger as _ELK
+                _logk = _ELK()
+                from anion_deep_context import ensure_deep_context_tables
+                from anion_resource_control import ensure_resource_tables
+                from anion_time_travel import ensure_snapshot_tables
+                ensure_deep_context_tables(_logk)
+                ensure_resource_tables(_logk)
+                ensure_snapshot_tables(_logk)
+
+                self.deep_context_engine = DeepContextEngine(logger=_logk)
+                self.resource_monitor_k = ResourceMonitorK(logger=_logk)
+                self.resource_policy_engine = ResourcePolicyEngine(
+                    logger=_logk, monitor=self.resource_monitor_k)
+                self.cgroup_controller = CgroupController(logger=_logk)
+                self.policy_tracker = ActivePolicyTracker(logger=_logk)
+                self.time_travel_engine = TimeTravelEngine(logger=_logk)
+                self.resource_policy_assistant = ResourcePolicyAssistant(
+                    resource_monitor=self.resource_monitor_k,
+                    policy_engine=self.resource_policy_engine,
+                    policy_tracker=self.policy_tracker)
+                self.recovery_assistant = RecoveryAssistant(
+                    time_travel_engine=self.time_travel_engine)
+            except Exception:
+                self.deep_context_engine = None
+                self.resource_monitor_k = None
+                self.resource_policy_engine = None
+                self.cgroup_controller = None
+                self.policy_tracker = None
+                self.time_travel_engine = None
+                self.resource_policy_assistant = None
+                self.recovery_assistant = None
+        else:
+            self.deep_context_engine = None
+            self.resource_monitor_k = None
+            self.resource_policy_engine = None
+            self.cgroup_controller = None
+            self.policy_tracker = None
+            self.time_travel_engine = None
+            self.resource_policy_assistant = None
+            self.recovery_assistant = None
+
+    def get_brain_state(self) -> Dict[str, Any]:
+        """Aggregate system state into clean neural clusters for the Brain UI visualization."""
+        import time as _t
+        import random
+
+        nodes = [
+            {"id": "n1", "label": "Reasoning", "zone": "core", "color": "#a855f7", "status": "active", "latency_ms": 15},
+            {"id": "n2", "label": "Planning", "zone": "core", "color": "#a855f7", "status": "active", "latency_ms": 12},
+            {"id": "n3", "label": "Context", "zone": "awareness", "color": "#06b6d4", "status": "active", "latency_ms": 18},
+            {"id": "n4", "label": "Vision", "zone": "awareness", "color": "#06b6d4", "status": "active", "latency_ms": 14},
+            {"id": "n5", "label": "Semantic", "zone": "memory", "color": "#3b82f6", "status": "active", "latency_ms": 20},
+            {"id": "n6", "label": "Episodic", "zone": "memory", "color": "#3b82f6", "status": "active", "latency_ms": 10},
+            {"id": "n7", "label": "Executor", "zone": "action", "color": "#22c55e", "status": "active", "latency_ms": 25},
+            {"id": "n8", "label": "Keyboard", "zone": "action", "color": "#22c55e", "status": "active", "latency_ms": 8},
+            {"id": "n9", "label": "Language", "zone": "core", "color": "#a855f7", "status": "active", "latency_ms": 22},
+            {"id": "n10", "label": "Math", "zone": "core", "color": "#a855f7", "status": "active", "latency_ms": 5},
+            {"id": "n11", "label": "Audio", "zone": "awareness", "color": "#06b6d4", "status": "active", "latency_ms": 11},
+            {"id": "n12", "label": "Presence", "zone": "awareness", "color": "#06b6d4", "status": "active", "latency_ms": 30},
+            {"id": "n13", "label": "Working", "zone": "memory", "color": "#3b82f6", "status": "active", "latency_ms": 28},
+            {"id": "n14", "label": "LongTerm", "zone": "memory", "color": "#3b82f6", "status": "active", "latency_ms": 15},
+            {"id": "n15", "label": "Mouse", "zone": "action", "color": "#22c55e", "status": "active", "latency_ms": 9},
+            {"id": "n16", "label": "Terminal", "zone": "action", "color": "#22c55e", "status": "active", "latency_ms": 18},
+        ]
+        
+        edges = [
+            {"from": "n1", "to": "n3", "type": "cross"},
+            {"from": "n1", "to": "n5", "type": "cross"},
+            {"from": "n2", "to": "n7", "type": "cross"},
+            {"from": "n3", "to": "n12", "type": "cross"},
+            {"from": "n4", "to": "n11", "type": "cross"},
+            {"from": "n5", "to": "n13", "type": "cross"},
+            {"from": "n7", "to": "n15", "type": "cross"},
+            {"from": "n9", "to": "n10", "type": "cross"},
+            {"from": "n13", "to": "n14", "type": "cross"},
+            {"from": "n16", "to": "n7", "type": "cross"},
+            {"from": "n1", "to": "n9", "type": "cross"},
+            {"from": "n3", "to": "n4", "type": "cross"},
+            {"from": "n12", "to": "n13", "type": "cross"},
+            {"from": "n12", "to": "n1", "type": "cross"},
+            {"from": "n13", "to": "n1", "type": "cross"},
+            {"from": "n7", "to": "n16", "type": "cross"}
+        ]
+
+        pulses = []
+        ctx = self.get_context()
+        try:
+            ev_resp = daemon_call("events_tail", {"n": 5})
+            if ev_resp and ev_resp.get("ok"):
+                events = ev_resp.get("data", [])
+                if isinstance(events, dict) and "rows" in events:
+                    events = events["rows"]
+                    
+                zone_nodes = {"core": [], "awareness": [], "memory": [], "action": []}
+                for n in nodes: zone_nodes[n["zone"]].append(n["id"])
+                
+                def get_rand_node(zone):
+                    return random.choice(zone_nodes[zone]) if zone_nodes[zone] else None
+
+                for ev in events:
+                    src = ev.get("source", "")
+                    action = ev.get("action", "")
+                    if not src or not action: continue
+                    
+                    source_id, target_id = None, None
+                    pulse_type = "semantic"
+                    
+                    if src == "desktop":
+                        source_id, target_id = get_rand_node("awareness"), get_rand_node("action")
+                    elif src in ("fs_watch", "semantic_fs"):
+                        source_id, target_id = get_rand_node("memory"), get_rand_node("core")
+                    elif src == "resource":
+                        source_id, target_id = get_rand_node("awareness"), get_rand_node("action")
+                        pulse_type = "resource"
+                    elif src == "triage":
+                        source_id, target_id = get_rand_node("action"), get_rand_node("core")
+                        pulse_type = "triage"
+                    elif src == "ai":
+                        source_id, target_id = get_rand_node("core"), get_rand_node("memory")
+                        pulse_type = "assistant"
+                    else:
+                        source_id, target_id = random.choice(nodes)["id"], random.choice(nodes)["id"]
+                        
+                    if source_id and target_id:
+                        pulses.append({"source": source_id, "target": target_id, "type": pulse_type, "label": action[:20]})
+        except Exception:
+            pass
+
+        current_activity = "processing events" if pulses else "idle"
+        
+        return {
+            "nodes": nodes,
+            "edges": edges,
+            "pulses": pulses,
+            "health": {
+                "total": len(nodes),
+                "active": len(nodes),
+                "degraded": 0,
+                "down": 0,
+                "overall": "healthy"
+            },
+            "current_activity": current_activity,
+            "timestamp": _t.time()
+        }
 
     def get_context(self, max_age: float = 5.0) -> Dict[str, Any]:
         """Get context from daemon with caching."""
@@ -448,6 +687,187 @@ class BridgeHandler(BaseHTTPRequestHandler):
             else:
                 self._json_response({"ok": True, "data": None})
 
+        # Phase R GET endpoints
+        elif path == "/api/activation":
+            if _state.activation_engine:
+                ctx = _state.get_context()
+                try:
+                    mem_resp = daemon_call("memory_recall", {"limit": 10})
+                    memory = mem_resp.get("data", {}) if mem_resp.get("ok") else {}
+                    cont_resp = daemon_call("continuity_summary")
+                    continuity = cont_resp.get("data") if cont_resp.get("ok") else None
+                    anticipation = _state.get_anticipation()
+                except Exception:
+                    memory, continuity, anticipation = {}, None, None
+                activations = _state.activation_engine.activate(
+                    ctx, memory, anticipation=anticipation, continuity=continuity)
+                self._json_response({"ok": True, "data": {
+                    "activations": [a.to_dict() for a in activations],
+                    "top": activations[0].to_dict() if activations else None,
+                }})
+            else:
+                self._json_response({"ok": True, "data": {"activations": [], "top": None}})
+
+        elif path == "/api/validation/metrics":
+            if _state.validation_engine:
+                self._json_response({"ok": True, "data": _state.validation_engine.get_metrics_dict()})
+            else:
+                self._json_response({"ok": True, "data": {}})
+
+        elif path == "/api/refinement/state":
+            if _state.refinement_engine:
+                self._json_response({"ok": True, "data": _state.refinement_engine.get_state()})
+            else:
+                self._json_response({"ok": True, "data": {}})
+
+        # Phase S GET endpoints
+        elif path == "/api/threads":
+            if _state.thread_engine:
+                threads = _state.thread_engine.list_threads(limit=20)
+                self._json_response({"ok": True, "data": {"threads": threads}})
+            else:
+                self._json_response({"ok": True, "data": {"threads": []}})
+
+        elif path.startswith("/api/thread/"):
+            thread_slug = path.split("/api/thread/")[1].split("?")[0]
+            if _state.thread_engine and thread_slug:
+                thread = _state.thread_engine.get_thread(thread_slug)
+                if thread:
+                    thread["files"] = _state.thread_engine.get_thread_files(thread["thread_id"])
+                    self._json_response({"ok": True, "data": thread})
+                else:
+                    self._json_response({"ok": False, "error": "thread not found"}, 404)
+            else:
+                self._json_response({"ok": False, "error": "not available"})
+
+        elif path == "/api/thread_resume":
+            if _state.thread_ux:
+                ctx = _state.get_context()
+                card = _state.thread_ux.build_thread_resume_card(ctx)
+                self._json_response({"ok": True, "data": card})
+            else:
+                self._json_response({"ok": True, "data": None})
+
+        elif path == "/api/thread_suggestions":
+            if _state.thread_ux:
+                ctx = _state.get_context()
+                suggestions = _state.thread_ux.get_thread_suggestions(ctx)
+                self._json_response({"ok": True, "data": {"suggestions": suggestions}})
+            else:
+                self._json_response({"ok": True, "data": {"suggestions": []}})
+
+        elif path == "/api/thread_changes":
+            if _state.thread_ux:
+                summary = _state.thread_ux.build_thread_change_summary("today")
+                self._json_response({"ok": True, "data": summary})
+            else:
+                self._json_response({"ok": True, "data": None})
+
+        elif path == "/api/ambient_thread":
+            if _state.thread_ux:
+                ctx = _state.get_context()
+                label = _state.thread_ux.get_ambient_thread_label(ctx)
+                self._json_response({"ok": True, "data": {"thread_label": label}})
+            else:
+                self._json_response({"ok": True, "data": {"thread_label": None}})
+
+        elif path == "/api/workspace_threads":
+            if _state.thread_ux:
+                ctx = _state.get_context()
+                ws = ctx.get("workspace", "")
+                info = _state.thread_ux.get_workspace_thread_info(ws)
+                drift = _state.semantic_activation.detect_workspace_thread_drift(ctx) if _state.semantic_activation else None
+                self._json_response({"ok": True, "data": {"threads": info, "drift": drift}})
+            else:
+                self._json_response({"ok": True, "data": {"threads": {}, "drift": None}})
+
+        elif path == "/api/cross_device":
+            if _state.thread_ux and _state.thread_engine:
+                ctx = _state.get_context()
+                # Detect cross-device resume
+                resume = _state.thread_ux.detect_cross_device_thread_resume(ctx)
+                # Get ambient label
+                label = _state.thread_ux.get_ambient_thread_label(ctx)
+                self._json_response({"ok": True, "data": {
+                    "resume": resume,
+                    "ambient_label": label,
+                }})
+            else:
+                self._json_response({"ok": True, "data": {"resume": None, "ambient_label": None}})
+
+        # Phase K GET endpoints
+        elif path == "/api/deep_context":
+            if _state.deep_context_engine:
+                card = _state.deep_context_engine.build_context_card()
+                self._json_response({"ok": True, "data": card})
+            else:
+                self._json_response({"ok": True, "data": {"deep_context_available": False}})
+
+        elif path == "/api/resource_state":
+            if _state.resource_monitor_k:
+                stats = _state.resource_monitor_k.snapshot()
+                pressure = _state.resource_monitor_k.detect_pressure()
+                top = _state.resource_monitor_k.top_processes(5)
+                policies = _state.policy_tracker.list_active() if _state.policy_tracker else []
+                self._json_response({"ok": True, "data": {
+                    "stats": stats,
+                    "pressure": pressure,
+                    "top_processes": top,
+                    "active_policies": policies,
+                }})
+            else:
+                self._json_response({"ok": True, "data": {}})
+
+        elif path == "/api/snapshots":
+            if _state.time_travel_engine:
+                snapshots = _state.time_travel_engine.list_snapshots()
+                self._json_response({"ok": True, "data": {"snapshots": snapshots}})
+            else:
+                self._json_response({"ok": True, "data": {"snapshots": []}})
+
+        elif path == "/api/triage_status":
+            resp = daemon_call("triage_status")
+            self._json_response(resp if resp.get("ok") else {"ok": True, "data": {}})
+
+        elif path == "/api/brain_state":
+            brain = _state.get_brain_state()
+            self._json_response({"ok": True, "data": brain})
+
+        # Phase UX-K+++ Brain Health endpoints
+        elif path == "/api/brain/snapshot":
+            if HAS_BRAIN_HEALTH:
+                snapshot = _brain_snapshot()
+                self._json_response({"ok": True, "data": snapshot})
+            else:
+                # Fallback to legacy brain state
+                brain = _state.get_brain_state()
+                self._json_response({"ok": True, "data": brain})
+
+        elif path == "/api/brain/nodes":
+            if HAS_BRAIN_HEALTH:
+                nodes = _brain_nodes()
+                self._json_response({"ok": True, "data": {"nodes": [n.to_dict() for n in nodes]}})
+            else:
+                self._json_response({"ok": True, "data": {"nodes": []}})
+
+        elif path == "/api/brain/events":
+            if HAS_BRAIN_HEALTH:
+                events = _brain_events(15)
+                self._json_response({"ok": True, "data": {"events": [e.to_dict() for e in events]}})
+            else:
+                self._json_response({"ok": True, "data": {"events": []}})
+
+        elif path.startswith("/api/brain/subsystem/"):
+            sub_id = path.split("/api/brain/subsystem/")[1].split("?")[0]
+            if HAS_BRAIN_HEALTH and sub_id:
+                info = _brain_check(sub_id)
+                if info:
+                    self._json_response({"ok": True, "data": info})
+                else:
+                    self._json_response({"ok": False, "error": f"subsystem '{sub_id}' not found"}, 404)
+            else:
+                self._json_response({"ok": False, "error": "brain health module not available"})
+
         else:
             self._json_response({"ok": False, "error": "not found"}, 404)
 
@@ -555,11 +975,125 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 _state.suggestion_v2.dismiss(label)
             self._json_response({"ok": True})
 
+        # Phase R POST endpoints
+        elif path == "/api/validation/record":
+            if _state.validation_engine:
+                action = payload.get("action", "")
+                label = payload.get("label", "")
+                event_id = payload.get("event_id", "")
+                if action == "suggestion_shown":
+                    eid = _state.validation_engine.record_suggestion_shown(label)
+                    self._json_response({"ok": True, "data": {"event_id": eid}})
+                elif action == "suggestion_clicked":
+                    _state.validation_engine.record_suggestion_clicked(event_id)
+                    self._json_response({"ok": True})
+                elif action == "suggestion_ignored":
+                    _state.validation_engine.record_suggestion_ignored(event_id)
+                    self._json_response({"ok": True})
+                elif action == "nudge_shown":
+                    eid = _state.validation_engine.record_nudge_shown(label)
+                    self._json_response({"ok": True, "data": {"event_id": eid}})
+                elif action == "nudge_useful":
+                    _state.validation_engine.record_nudge_useful(event_id)
+                    self._json_response({"ok": True})
+                elif action == "activation_useful":
+                    _state.validation_engine.record_activation_useful(event_id)
+                    self._json_response({"ok": True})
+                elif action == "trust_break":
+                    _state.validation_engine.record_trust_break(label)
+                    self._json_response({"ok": True})
+                elif action == "wow":
+                    _state.validation_engine.record_wow_moment()
+                    self._json_response({"ok": True})
+                else:
+                    self._json_response({"ok": False, "error": "invalid action"}, 400)
+            else:
+                self._json_response({"ok": False, "error": "not available"})
+
+        elif path == "/api/refinement/run":
+            if _state.refinement_engine and _state.validation_engine:
+                metrics = _state.validation_engine.get_metrics_dict()
+                fb_stats = _state.feedback_engine.get_stats() if _state.feedback_engine else None
+                actions = _state.refinement_engine.refine(metrics, fb_stats)
+                self._json_response({"ok": True, "data": {
+                    "actions": [a.to_dict() for a in actions],
+                    "state": _state.refinement_engine.get_state(),
+                }})
+            else:
+                self._json_response({"ok": False, "error": "not available"})
+
         elif path == "/api/debug/context":
             # Inject mock context for testing (overrides cache)
             _state._context_cache = payload
             _state._context_ts = time.time() + 3600  # Valid for 1 hour
             self._json_response({"ok": True, "message": "Mock context injected"})
+
+        # Phase K POST endpoints
+        elif path == "/api/snapshot/create":
+            if _state.time_travel_engine:
+                scope = payload.get("scope", {})
+                label = payload.get("label", "")
+                result = _state.time_travel_engine.create_snapshot(scope, label)
+                self._json_response({"ok": result.get("ok", False), "data": result})
+            else:
+                self._json_response({"ok": False, "error": "not available"})
+
+        elif path == "/api/snapshot/diff":
+            if _state.time_travel_engine:
+                snap_id = payload.get("snapshot_id", "")
+                result = _state.time_travel_engine.diff_snapshot(snap_id)
+                self._json_response({"ok": result.get("ok", False), "data": result})
+            else:
+                self._json_response({"ok": False, "error": "not available"})
+
+        elif path == "/api/snapshot/restore":
+            if _state.time_travel_engine:
+                snap_id = payload.get("snapshot_id", "")
+                targets = payload.get("targets", None)
+                result = _state.time_travel_engine.restore_snapshot(snap_id, targets)
+                self._json_response({"ok": result.get("ok", False), "data": result})
+            else:
+                self._json_response({"ok": False, "error": "not available"})
+
+        elif path == "/api/resource/policy":
+            if _state.resource_policy_engine and _state.policy_tracker:
+                ctx = _state.get_context()
+                suggestion = _state.resource_policy_engine.suggest_policy(ctx)
+                if suggestion:
+                    import uuid as _uuid
+                    policy_id = str(_uuid.uuid4())[:8]
+                    duration = payload.get("duration_minutes", 30)
+                    record = _state.policy_tracker.activate_policy(policy_id, suggestion, duration)
+                    # Apply actions
+                    for action in suggestion.get("actions", []):
+                        if action.get("kind") == "renice":
+                            _state.cgroup_controller.apply_renice(
+                                action["pid"], action["process"], action.get("value", 10))
+                        elif action.get("kind") == "ionice":
+                            _state.cgroup_controller.apply_ionice(
+                                action["pid"], action["process"])
+                    self._json_response({"ok": True, "data": record})
+                else:
+                    self._json_response({"ok": True, "data": None, "message": "No policy needed"})
+            else:
+                self._json_response({"ok": False, "error": "not available"})
+
+        elif path == "/api/resource/reset":
+            if _state.policy_tracker and _state.cgroup_controller:
+                policies = _state.policy_tracker.list_active()
+                for p in policies:
+                    _state.policy_tracker.deactivate_policy(
+                        p["policy_id"], _state.cgroup_controller)
+                self._json_response({"ok": True, "data": {"reset_count": len(policies)}})
+            else:
+                self._json_response({"ok": False, "error": "not available"})
+
+        elif path == "/api/deep_context/settings":
+            if _state.deep_context_engine:
+                _state.deep_context_engine.update_settings(payload)
+                self._json_response({"ok": True})
+            else:
+                self._json_response({"ok": False, "error": "not available"})
 
         else:
             self._json_response({"ok": False, "error": "not found"}, 404)

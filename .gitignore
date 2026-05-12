@@ -4,5 +4,6 @@
 !*.md
 !*.qml
 !*.sh
+!*.html
 !README.md
 !.gitignore

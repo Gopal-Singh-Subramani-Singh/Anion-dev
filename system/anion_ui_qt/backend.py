@@ -85,6 +85,14 @@ except ImportError:
     def format_nudge_preview(t, max_len=48): return (t or "")[:max_len]
     def format_anion_status(**kw): return "available"
 
+# Phase M: Model Hub
+try:
+    from model_hub import ModelHub, ROLE_DEFINITIONS, get_system_hardware
+    HAS_MODEL_HUB = True
+except ImportError:
+    HAS_MODEL_HUB = False
+    ModelHub = None
+
 
 # -----------------------------
 # Utilities
@@ -1465,6 +1473,10 @@ class AnionBackend(QObject):
     # Phase E: Ambient Presence Layer signals
     ambientPresenceChanged = Signal()
     ambientNudgeChanged = Signal()
+    # Phase M: Model Hub signals
+    modelHubChanged = Signal()
+    modelHubTestResultReady = Signal(str)
+    modelHubActionFinished = Signal(str, str, bool, str)  # modelId, action, success, message
 
 
     def __init__(self, sock_path: str = DEFAULT_SOCK) -> None:
@@ -1554,6 +1566,21 @@ class AnionBackend(QObject):
 
         # ── Phase 8A: D-Bus bridge ──
         self._dbus_bridge = DBusBridge() if HAS_DBUS_BRIDGE else None
+
+        # ── Phase M: Model Hub ──
+        self._model_hub = None
+        self._model_hub_filtered = []
+        self._model_hub_installed = []
+        self._model_hub_roles = []
+        self._model_hub_installed_names = []
+        self._model_hub_hardware_info = ""
+        self._model_hub_test_output = ""
+        self._model_hub_test_latency = ""
+        if HAS_MODEL_HUB and ModelHub:
+            self._model_hub = ModelHub(
+                on_progress=self._on_model_hub_progress,
+                on_action_done=self._on_model_hub_action_done,
+            )
 
         self._pool = QThreadPool.globalInstance()
         self._workers = set()
@@ -1941,6 +1968,8 @@ class AnionBackend(QObject):
             self._suggestion_timer.start()
         elif tab_idx == 6:  # Assistant
             pass
+        elif tab_idx == 7:  # Model Hub
+            self.refreshModelHub()
 
     # ── Phase 5: UI Event Logging ──
 
@@ -6143,3 +6172,264 @@ class AnionBackend(QObject):
                 return "[]"
         except Exception:
             return "[]"
+
+    # ══════════════════════════════════════════════════════════════
+    # Phase M: Model Hub — Properties, Slots & Helpers
+    # ══════════════════════════════════════════════════════════════
+
+    @Property('QVariantList', notify=modelHubChanged)
+    def modelHubFilteredList(self):
+        return self._model_hub_filtered
+
+    @Property('QVariantList', notify=modelHubChanged)
+    def modelHubInstalledList(self):
+        return self._model_hub_installed
+
+    @Property('QVariantList', notify=modelHubChanged)
+    def modelHubRolesList(self):
+        return self._model_hub_roles
+
+    @Property('QVariantList', notify=modelHubChanged)
+    def modelHubInstalledNames(self):
+        return self._model_hub_installed_names
+
+    @Property(str, notify=modelHubChanged)
+    def modelHubHardwareInfo(self):
+        return self._model_hub_hardware_info
+
+    @Property(str, notify=modelHubChanged)
+    def modelHubTestOutput(self):
+        return self._model_hub_test_output
+
+    @Property(str, notify=modelHubChanged)
+    def modelHubTestLatency(self):
+        return self._model_hub_test_latency
+
+    @Slot()
+    def refreshModelHub(self):
+        if not self._model_hub:
+            return
+        def fn():
+            self._model_hub.fetch_installed_models()
+            models = self._model_hub.get_available_models()
+            roles = self._model_hub.get_roles()
+            hw = self._model_hub.get_hardware_info()
+            role_defs = self._model_hub.get_role_definitions()
+            return {"models": models, "roles": roles, "hw": hw, "role_defs": role_defs}
+        def done(data):
+            self._apply_model_hub_data(data)
+        def err(msg):
+            print(f"[ModelHub] Refresh error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Slot()
+    def refreshModelHubLibrary(self):
+        """Fetch latest models from Ollama library (web), then refresh."""
+        if not self._model_hub:
+            return
+        self._set_system_activity("Syncing Ollama library…")
+        def fn():
+            count = self._model_hub.refresh_library(force=True)
+            self._model_hub.fetch_installed_models()
+            models = self._model_hub.get_available_models()
+            roles = self._model_hub.get_roles()
+            hw = self._model_hub.get_hardware_info()
+            role_defs = self._model_hub.get_role_definitions()
+            return {"models": models, "roles": roles, "hw": hw, "role_defs": role_defs, "lib_count": count}
+        def done(data):
+            self._set_system_activity("")
+            lib_count = data.pop("lib_count", 0)
+            self._apply_model_hub_data(data)
+            self.notificationTriggered.emit(f"✓ Synced {lib_count} models from Ollama library")
+        def err(msg):
+            self._set_system_activity("")
+            print(f"[ModelHub] Library sync error: {msg}")
+        self._start_worker(fn, done, err)
+
+    @Property(str, notify=modelHubChanged)
+    def modelHubLibraryAge(self):
+        if not self._model_hub:
+            return "Never synced"
+        age = self._model_hub.get_library_age_hours()
+        if age < 0:
+            return "Never synced"
+        if age < 1:
+            return "Synced just now"
+        if age < 24:
+            return f"Synced {int(age)}h ago"
+        return f"Synced {int(age / 24)}d ago"
+
+    def _apply_model_hub_data(self, data):
+        models = data.get("models", [])
+        roles = data.get("roles", {})
+        hw = data.get("hw", {})
+        role_defs = data.get("role_defs", {})
+        installed = [m for m in models if m.get("installed")]
+        installed_names = [m.get("id", "") for m in installed]
+        roles_list = []
+        for role_key, role_def in role_defs.items():
+            assigned = roles.get(role_key, "")
+            suggested = ""
+            for m in models:
+                if role_key in m.get("recommended_roles", []) and m.get("installed"):
+                    suggested = m.get("id", "")
+                    break
+            if not suggested:
+                for m in models:
+                    if role_key in m.get("recommended_roles", []):
+                        suggested = m.get("id", "") + " (not installed)"
+                        break
+            roles_list.append({
+                "role_key": role_key,
+                "name": role_def.get("name", role_key),
+                "description": role_def.get("description", ""),
+                "icon": role_def.get("icon", "⚙"),
+                "assigned_model": assigned,
+                "suggested_model": suggested,
+            })
+        ram_gb = hw.get("ram_gb", 0)
+        avail_gb = hw.get("ram_available_gb", 0)
+        cpu_count = hw.get("cpu_count", 0)
+        hw_str = f"{ram_gb}GB RAM · {avail_gb:.1f}GB free · {cpu_count} cores"
+        self._model_hub_filtered = models
+        self._model_hub_installed = installed
+        self._model_hub_installed_names = installed_names
+        self._model_hub_roles = roles_list
+        self._model_hub_hardware_info = hw_str
+        self.modelHubChanged.emit()
+
+    @Slot(str, str, str)
+    def filterModelHub(self, search, filter_tag, sort_mode):
+        if not self._model_hub:
+            return
+        def fn():
+            models = self._model_hub.get_available_models()
+            sl = (search or "").strip().lower()
+            filt = (filter_tag or "all").strip().lower()
+            result = []
+            for m in models:
+                if sl:
+                    haystack = (m.get("display_name","")+" "+m.get("id","")+" "+m.get("family","")+" "+" ".join(m.get("purpose_tags",[]))).lower()
+                    if sl not in haystack:
+                        continue
+                if filt == "installed" and not m.get("installed"):
+                    continue
+                if filt == "not_installed" and m.get("installed"):
+                    continue
+                if filt == "recommended" and m.get("hw_recommendation") != "recommended":
+                    continue
+                if filt in ("chat","code","embeddings","vision","fast") and filt not in m.get("purpose_tags",[]):
+                    continue
+                if filt in ("small","medium","large") and m.get("category") != filt:
+                    continue
+                result.append(m)
+            sb = (sort_mode or "recommended").lower()
+            if sb == "alphabetical":
+                result.sort(key=lambda x: x.get("display_name","").lower())
+            elif sb == "smallest":
+                result.sort(key=lambda x: x.get("approximate_size_gb",99))
+            elif sb == "largest":
+                result.sort(key=lambda x: x.get("approximate_size_gb",0), reverse=True)
+            else:
+                result.sort(key=lambda x: -(100*(x.get("hw_recommendation")=="recommended")+50*x.get("installed",False)+25*x.get("is_active",False)-50*(x.get("hw_recommendation")=="heavy")))
+            return result
+        def done(filtered):
+            self._model_hub_filtered = filtered
+            self.modelHubChanged.emit()
+        self._start_worker(fn, done, lambda m: None)
+
+    @Slot(str)
+    def installHubModel(self, model_id):
+        if not self._model_hub:
+            return
+        self._set_system_activity(f"Installing {model_id}…")
+        result = self._model_hub.install_model(model_id)
+        if not result.get("ok"):
+            self.errorToast.emit(result.get("error", "Install failed"))
+        self.refreshModelHub()
+
+    @Slot(str)
+    def deleteHubModel(self, model_id):
+        if not self._model_hub:
+            return
+        result = self._model_hub.delete_model(model_id)
+        if not result.get("ok"):
+            self.errorToast.emit(result.get("error", "Delete failed"))
+        else:
+            roles = result.get("warning_roles", [])
+            if roles:
+                self.notificationTriggered.emit(f"⚠ Model was assigned to: {', '.join(roles)}. Roles cleared.")
+        self.refreshModelHub()
+
+    @Slot(str, str)
+    def assignHubModelRole(self, role, model_id):
+        if not self._model_hub:
+            return
+        result = self._model_hub.assign_role(role, model_id)
+        if result.get("warning"):
+            self.notificationTriggered.emit(f"⚠ {result['warning']}")
+        self.refreshModelHub()
+
+    @Slot(str)
+    def clearHubModelRole(self, role):
+        if not self._model_hub:
+            return
+        self._model_hub.clear_role(role)
+        self.refreshModelHub()
+
+    @Slot()
+    def restoreDefaultRoles(self):
+        if not self._model_hub:
+            return
+        self._model_hub.restore_defaults()
+        self.notificationTriggered.emit("✓ Default role assignments restored")
+        self.refreshModelHub()
+
+    @Slot(str)
+    def showRoleAssignDialog(self, model_id):
+        if not self._model_hub:
+            return
+        entry = self._model_hub._find_registry_entry(model_id)
+        if entry and entry.get("recommended_roles"):
+            best_role = entry["recommended_roles"][0]
+            self.assignHubModelRole(best_role, model_id)
+            from model_hub import ROLE_DEFINITIONS as RD
+            role_name = RD.get(best_role, {}).get("name", best_role)
+            self.notificationTriggered.emit(f"✓ Set {entry.get('display_name', model_id)} as {role_name}")
+
+    @Slot(str, str)
+    def testHubModel(self, model_id, prompt):
+        if not self._model_hub:
+            self.modelHubTestResultReady.emit("Model Hub not available")
+            return
+        self._model_hub_test_output = ""
+        self._model_hub_test_latency = ""
+        self.modelHubChanged.emit()
+        def fn():
+            return self._model_hub.test_model(model_id, prompt)
+        def done(result):
+            if result.get("ok"):
+                self._model_hub_test_output = result.get("output", "")
+                self._model_hub_test_latency = f"{result.get('latency_ms', 0)}ms"
+            else:
+                self._model_hub_test_output = f"Error: {result.get('error', 'Unknown')}"
+                self._model_hub_test_latency = ""
+            self.modelHubChanged.emit()
+            self.modelHubTestResultReady.emit(self._model_hub_test_output)
+        def err(msg):
+            self._model_hub_test_output = f"Error: {msg}"
+            self.modelHubChanged.emit()
+            self.modelHubTestResultReady.emit(self._model_hub_test_output)
+        self._start_worker(fn, done, err)
+
+    def _on_model_hub_progress(self, model_id, progress_text):
+        self._set_system_activity(f"{model_id}: {progress_text}")
+
+    def _on_model_hub_action_done(self, model_id, action, success, message):
+        self._set_system_activity("")
+        if success:
+            self.notificationTriggered.emit(f"✓ {model_id}: {message}")
+        else:
+            self.errorToast.emit(f"{model_id}: {message}")
+        self.modelHubActionFinished.emit(model_id, action, success, message)
+        QTimer.singleShot(500, self.refreshModelHub)

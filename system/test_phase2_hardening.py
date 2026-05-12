@@ -2,7 +2,7 @@
 """
 Phase 2 Hardening Tests — Execution Engine, Safety, Rollback, Confidence,
 Explainability, Process Tagging, Concurrency, Observability, Security
-
+i am gopal, gopal singh, helloooooooo
 Comprehensive test suite validating:
   - Deterministic execution ordering
   - Blocked unsafe actions (filesystem, commands, injection)
@@ -17,7 +17,7 @@ Comprehensive test suite validating:
   - Structured result objects
   - Observability event emission
 """
-
+import math
 import os
 import sys
 import json

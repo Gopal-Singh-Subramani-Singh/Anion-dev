@@ -160,6 +160,97 @@ def generate_session_summary_deterministic(
     return "\n".join(f"• {b}" for b in bullets[:SUMMARY_MAX_BULLETS])
 
 
+def validate_summary(text: str) -> bool:
+    """Phase R: Validate that a summary is actually a summary, not leaked prompt.
+
+    Returns False if the text looks like prompt leakage, instructions,
+    or is too short/empty to be useful.
+    """
+    if not text or len(text.strip()) < 10:
+        return False
+
+    # Detect prompt leakage patterns
+    leakage_markers = [
+        "you are a concise",
+        "you summarize",
+        "summarize the session",
+        "produce exactly",
+        "format: one bullet",
+        "be specific about files",
+        "include: what was",
+        "rules:",
+        "no instructions",
+        "no raw logs",
+        "no repetition",
+    ]
+    text_lower = text.lower()
+    for marker in leakage_markers:
+        if marker in text_lower:
+            return False
+
+    # Must have at least one bullet or meaningful content
+    has_bullets = "•" in text or "- " in text or "* " in text
+    has_sentences = len(text.split()) >= 5
+    if not has_bullets and not has_sentences:
+        return False
+
+    return True
+
+
+def fallback_summary(events: List[Dict], context: Dict[str, Any]) -> str:
+    """Phase R: Generate a minimal fallback summary from raw event signals.
+
+    Used when LLM output fails validation. Extracts files and apps directly.
+    """
+    files = set()
+    apps = set()
+
+    for ev in events[:50]:
+        meta_raw = ev.get("metadata", "{}")
+        if isinstance(meta_raw, str):
+            try:
+                meta = json.loads(meta_raw)
+            except Exception:
+                meta = {}
+        else:
+            meta = meta_raw or {}
+
+        path = meta.get("path", "")
+        if path:
+            short = path.rsplit("/", 1)[-1] if "/" in path else path
+            files.add(short)
+
+        app = meta.get("app", "")
+        if app:
+            apps.add(app)
+
+    # Also from context
+    for f in (context.get("recent_files") or [])[:5]:
+        name = f.get("path", f) if isinstance(f, dict) else str(f)
+        if name:
+            short = name.rsplit("/", 1)[-1] if "/" in name else name
+            files.add(short)
+
+    bullets = []
+    if files:
+        bullets.append(f"Touched files: {', '.join(list(files)[:5])}")
+    if apps:
+        bullets.append(f"Used apps: {', '.join(list(apps)[:5])}")
+
+    workspace = context.get("workspace", "")
+    if workspace:
+        bullets.append(f"Workspace: {workspace}")
+
+    session_min = context.get("session_duration_minutes", 0)
+    if session_min > 0:
+        bullets.append(f"Session length: {int(session_min)} min")
+
+    if not bullets:
+        return ""
+
+    return "\n".join(f"• {b}" for b in bullets)
+
+
 def generate_session_summary_llm(
     events: List[Dict],
     context: Dict[str, Any],
@@ -169,9 +260,15 @@ def generate_session_summary_llm(
     if not gateway:
         return None
 
+    # Phase R: Build CLEAN input — filter noisy/system spam
+    filtered = [
+        e for e in events[:50]
+        if e.get("event", "") and e.get("event") not in ("aniond_rpc",)
+    ]
+
     # Build a compact event digest for the prompt
     digest_lines = []
-    for ev in events[:30]:
+    for ev in filtered[:30]:
         event_name = ev.get("event", "")
         meta_raw = ev.get("metadata", "{}")
         if isinstance(meta_raw, str):
@@ -197,12 +294,14 @@ def generate_session_summary_llm(
     workspace = context.get("workspace", "unknown")
     digest = "\n".join(digest_lines[:25])
 
+    # Phase R: STRICT PROMPT — no leak possible
     prompt = (
         f"Summarize this work session in the '{workspace}' workspace.\n"
         f"Events:\n{digest}\n\n"
         "Produce exactly 3-5 bullet points. Be specific about files and actions.\n"
         "Include: what was worked on, what changed, what's unfinished.\n"
-        "Format: one bullet per line starting with '•'."
+        "Format: one bullet per line starting with '•'.\n"
+        "Only output bullet points. No instructions. No raw logs."
     )
 
     try:
@@ -212,8 +311,13 @@ def generate_session_summary_llm(
             options={"temperature": 0.2, "num_predict": 200},
             timeout=10.0,
         )
-        if result.ok and result.output and "•" in result.output:
-            return result.output.strip()
+        if result.ok and result.output:
+            output = result.output.strip()
+            # Phase R: VALIDATE OUTPUT — never trust LLM blindly
+            if validate_summary(output):
+                return output
+            else:
+                logger.warning("LLM summary failed validation, using fallback")
     except Exception as e:
         logger.warning(f"LLM summary failed: {e}")
 
@@ -225,12 +329,27 @@ def generate_session_summary(
     context: Dict[str, Any],
     gateway=None,
 ) -> str:
-    """Generate session summary. Tries LLM first, falls back to deterministic."""
+    """Generate session summary with Phase R validation pipeline.
+
+    Pipeline:
+      1. Try LLM summary
+      2. Validate LLM output (reject prompt leakage)
+      3. If invalid → try deterministic summary
+      4. If deterministic is empty → use fallback_summary
+    """
+    # Step 1+2: LLM with validation
     if gateway:
         llm_result = generate_session_summary_llm(events, context, gateway)
         if llm_result:
             return llm_result
-    return generate_session_summary_deterministic(events, context)
+
+    # Step 3: Deterministic summary
+    det_result = generate_session_summary_deterministic(events, context)
+    if det_result and validate_summary(det_result):
+        return det_result
+
+    # Step 4: Fallback
+    return fallback_summary(events, context)
 
 
 # ═══════════════════════════════════════════════════════════════════════════

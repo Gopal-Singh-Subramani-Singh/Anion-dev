@@ -77,12 +77,22 @@ def build_enriched_prompt(
         if ret_block:
             blocks.append(ret_block)
 
-    # 5. Mode-specific behavioral hints
+    # 5. Phase Cx: Cross-device continuity context
+    cd_block = _format_cross_device_block(context, continuity_context)
+    if cd_block:
+        blocks.append(cd_block)
+
+    # 6. Phase K: Deep context — compressed accessibility/screen context
+    deep_ctx_block = _format_deep_context_block(context)
+    if deep_ctx_block:
+        blocks.append(deep_ctx_block)
+
+    # 7. Mode-specific behavioral hints
     hint_block = _format_mode_hints(mode, plan_data)
     if hint_block:
         blocks.append(hint_block)
 
-    # 6. User request
+    # 7. User request
     user_block = _format_user_block(user_input, mode)
 
     # Assemble final user prompt
@@ -329,6 +339,52 @@ def _format_continuity_block(continuity_context: Dict[str, Any]) -> str:
     return block[:MAX_CONTINUITY_BLOCK_CHARS]
 
 
+def _format_cross_device_block(
+    context: Dict[str, Any], continuity_context: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Phase Cx: Format cross-device continuity into a prompt block.
+
+    Keeps it to one compact line so the assistant can naturally reference
+    the other device without being instructed to.
+    """
+    # Check if context has thread_id and a conn reference
+    thread_id = ""
+    if context:
+        thread_id = context.get("thread_id", "")
+    if not thread_id and continuity_context:
+        thread_id = continuity_context.get("thread_id", "")
+
+    if not thread_id:
+        return ""
+
+    try:
+        from assistant.cross_device import CrossDeviceEngine
+        import sqlite3
+
+        # Look for a conn in continuity_context or global
+        conn = None
+        if continuity_context and hasattr(continuity_context, '_conn'):
+            conn = continuity_context._conn
+        if not conn:
+            # Try to open the shared db
+            import os
+            db_path = os.path.expanduser("~/.anion/anion_ct.db")
+            if os.path.exists(db_path):
+                conn = sqlite3.connect(db_path, check_same_thread=False)
+
+        if not conn:
+            return ""
+
+        cd = CrossDeviceEngine(conn)
+        line = cd.get_cross_device_prompt_context(thread_id)
+        if line:
+            return f"Cross-device:\n- {line}"
+    except Exception:
+        pass
+
+    return ""
+
+
 def _format_mode_hints(mode: str, plan_data: Optional[Dict] = None) -> str:
     """Add mode-specific behavioral instructions."""
     if mode == "greeting":
@@ -406,3 +462,34 @@ def _truncate(text: str, max_len: int) -> str:
     if len(text) <= max_len:
         return text
     return text[:max_len - 3] + "..."
+
+
+def _format_deep_context_block(context: Dict[str, Any]) -> str:
+    """Phase K: Format deep context into a compressed prompt block.
+
+    Injects accessibility/screen context when available.
+    Never dumps raw UI text — always compressed.
+    """
+    deep = context.get("deep_context", {})
+    if not deep or not deep.get("deep_context_available"):
+        return ""
+
+    lines = []
+
+    visible = deep.get("visible_task", "")
+    if visible:
+        lines.append(f"Visible: {_truncate(visible, 120)}")
+
+    selected = deep.get("selected_text", "")
+    if selected:
+        lines.append(f"Selected: {_truncate(selected, 100)}")
+
+    app = deep.get("app", "")
+    if app and not visible:
+        lines.append(f"App: {app}")
+
+    if not lines:
+        return ""
+
+    block = "[Deep context]\n" + "\n".join(lines)
+    return block[:400]

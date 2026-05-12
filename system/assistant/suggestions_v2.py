@@ -105,10 +105,11 @@ class SuggestionEngineV2:
         anticipation: Optional[Dict] = None,
         flow_state: str = "active",
         is_typing: bool = False,
+        activations: Optional[list] = None,
     ) -> Optional[SuggestionV2]:
         """Generate the single best suggestion or None.
 
-        Pipeline: insight → anticipation → memory → context → score → output
+        Pipeline: activation → insight → anticipation → memory → context → score → output
 
         Suppression:
           - typing active → return None
@@ -127,6 +128,9 @@ class SuggestionEngineV2:
 
         # Generate candidates from all sources
         candidates: List[SuggestionV2] = []
+
+        # Source 0 (Phase R): Activation-driven suggestions — highest priority
+        candidates.extend(self._from_activation(context, memory, activations))
 
         # Source 1: Insight-driven suggestions
         candidates.extend(self._from_insight(context, memory, insight))
@@ -213,6 +217,11 @@ class SuggestionEngineV2:
             repetition * 0.2 +
             antic_confidence * 0.2
         )
+        
+        # 8.2 Suggestions Engine: Boost cross-device threads (+0.3)
+        if "cross_device" in candidate.source:
+            score += 0.3
+            
         return min(1.0, max(0.0, score))
 
     # ── Source: Insight ──────────────────────────────────────────────────────
@@ -415,3 +424,116 @@ class SuggestionEngineV2:
             ))
 
         return results
+
+    # ── Source: Activation (Phase R) ─────────────────────────────────────────
+
+    def _from_activation(
+        self,
+        context: Dict,
+        memory: Dict,
+        activations: Optional[list] = None,
+    ) -> List[SuggestionV2]:
+        """Phase R: Generate suggestions from active feature activations.
+
+        Activation-driven suggestions are the highest-signal suggestions.
+        They only fire when the activation engine has identified a meaningful
+        moment (debug_flow, stuck, resume, terminal, memory_inline).
+        """
+        if not activations:
+            return []
+
+        results = []
+
+        for activation in activations:
+            feature = activation.feature if hasattr(activation, "feature") else activation.get("active_feature", "")
+            confidence = activation.confidence if hasattr(activation, "confidence") else activation.get("confidence", 0)
+            payload = activation.payload if hasattr(activation, "payload") else activation.get("payload", {})
+
+            if feature == "resume":
+                workspace = payload.get("workspace", "")
+                label = f"Continue your last task" if not workspace else f"Resume {workspace} work"
+                results.append(SuggestionV2(
+                    label=label,
+                    action_type="prefill",
+                    payload=f"Resume my work" + (f" in {workspace}" if workspace else ""),
+                    score=0.0,
+                    source="activation_resume",
+                    grounding=activation.trigger if hasattr(activation, "trigger") else "activation",
+                    relevance=confidence,
+                    recency=0.9,
+                    repetition=0.7,
+                ))
+
+            elif feature == "stuck":
+                results.append(SuggestionV2(
+                    label="Trace where it's failing",
+                    action_type="prefill",
+                    payload="Help me figure out where I'm stuck",
+                    score=0.0,
+                    source="activation_stuck",
+                    grounding=activation.trigger if hasattr(activation, "trigger") else "activation",
+                    relevance=confidence,
+                    recency=0.8,
+                    repetition=0.6,
+                ))
+
+            elif feature == "debug_flow":
+                file_short = payload.get("file_short", "the file")
+                results.append(SuggestionV2(
+                    label=f"Inspect recent changes in `{file_short}`",
+                    action_type="prefill",
+                    payload=f"Help me debug `{file_short}` — show recent changes",
+                    score=0.0,
+                    source="activation_debug",
+                    grounding=activation.trigger if hasattr(activation, "trigger") else "activation",
+                    relevance=confidence,
+                    recency=0.85,
+                    repetition=0.8,
+                ))
+
+            elif feature == "terminal":
+                code_files = payload.get("code_files", [])
+                files_str = ", ".join(code_files[:2]) if code_files else "your code"
+                results.append(SuggestionV2(
+                    label="Run tests in terminal?",
+                    action_type="command",
+                    payload=f"Run tests for {files_str}",
+                    score=0.0,
+                    source="activation_terminal",
+                    grounding=activation.trigger if hasattr(activation, "trigger") else "activation",
+                    relevance=confidence,
+                    recency=0.7,
+                    repetition=0.65,
+                ))
+
+            elif feature == "memory_inline":
+                message = payload.get("message", "You hit this before")
+                results.append(SuggestionV2(
+                    label="You hit this yesterday too",
+                    action_type="prefill",
+                    payload=message,
+                    score=0.0,
+                    source="activation_memory",
+                    grounding=activation.trigger if hasattr(activation, "trigger") else "activation",
+                    relevance=confidence,
+                    recency=0.75,
+                    repetition=0.8,
+                ))
+
+            elif feature == "cross_device":
+                other_device = payload.get("other_device", "your other device")
+                file_name = payload.get("file", "this file")
+                results.append(SuggestionV2(
+                    label=f"Continue from {other_device}?",
+                    action_type="prefill",
+                    payload=f"Continue working on `{file_name}` from {other_device}",
+                    score=0.0,
+                    source="activation_cross_device",
+                    grounding="same_file_other_device",
+                    relevance=confidence,
+                    recency=0.9,
+                    repetition=0.3,
+                ))
+
+        return results
+

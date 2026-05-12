@@ -285,6 +285,29 @@ class AnionIntentService:
                 "intent_class": "status",
                 "steps": [{"tool": "workspace.get_active", "args": {}}]
             }
+        elif lq == "continue":
+            # Phase Cx: cross-device launcher
+            try:
+                conn = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "anion.db"))
+                cur = conn.cursor()
+                # Get the latest thread across all devices
+                cur.execute("SELECT thread_id, files FROM cross_device_activity ORDER BY last_active DESC LIMIT 1")
+                row = cur.fetchone()
+                if row:
+                    files = json.loads(row[1]) if row[1] else []
+                    if files:
+                        return {
+                            "intent": "Continue latest thread across devices (Phase Cx)",
+                            "intent_class": "system",
+                            "steps": [{"tool": "fs.open_file", "args": {"path": files[0]}}]
+                        }
+            except Exception:
+                pass
+            return {
+                "intent": "No active cross-device threads to continue.",
+                "intent_class": "system",
+                "steps": []
+            }
         elif "explain" in lq and ("workspace" in lq):
              return {
                 "intent": "Explain the concept of workspaces in Anion OS: Workspaces are task-specific environments that group related files, apps, and context together. They help you stay focused by automatically resuming your previous state (open files, window positions) when you switch back to them.",

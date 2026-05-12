@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Anion 3D Neural Architecture</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<style>
+/* CSS Reset and Basics */
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; font-family: 'Inter', sans-serif; }
+#webgl-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; }
+#nodes-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+
+/* Overlay UI */
+#health-banner {
+  position: absolute; top: 24px; left: 50%; transform: translateX(-50%);
+  background: rgba(10, 10, 15, 0.8); backdrop-filter: blur(12px);
+  border: 1px solid rgba(255,255,255,0.15); padding: 8px 20px; border-radius: 20px;
+  display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 500; color: #cbd5e1;
+  z-index: 100; cursor: pointer; pointer-events: auto; box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 8px currentColor; }
+.dot.green { background: #22c55e; color: #22c55e; }
+.dot.orange { background: #f59e0b; color: #f59e0b; }
+
+#current-thought {
+  position: absolute; bottom: 40px; left: 50%; transform: translateX(-50%);
+  text-align: center; z-index: 50; pointer-events: none;
+}
+#current-thought .label { font-size: 10px; text-transform: uppercase; letter-spacing: 2px; color: #94a3b8; margin-bottom: 6px; }
+#current-thought .value { font-size: 15px; color: #fff; font-weight: 600; text-shadow: 0 0 15px rgba(255,255,255,0.5); transition: all 0.3s; }
+
+/* 3D Projected Nodes */
+.node {
+  position: absolute;
+  top: 0; left: 0;
+  pointer-events: auto; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  /* Transform handled in JS */
+}
+.core-inner {
+  background: rgba(5, 5, 12, 0.85);
+  border: 1.5px solid var(--c1);
+  box-shadow: 0 0 15px rgba(0,0,0,0.8), inset 0 0 10px var(--c2);
+  border-radius: 50%; backdrop-filter: blur(8px);
+  transition: all 0.3s cubic-bezier(0.2, 0, 0.2, 1);
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+}
+.node:hover .core-inner { transform: translate(-50%, -50%) scale(1.2); border-color: #fff; box-shadow: 0 0 25px var(--c1), inset 0 0 15px var(--c1); }
+.node.pulse-active .core-inner { transform: translate(-50%, -50%) scale(1.3); border-color: #fff; box-shadow: 0 0 35px var(--c1), inset 0 0 20px var(--c1); }
+
+.label-container {
+  position: absolute; top: calc(50% + 20px); left: 50%; transform: translateX(-50%);
+  background: rgba(10, 10, 15, 0.8); border: 1px solid rgba(255,255,255,0.15);
+  padding: 4px 10px; border-radius: 12px; backdrop-filter: blur(10px);
+  white-space: nowrap; pointer-events: none; transition: all 0.3s;
+}
+.node.large .label-container { top: calc(50% + 35px); }
+.node.medium .label-container { top: calc(50% + 25px); }
+.label { color: #fff; font-size: 11px; font-weight: 600; text-shadow: 0 2px 4px #000; }
+
+.node.large .core-inner { width: 50px; height: 50px; }
+.node.medium .core-inner { width: 34px; height: 34px; }
+.node.small .core-inner { width: 20px; height: 20px; }
+
+.region-core { --c1: #a855f7; --c2: #ec4899; }
+.region-awareness { --c1: #06b6d4; --c2: #3b82f6; }
+.region-memory { --c1: #facc15; --c2: #f59e0b; }
+.region-action { --c1: #22c55e; --c2: #10b981; }
+.region-halo { --c1: #e2e8f0; --c2: #94a3b8; }
+
+#glass-panel {
+  position: fixed; pointer-events: none; z-index: 200;
+  background: rgba(10, 10, 15, 0.9); backdrop-filter: blur(12px);
+  border: 1px solid rgba(255,255,255,0.2); padding: 12px 16px; border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.6); width: 170px; display: none;
+}
+
+#overlay-controls {
+  position: absolute; bottom: 20px; right: 20px; color: rgba(255,255,255,0.5); font-size: 11px; z-index: 100; pointer-events: none;
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="webgl-container"></div>
+  <div id="nodes-container"></div>
+
+  <div id="health-banner">
+    <div class="dot green"></div>
+    <span>Anion is healthy &middot; 24 active &middot; <span id="degraded-count">0</span> degraded</span>
+  </div>
+
+  <div id="current-thought">
+    <div class="label">Currently processing</div>
+    <div class="value" id="thought-text">system initialized</div>
+  </div>
+
+  <div id="glass-panel"></div>
+  <div id="overlay-controls">Drag to rotate &bull; Scroll to zoom</div>
+</div>
+
+<script>
+// --- Data Definitions ---
+const rawPaths = [
+    "M93 300 C50 265 45 208 82 171 C98 137 130 123 167 119 C184 80 232 57 279 70 C309 38 372 34 414 63 C459 47 523 62 552 107 C594 101 636 130 646 171 C693 185 724 230 709 275",
+    "M709 275 C745 323 706 392 645 389 C637 438 594 477 541 464 C504 506 441 488 424 438 C369 448 315 426 292 379 C246 390 202 370 181 334 C145 340 113 327 93 300",
+    "M92 297 C29 257 50 177 119 155 C126 132 146 121 167 119",
+    "M181 334 C134 344 92 309 105 260 C116 216 160 207 197 229",
+    "M168 119 C197 66 264 64 301 104 C284 139 285 158 302 177",
+    "M301 104 C315 45 384 34 427 70 C398 99 389 150 408 186",
+    "M427 70 C478 45 535 64 552 107 C586 102 622 129 631 164",
+    "M333 210 C325 165 365 135 408 186 C451 166 502 179 533 216 C577 193 634 216 641 266",
+    "M273 352 C302 284 382 239 463 244 C484 199 547 182 584 222 C630 208 674 237 676 284 C677 334 623 357 586 332 C538 372 467 356 429 394 C370 384 315 406 273 352",
+    "M305 429 C370 363 487 324 608 350 C657 359 694 333 704 291",
+    "M424 438 C456 491 533 518 599 474 C638 449 647 410 632 376",
+    "M438 420 C473 454 488 498 482 535 C479 571 527 588 546 550 C561 519 535 481 535 447",
+    "M182 272 C151 240 169 203 205 196 C237 188 265 201 281 224",
+    "M158 331 C166 293 206 278 246 294",
+    "M331 219 C327 187 347 164 381 166",
+    "M491 113 C535 111 554 156 526 190",
+    "M678 300 C657 321 630 326 605 314",
+    "M476 443 C507 468 562 477 600 450",
+    "M531 429 C557 445 590 449 616 438"
+];
+
+const nodesData = [
+  { id: 'core', label: 'Assistant Core', region: 'core', x: 0, y: 0, z: 0, size: 'large' },
+  { id: 'router', label: 'Request Router', region: 'core', x: 0, y: 105, z: 20, size: 'medium' },
+  { id: 'prompt', label: 'Prompt Builder', region: 'core', x: 100, y: 25, z: -30, size: 'medium' },
+  { id: 'intent', label: 'Intent Engine', region: 'core', x: -100, y: 25, z: 40, size: 'medium' },
+
+  { id: 'awareness', label: 'Awareness Engine', region: 'awareness', x: -210, y: 85, z: 120, size: 'medium' },
+  { id: 'context', label: 'Deep Context', region: 'awareness', x: -110, y: 175, z: -100, size: 'medium' },
+  { id: 'window', label: 'Window Awareness', region: 'awareness', x: -290, y: 125, z: 60, size: 'small' },
+  { id: 'res_monitor', label: 'Resource Monitor', region: 'awareness', x: -170, y: -35, z: -80, size: 'small' },
+
+  { id: 'memory_db', label: 'Memory DB', region: 'memory', x: 190, y: 105, z: -110, size: 'medium' },
+  { id: 'semantic_fs', label: 'Semantic FS', region: 'memory', x: 90, y: 175, z: 100, size: 'medium' },
+  { id: 'threads', label: 'Semantic Threads', region: 'memory', x: 270, y: 155, z: 50, size: 'medium' },
+  { id: 'retrieval', label: 'Retrieval', region: 'memory', x: 180, y: -25, z: 80, size: 'small' },
+  { id: 'audit', label: 'Thread Audit', region: 'memory', x: 290, y: 45, z: -60, size: 'small' },
+
+  { id: 'triage', label: 'Triage', region: 'action', x: 0, y: -95, z: 30, size: 'medium' },
+  { id: 'desktop', label: 'Desktop Control', region: 'action', x: -70, y: -155, z: -50, size: 'medium' },
+  { id: 'time_travel', label: 'Time Travel', region: 'action', x: 70, y: -155, z: 60, size: 'medium' },
+  { id: 'res_control', label: 'Resource Control', region: 'action', x: 190, y: -115, z: -40, size: 'medium' },
+
+  { id: 'suggestions', label: 'Suggestions', region: 'halo', x: -210, y: 205, z: -40, size: 'small' },
+  { id: 'anticipation', label: 'Anticipation', region: 'halo', x: -270, y: 15, z: 100, size: 'small' },
+  { id: 'cross_device', label: 'Cross-device', region: 'halo', x: -140, y: -115, z: 140, size: 'small' },
+  { id: 'nudges', label: 'Nudges', region: 'halo', x: 210, y: 205, z: 60, size: 'small' },
+  { id: 'goals', label: 'Goals', region: 'halo', x: 280, y: -45, z: -100, size: 'small' },
+  { id: 'model_hub', label: 'Model Hub', region: 'halo', x: 0, y: -185, z: 0, size: 'small' }
+];
+
+const edgesData = [
+  { source: 'window', target: 'awareness' },
+  { source: 'res_monitor', target: 'awareness' },
+  { source: 'awareness', target: 'router' },
+  { source: 'context', target: 'prompt' },
+  { source: 'router', target: 'core' },
+  { source: 'intent', target: 'core' },
+  { source: 'prompt', target: 'model_hub' },
+  { source: 'model_hub', target: 'core' },
+  { source: 'core', target: 'memory_db' },
+  { source: 'memory_db', target: 'retrieval' },
+  { source: 'retrieval', target: 'core' },
+  { source: 'semantic_fs', target: 'threads' },
+  { source: 'threads', target: 'memory_db' },
+  { source: 'audit', target: 'threads' },
+  { source: 'core', target: 'triage' },
+  { source: 'triage', target: 'desktop' },
+  { source: 'triage', target: 'res_control' },
+  { source: 'triage', target: 'time_travel' },
+  { source: 'res_monitor', target: 'res_control' },
+  { source: 'threads', target: 'suggestions' },
+  { source: 'anticipation', target: 'intent' },
+  { source: 'suggestions', target: 'nudges' },
+  { source: 'goals', target: 'router' },
+  { source: 'cross_device', target: 'desktop' }
+];
+
+// --- WebGL Setup ---
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x000000, 0.001);
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 1, 3000);
+camera.position.z = 900;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+document.getElementById('webgl-container').appendChild(renderer.domElement);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.05;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 1.5;
+
+const universe = new THREE.Group();
+scene.add(universe);
+
+// Background particles
+const bgGeo = new THREE.BufferGeometry();
+const bgPts = [];
+for(let i=0; i<1500; i++) {
+   bgPts.push((Math.random()-0.5)*2000, (Math.random()-0.5)*2000, (Math.random()-0.5)*2000);
+}
+bgGeo.setAttribute('position', new THREE.Float32BufferAttribute(bgPts, 3));
+const bgMat = new THREE.PointsMaterial({ color: 0x88ccff, size: 2, transparent: true, opacity: 0.3 });
+scene.add(new THREE.Points(bgGeo, bgMat));
+
+// --- Parse 2D SVG Paths to 3D Geometry ---
+const tempSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+const tempPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+tempSvg.appendChild(tempPath);
+document.body.appendChild(tempSvg);
+
+const pathPointsList = [];
+rawPaths.forEach(d => {
+    tempPath.setAttribute("d", d);
+    const len = tempPath.getTotalLength();
+    const pts = [];
+    for(let i=0; i<=50; i++) {
+        const p = tempPath.getPointAtLength(len * i / 50);
+        // Flip Y because ThreeJS Y is up
+        pts.push(new THREE.Vector3(p.x - 390, -(p.y - 305), 0));
+    }
+    pathPointsList.push(pts);
+});
+tempSvg.remove();
+
+// Create 3D Volumetric Brain
+const brainLines = [];
+const layers = 14;
+for(let i = -layers; i <= layers; i++) {
+    const z = i * 12; 
+    const scale = Math.cos((i / layers) * (Math.PI / 2)); 
+    const isCenter = Math.abs(i) <= 2;
+    
+    pathPointsList.forEach(pts => {
+        const scaledPts = pts.map(p => new THREE.Vector3(p.x * scale, p.y * scale, z));
+        const geo = new THREE.BufferGeometry().setFromPoints(scaledPts);
+        
+        let color = isCenter ? 0x009dff : 0x003cff;
+        let opacity = isCenter ? 0.3 : 0.08;
+        
+        const mat = new THREE.LineBasicMaterial({ 
+            color: color, transparent: true, opacity: opacity, blending: THREE.AdditiveBlending
+        });
+        const line = new THREE.Line(geo, mat);
+        universe.add(line);
+        brainLines.push({ line, baseOpacity: opacity, isCenter });
+    });
+}
+
+// --- Render Connections (Edges) ---
+const edgeObjects = {};
+edgesData.forEach(e => {
+  const n1 = nodesData.find(n => n.id === e.source);
+  const n2 = nodesData.find(n => n.id === e.target);
+  if(!n1 || !n2) return;
+  
+  const p1 = new THREE.Vector3(n1.x, n1.y, n1.z);
+  const p2 = new THREE.Vector3(n2.x, n2.y, n2.z);
+  
+  const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
+  const dist = p1.distanceTo(p2);
+  const dir = mid.clone().normalize();
+  if(dir.lengthSq() < 0.01) dir.set(0,1,0);
+  
+  const cp = mid.add(dir.multiplyScalar(dist * 0.3));
+  
+  const curve = new THREE.QuadraticBezierCurve3(p1, cp, p2);
+  const pts = curve.getPoints(20);
+  const geo = new THREE.BufferGeometry().setFromPoints(pts);
+  const mat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.15 });
+  const line = new THREE.Line(geo, mat);
+  universe.add(line);
+  
+  edgeObjects[`${e.source}-${e.target}`] = { curve, line };
+});
+
+// --- Create DOM Nodes ---
+const nodesContainer = document.getElementById('nodes-container');
+nodesData.forEach(n => {
+  const el = document.createElement('div');
+  el.className = `node ${n.size} region-${n.region}`;
+  el.id = `node-${n.id}`;
+  el.dataset.id = n.id;
+  el.innerHTML = `
+    <div class="core-inner"></div>
+    <div class="label-container"><span class="label">${n.label}</span></div>
+  `;
+  nodesContainer.appendChild(el);
+});
+
+// --- Pulse System ---
+function createGlowSprite(color) {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const ctx = c.getContext('2d');
+  const grad = ctx.createRadialGradient(32,32,0, 32,32,32);
+  grad.addColorStop(0, color);
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0,0,64,64);
+  const tex = new THREE.CanvasTexture(c);
+  return new THREE.SpriteMaterial({ map: tex, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
+}
+
+function spawnPulse(source, target, colorHex) {
+  const edge = edgeObjects[`${source}-${target}`];
+  if(!edge) return;
+  
+  const mat = createGlowSprite(colorHex);
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(40, 40, 1);
+  universe.add(sprite);
+  
+  let progress = 0;
+  function animatePulse() {
+    progress += 0.02;
+    if(progress <= 1) {
+      const pt = edge.curve.getPoint(progress);
+      sprite.position.copy(pt);
+      requestAnimationFrame(animatePulse);
+    } else {
+      universe.remove(sprite);
+    }
+  }
+  animatePulse();
+}
+
+// Event Sequencer
+function runSequence(seq, color) {
+  let delay = 0;
+  seq.forEach(step => {
+    setTimeout(() => {
+      if (step.source && step.target) {
+        spawnPulse(step.source, step.target, color);
+        const sNode = document.getElementById(`node-${step.source}`);
+        const tNode = document.getElementById(`node-${step.target}`);
+        if(sNode) sNode.classList.add('pulse-active');
+        if(tNode) setTimeout(() => tNode.classList.add('pulse-active'), step.duration * 0.8);
+        setTimeout(() => {
+          if(sNode) sNode.classList.remove('pulse-active');
+          if(tNode) tNode.classList.remove('pulse-active');
+        }, step.duration + 400);
+      }
+    }, delay);
+    delay += (step.duration * 0.8);
+  });
+}
+
+const eventTypes = [
+  { type: 'Assistant Request', text: 'processing natural language intent', color: '#a855f7', seq: [ {source:'awareness',target:'router',duration:500}, {source:'router',target:'core',duration:400}, {source:'core',target:'triage',duration:400}, {source:'triage',target:'desktop',duration:500} ] },
+  { type: 'Semantic Update', text: 'indexing new filesystem artifacts', color: '#3b82f6', seq: [ {source:'semantic_fs',target:'threads',duration:500}, {source:'threads',target:'memory_db',duration:400}, {source:'threads',target:'suggestions',duration:500}, {source:'memory_db',target:'core',duration:500} ] },
+  { type: 'Resource Alert', text: 'memory usage spike detected', color: '#ef4444', seq: [ {source:'res_monitor',target:'res_control',duration:400}, {source:'res_monitor',target:'awareness',duration:400}, {source:'awareness',target:'router',duration:400} ] },
+  { type: 'Context Retrieval', text: 'pulling deep window context', color: '#06b6d4', seq: [ {source:'window',target:'awareness',duration:400}, {source:'awareness',target:'router',duration:350}, {source:'router',target:'core',duration:350}, {source:'core',target:'memory_db',duration:450}, {source:'memory_db',target:'retrieval',duration:350}, {source:'retrieval',target:'core',duration:450}, {source:'context',target:'prompt',duration:450} ] }
+];
+
+let currentSeqIndex = 0;
+function triggerNextEvent() {
+  const ev = eventTypes[currentSeqIndex];
+  currentSeqIndex = (currentSeqIndex + 1) % eventTypes.length;
+  
+  const thoughtEl = document.getElementById('thought-text');
+  thoughtEl.style.opacity = '0';
+  setTimeout(() => {
+    thoughtEl.textContent = ev.text;
+    thoughtEl.style.opacity = '1';
+    thoughtEl.style.color = ev.color;
+  }, 300);
+  
+  runSequence(ev.seq, ev.color);
+  setTimeout(triggerNextEvent, 3000 + Math.random() * 2000);
+}
+setTimeout(triggerNextEvent, 1000);
+
+// --- Render Loop & Sync ---
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const time = clock.getElapsedTime();
+  
+  const pulse = Math.sin(time * 2) * 0.5 + 0.5;
+  brainLines.forEach(b => {
+      b.line.material.opacity = b.baseOpacity + (b.isCenter ? pulse * 0.2 : pulse * 0.05);
+  });
+  
+  controls.update(); 
+  
+  nodesData.forEach(n => {
+    const el = document.getElementById(`node-${n.id}`);
+    if(!el) return;
+    
+    const v = new THREE.Vector3(n.x, n.y, n.z);
+    v.applyMatrix4(universe.matrixWorld);
+    v.project(camera);
+    
+    if(v.z > 1) {
+      el.style.display = 'none';
+      return;
+    }
+    el.style.display = 'flex';
+    
+    const x = (v.x * 0.5 + 0.5) * window.innerWidth;
+    const y = (-(v.y * 0.5) + 0.5) * window.innerHeight;
+    
+    const zIndex = Math.round((1 - v.z) * 1000);
+    const scale = Math.max(0.4, 1.2 - v.z);
+    
+    el.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${scale})`;
+    el.style.zIndex = zIndex;
+  });
+  
+  renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// --- Interactions ---
+let isFaulted = false;
+document.getElementById('health-banner').addEventListener('click', () => {
+  isFaulted = !isFaulted;
+  const banner = document.getElementById('health-banner');
+  const auditNode = document.getElementById('node-audit');
+  
+  if(isFaulted) {
+    if(auditNode) auditNode.classList.add('degraded');
+    banner.innerHTML = `<div class="dot orange"></div><span>Anion is experiencing issues &middot; 23 active &middot; <span style="color:#ef4444">1 degraded</span></span>`;
+  } else {
+    if(auditNode) auditNode.classList.remove('degraded');
+    banner.innerHTML = `<div class="dot green"></div><span>Anion is healthy &middot; 24 active &middot; 0 degraded</span>`;
+  }
+});
+
+const panel = document.getElementById('glass-panel');
+document.querySelectorAll('.node').forEach(node => {
+  node.addEventListener('mouseenter', (e) => {
+    const id = node.dataset.id;
+    controls.autoRotate = false; 
+    
+    Object.keys(edgeObjects).forEach(key => {
+        if(key.startsWith(id+'-') || key.endsWith('-'+id)) {
+            edgeObjects[key].line.material.opacity = 0.8;
+            edgeObjects[key].line.material.color.setHex(0xffffff);
+        } else {
+            edgeObjects[key].line.material.opacity = 0.05;
+        }
+    });
+    
+    const nData = nodesData.find(n => n.id === id);
+    panel.innerHTML = `
+      <div style="font-weight:600;margin-bottom:8px;color:#fff">${nData.label}</div>
+      <div style="font-size:11px;color:#94a3b8">Region: <span style="color:#fff">${nData.region.toUpperCase()}</span></div>
+    `;
+    panel.style.display = 'block';
+  });
+  
+  node.addEventListener('mousemove', (e) => {
+    panel.style.left = (e.clientX + 15) + 'px';
+    panel.style.top = (e.clientY + 15) + 'px';
+  });
+  
+  node.addEventListener('mouseleave', () => {
+    controls.autoRotate = true;
+    panel.style.display = 'none';
+    Object.keys(edgeObjects).forEach(key => {
+        edgeObjects[key].line.material.opacity = 0.15;
+    });
+  });
+});
+</script>
+</body>
+</html>

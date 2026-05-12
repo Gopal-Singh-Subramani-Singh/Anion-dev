@@ -2331,6 +2331,60 @@ class EventLogger:
                     cur.execute("CREATE INDEX IF NOT EXISTS idx_perf_trace_name ON perf_traces(trace_name);")
                     cur.execute("CREATE INDEX IF NOT EXISTS idx_perf_recorded ON perf_traces(recorded_at);")
 
+                    # --- Phase K (Kernel Intelligence): deep_context_events table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS deep_context_events (
+                            id TEXT PRIMARY KEY,
+                            source TEXT NOT NULL,
+                            app TEXT DEFAULT '',
+                            summary TEXT DEFAULT '',
+                            confidence REAL DEFAULT 0.0,
+                            created_at TEXT NOT NULL,
+                            persisted INTEGER DEFAULT 0
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_dce_source ON deep_context_events(source);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_dce_created ON deep_context_events(created_at);")
+
+                    # --- Phase K (Kernel Intelligence): resource_policies table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS resource_policies (
+                            id TEXT PRIMARY KEY,
+                            policy_type TEXT NOT NULL,
+                            targets_json TEXT DEFAULT '[]',
+                            started_at TEXT NOT NULL,
+                            expires_at TEXT NOT NULL,
+                            status TEXT NOT NULL DEFAULT 'active',
+                            rollback_json TEXT DEFAULT '{}'
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_rp_status ON resource_policies(status);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_rp_expires ON resource_policies(expires_at);")
+
+                    # --- Phase K (Kernel Intelligence): snapshots table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS snapshots (
+                            id TEXT PRIMARY KEY,
+                            backend TEXT NOT NULL DEFAULT 'file_copy',
+                            scope_type TEXT NOT NULL DEFAULT 'file',
+                            scope_id TEXT DEFAULT '',
+                            label TEXT DEFAULT '',
+                            created_at TEXT NOT NULL,
+                            metadata_json TEXT DEFAULT '{}',
+                            status TEXT NOT NULL DEFAULT 'active'
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_snap_scope ON snapshots(scope_type, scope_id);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_snap_created ON snapshots(created_at);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_snap_status ON snapshots(status);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_snap_label ON snapshots(label);")
+
                     self._conn.commit()
                 return
             except sqlite3.OperationalError as e:

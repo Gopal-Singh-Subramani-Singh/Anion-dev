@@ -17,6 +17,13 @@ Design constraints:
   - Bounded: graph caps, query limits, timeouts
 """
 
+# Phase S: Thread Engine import
+try:
+    from semantic_threads import SemanticThreadEngine
+    HAS_THREAD_ENGINE = True
+except ImportError:
+    HAS_THREAD_ENGINE = False
+
 import hashlib
 import json
 import math
@@ -1230,9 +1237,16 @@ class SemanticSystem:
             conn, lock, event_logger
         )
 
-        # Background processing
         self._bg_lock = threading.Lock()
         self._update_count = 0
+
+        # Phase S: Thread engine (lazy init)
+        self._thread_engine = None
+        if HAS_THREAD_ENGINE:
+            try:
+                self._thread_engine = SemanticThreadEngine(conn, lock, event_logger)
+            except Exception:
+                pass
 
     def track_file(self, path: str, tags: List[str] = None,
                    summary: str = "", workspace_ids: List[int] = None) -> Optional[Dict]:
@@ -1278,6 +1292,14 @@ class SemanticSystem:
                         self.embeddings.embed_file(path)
                     except Exception:
                         pass
+            # Phase S: Update thread membership
+            if self._thread_engine:
+                try:
+                    fid = FileIdentity.file_id(path)
+                    self._thread_engine.update_threads_for_file(
+                        fid, path, {"workspace": ""})
+                except Exception:
+                    pass
             self._update_count += 1
             return updated
         else:
@@ -1417,12 +1439,20 @@ class SemanticSystem:
 
     def get_stats(self) -> Dict[str, Any]:
         """Get system-wide statistics."""
-        return {
+        stats = {
             "tracked_files_active": self.metadata.count("active"),
             "tracked_files_inactive": self.metadata.count("inactive"),
             "total_relationships": self.graph.total_count(),
             "update_count": self._update_count,
         }
+        # Phase S: Thread stats
+        if self._thread_engine:
+            try:
+                threads = self._thread_engine.list_threads(limit=100)
+                stats["active_threads"] = len(threads)
+            except Exception:
+                stats["active_threads"] = 0
+        return stats
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1643,4 +1673,26 @@ class SemanticEventHandler:
                 return row[0] or 0
         except Exception:
             return 0
+
+
+def main():
+    import os
+    import threading
+    print("[anion-semantic] Starting Semantic Indexer Service...")
+    from anion_ct import EventLogger
+    logger = EventLogger()
+    system = SemanticSystem(logger._conn, logger._lock, logger)
+    handler = SemanticEventHandler(system, logger)
+    handler.start()
+    
+    import time
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        handler.stop()
+        print("[anion-semantic] Stopping...")
+
+if __name__ == "__main__":
+    main()
 

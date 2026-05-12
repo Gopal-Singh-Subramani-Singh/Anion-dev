@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Phase 1 Hardening Tests — Feedback System, Context Stabilization, Workspace Grouping
-
+"i am Gopal"
 Tests cover:
   - Feedback referential integrity
   - Feedback deduplication
@@ -14,7 +14,7 @@ Tests cover:
   - Max files cap enforcement
   - Performance safeguards
 """
-
+import math
 import os
 import sys
 import time

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-assistant/request_router.py — Phase F: Unified Grounded Request Pipeline
+assistant/request_router.py — Phase F+K: Unified Grounded Request Pipeline
 
 Canonical request entry point for ALL assistant interactions regardless
 of UI surface (full assistant, ambient bar, suggestion chip, nudge,
@@ -39,6 +39,11 @@ class RequestClass:
     EXECUTION_INTENT = "execution_intent"
     EXECUTION_ENVIRONMENT = "execution_environment_intent"  # Phase G
     META_QUERY = "meta_query"
+    # Phase K: Kernel-Aware Intelligence
+    TRIAGE_INTENT = "triage_intent"
+    DEEP_CONTEXT_QUERY = "deep_context_query"
+    RESOURCE_CONTROL_INTENT = "resource_control_intent"
+    TIME_TRAVEL_INTENT = "time_travel_intent"
     UNKNOWN = "unknown"
 
 
@@ -82,6 +87,81 @@ _GROUNDED_SYSTEM_PATTERNS = [
     ("what failed", "repeated_errors"),
     ("recent errors", "repeated_errors"),
     ("any errors", "repeated_errors"),
+]
+
+# Phase K: Triage intent patterns
+_TRIAGE_PATTERNS = [
+    ("find duplicates", "find_duplicates"),
+    ("duplicate files", "find_duplicates"),
+    ("check for duplicates", "find_duplicates"),
+    ("clean downloads", "clean_downloads"),
+    ("clean up downloads", "clean_downloads"),
+    ("stale downloads", "clean_downloads"),
+    ("organize files", "organize_files"),
+    ("organize my files", "organize_files"),
+    ("tidy up files", "organize_files"),
+    ("clean up files", "cleanup_plan"),
+    ("cleanup plan", "cleanup_plan"),
+    ("free up space", "cleanup_plan"),
+    ("disk space", "cleanup_plan"),
+    ("review trash", "review_trash"),
+    ("show trash", "review_trash"),
+    ("what can i delete", "cleanup_plan"),
+    ("review duplicates", "find_duplicates"),
+]
+
+# Phase K: Deep context patterns
+_DEEP_CONTEXT_PATTERNS = [
+    ("what do you see", "screen_summary"),
+    ("what is on my screen", "screen_summary"),
+    ("summarize screen", "screen_summary"),
+    ("what am i looking at", "screen_summary"),
+    ("what is this error", "visible_error"),
+    ("what error is showing", "visible_error"),
+    ("selected text", "selected_text"),
+    ("what is selected", "selected_text"),
+    ("what text is highlighted", "selected_text"),
+    ("deep context", "deep_context_status"),
+]
+
+# Phase K: Resource control patterns
+_RESOURCE_CONTROL_PATTERNS = [
+    ("focus compute", "focus_compute"),
+    ("focus cpu", "focus_compute"),
+    ("prioritize build", "focus_compute"),
+    ("throttle background", "throttle_background"),
+    ("reduce background", "throttle_background"),
+    ("background apps use", "throttle_background"),
+    ("slow down background", "throttle_background"),
+    ("top processes", "top_processes"),
+    ("what is consuming", "top_processes"),
+    ("resource policies", "list_policies"),
+    ("active policies", "list_policies"),
+    ("stop throttling", "reset_policies"),
+    ("reset resource", "reset_policies"),
+    ("remove limits", "reset_policies"),
+]
+
+# Phase K: Time travel patterns
+_TIME_TRAVEL_PATTERNS = [
+    ("snapshot this", "create_snapshot"),
+    ("take a snapshot", "create_snapshot"),
+    ("save snapshot", "create_snapshot"),
+    ("create snapshot", "create_snapshot"),
+    ("snapshot thread", "snapshot_thread"),
+    ("snapshot workspace", "snapshot_workspace"),
+    ("list snapshots", "list_snapshots"),
+    ("show snapshots", "list_snapshots"),
+    ("my snapshots", "list_snapshots"),
+    ("restore snapshot", "restore_snapshot"),
+    ("go back to", "restore_snapshot"),
+    ("undo changes", "restore_snapshot"),
+    ("revert to", "restore_snapshot"),
+    ("time travel", "list_snapshots"),
+    ("diff snapshot", "diff_snapshot"),
+    ("compare snapshot", "diff_snapshot"),
+    ("changed since snapshot", "diff_snapshot"),
+    ("changes since snapshot", "diff_snapshot"),
 ]
 
 _MEMORY_CONTINUITY_PATTERNS = [
@@ -212,17 +292,37 @@ def classify_request(message: str) -> tuple:
         if pattern in lq:
             return (RequestClass.META_QUERY, sub_type, "keyword")
 
-    # 4. Phase G: Environment intents (before generic execution)
+    # 4. Phase K: Triage intents
+    for pattern, sub_type in _TRIAGE_PATTERNS:
+        if pattern in lq:
+            return (RequestClass.TRIAGE_INTENT, sub_type, "keyword")
+
+    # 5. Phase K: Deep context queries
+    for pattern, sub_type in _DEEP_CONTEXT_PATTERNS:
+        if pattern in lq:
+            return (RequestClass.DEEP_CONTEXT_QUERY, sub_type, "keyword")
+
+    # 6. Phase K: Resource control intents
+    for pattern, sub_type in _RESOURCE_CONTROL_PATTERNS:
+        if pattern in lq:
+            return (RequestClass.RESOURCE_CONTROL_INTENT, sub_type, "keyword")
+
+    # 7. Phase K: Time travel intents
+    for pattern, sub_type in _TIME_TRAVEL_PATTERNS:
+        if pattern in lq:
+            return (RequestClass.TIME_TRAVEL_INTENT, sub_type, "keyword")
+
+    # 8. Phase G: Environment intents (before generic execution)
     for pattern, sub_type in _ENVIRONMENT_PATTERNS:
         if pattern in lq:
             return (RequestClass.EXECUTION_ENVIRONMENT, sub_type, "keyword")
 
-    # 5. Execution intents
+    # 9. Execution intents
     for pattern in _EXECUTION_PATTERNS:
         if lq.startswith(pattern) or f" {pattern}" in f" {lq}":
             return (RequestClass.EXECUTION_INTENT, "action", "keyword")
 
-    # 6. Default: assistant reasoning query
+    # 10. Default: assistant reasoning query
     return (RequestClass.ASSISTANT_REASONING, "", "fallback")
 
 
@@ -250,6 +350,11 @@ class RequestRouter:
         interruption_controller=None,
         event_logger=None,
         desktop_action_executor=None,  # Phase G
+        # Phase K engines
+        triage_engine=None,
+        deep_context_engine=None,
+        resource_policy_assistant=None,
+        recovery_assistant=None,
     ):
         self._grounded = grounded_handlers
         self._composer = response_composer
@@ -258,6 +363,11 @@ class RequestRouter:
         self._interruption = interruption_controller
         self._event_logger = event_logger
         self._desktop_executor = desktop_action_executor  # Phase G
+        # Phase K engines
+        self._triage = triage_engine
+        self._deep_context = deep_context_engine
+        self._resource_policy = resource_policy_assistant
+        self._recovery = recovery_assistant
         self._last_route_meta: Optional[RequestMeta] = None
 
     @property
@@ -314,6 +424,19 @@ class RequestRouter:
 
         elif req_class == RequestClass.EXECUTION_INTENT:
             response = self._handle_execution(meta, message, plan_callback)
+
+        # Phase K routes
+        elif req_class == RequestClass.TRIAGE_INTENT:
+            response = self._handle_triage(meta, sub_type, message, context, memory)
+
+        elif req_class == RequestClass.DEEP_CONTEXT_QUERY:
+            response = self._handle_deep_context(meta, sub_type, context, memory)
+
+        elif req_class == RequestClass.RESOURCE_CONTROL_INTENT:
+            response = self._handle_resource_control(meta, sub_type, message, context, memory)
+
+        elif req_class == RequestClass.TIME_TRAVEL_INTENT:
+            response = self._handle_time_travel(meta, sub_type, message, context, memory)
 
         # 3. If no deterministic response, fall through to LLM
         if response is None:
@@ -617,6 +740,249 @@ class RequestRouter:
         meta.route_type = "plan"
         # Return None — the calling assistant will handle plan creation
         # via the existing intent engine. We just mark the route.
+        return None
+
+    # ── Phase K Handlers ──
+
+    def _handle_triage(
+        self, meta: RequestMeta, sub_type: str,
+        message: str, context: Dict, memory: Dict,
+    ) -> Optional[Dict]:
+        """Phase K: Route triage intents (cleanup, duplicates, organize)."""
+        # Triage queries → deterministic response + plan
+        meta.used_deterministic_handler = True
+        meta.route_type = "triage_plan"
+        meta.handler_name = f"triage_{sub_type}"
+
+        if sub_type in ("find_duplicates", "review_trash"):
+            # Informational — respond with current triage state
+            triage = context.get("triage", {})
+            dup_groups = triage.get("duplicate_groups", 0)
+            if dup_groups > 0:
+                text = f"Found {dup_groups} groups of duplicate files. Want me to review them?"
+            else:
+                text = "No duplicate files detected. Want me to scan your home directory?"
+            return {
+                "content": text,
+                "source": {"source_type": "deterministic", "handler": f"triage_{sub_type}", "confidence": 0.85},
+                "needs_llm": False,
+                "has_offer": True,
+            }
+
+        # Action intents → generate plan
+        if sub_type in ("clean_downloads", "organize_files", "cleanup_plan"):
+            plan = {
+                "intent": sub_type.replace("_", " ").title(),
+                "intent_class": "triage",
+                "steps": [
+                    {"tool": "triage.scan", "args": {"target": sub_type}, "description": f"Scan for {sub_type.replace('_', ' ')}", "risk": "SAFE"},
+                    {"tool": "triage.preview", "args": {}, "description": "Preview cleanup candidates", "risk": "SAFE"},
+                    {"tool": "time_travel.snapshot", "args": {"trigger": "cleanup"}, "description": "Create safety snapshot before cleanup", "risk": "SAFE"},
+                    {"tool": "triage.execute", "args": {}, "description": "Execute cleanup (move to review trash)", "risk": "MODERATE"},
+                ],
+                "summary": f"Scan, preview, snapshot, then {sub_type.replace('_', ' ')} (all reversible via review trash)",
+                "reversible": True,
+            }
+            meta.used_plan_path = True
+            return {
+                "content": f"I'll {sub_type.replace('_', ' ')}. This is reversible — files go to review trash, not deleted.",
+                "source": {"source_type": "triage_plan", "handler": f"triage_{sub_type}", "confidence": 0.85},
+                "plan": plan,
+                "needs_llm": False,
+            }
+
+        return None
+
+    def _handle_deep_context(
+        self, meta: RequestMeta, sub_type: str,
+        context: Dict, memory: Dict,
+    ) -> Optional[Dict]:
+        """Phase K: Route deep context queries (screen, selected text)."""
+        if not self._deep_context:
+            return None
+
+        meta.used_deterministic_handler = True
+        meta.route_type = "deterministic"
+        meta.handler_name = f"deep_context_{sub_type}"
+
+        try:
+            card = self._deep_context.build_context_card()
+
+            if sub_type in ("screen_summary", "deep_context_status"):
+                if card.get("deep_context_available"):
+                    text = card.get("visible_task", "Deep context is active.")
+                    if card.get("selected_text"):
+                        text += f"\nSelected text: {card['selected_text'][:100]}"
+                else:
+                    text = "Deep context is not currently available (no accessibility data from focused app)."
+
+                return {
+                    "content": text,
+                    "source": {"source_type": "deterministic", "handler": f"deep_context_{sub_type}", "confidence": card.get("confidence", 0.5)},
+                    "needs_llm": False,
+                }
+
+            elif sub_type == "visible_error":
+                if card.get("visible_task") and "error" in card["visible_task"].lower():
+                    return {
+                        "content": card["visible_task"],
+                        "source": {"source_type": "deterministic", "handler": "deep_context_error", "confidence": 0.8},
+                        "needs_llm": False,
+                    }
+                # Fall through to LLM for analysis
+                return None
+
+            elif sub_type == "selected_text":
+                selected = self._deep_context.get_selected_text()
+                if selected:
+                    return {
+                        "content": f"Selected text: {selected[:300]}",
+                        "source": {"source_type": "deterministic", "handler": "deep_context_selected", "confidence": 0.9},
+                        "needs_llm": False,
+                    }
+                return {
+                    "content": "No text is currently selected.",
+                    "source": {"source_type": "deterministic", "handler": "deep_context_selected", "confidence": 0.6},
+                    "needs_llm": False,
+                }
+
+        except Exception as e:
+            logger.error("Deep context handler failed: %s", e)
+
+        return None
+
+    def _handle_resource_control(
+        self, meta: RequestMeta, sub_type: str,
+        message: str, context: Dict, memory: Dict,
+    ) -> Optional[Dict]:
+        """Phase K: Route resource control intents."""
+        if not self._resource_policy:
+            # Fallback: route to existing resource_state handler
+            if self._grounded and sub_type == "top_processes":
+                return self._handle_grounded(meta, "resource_state", context, memory, None)
+            return None
+
+        meta.used_deterministic_handler = True
+        meta.route_type = "resource_plan"
+        meta.handler_name = f"resource_{sub_type}"
+
+        try:
+            if sub_type in ("top_processes", "list_policies"):
+                result = self._resource_policy.handle_resource_query(context, memory)
+                return {
+                    "content": result.get("text", "System resources look healthy."),
+                    "source": {"source_type": "deterministic", "handler": f"resource_{sub_type}",
+                               "confidence": result.get("confidence", 0.9), "has_offer": result.get("has_offer", False)},
+                    "needs_llm": False,
+                }
+
+            elif sub_type in ("focus_compute", "throttle_background"):
+                plan_data = self._resource_policy.build_focus_plan(context)
+                if plan_data:
+                    meta.used_plan_path = True
+                    plan = {
+                        "intent": plan_data.get("title", "Focus compute"),
+                        "intent_class": "resource_control",
+                        "steps": [
+                            {"tool": f"resource.{a['kind']}", "args": a,
+                             "description": f"{a['kind']} {a.get('process', '')}", "risk": "SAFE"}
+                            for a in plan_data.get("actions", [])
+                        ],
+                        "summary": plan_data.get("description", ""),
+                        "duration": plan_data.get("duration", "30 minutes"),
+                        "reversible": True,
+                    }
+                    return {
+                        "content": plan_data.get("description", "I can adjust process priorities to focus resources."),
+                        "source": {"source_type": "resource_plan", "handler": f"resource_{sub_type}", "confidence": 0.85},
+                        "plan": plan,
+                        "needs_llm": False,
+                    }
+                return {
+                    "content": "System resources are not under pressure right now. No adjustments needed.",
+                    "source": {"source_type": "deterministic", "handler": f"resource_{sub_type}", "confidence": 0.8},
+                    "needs_llm": False,
+                }
+
+            elif sub_type in ("reset_policies",):
+                return {
+                    "content": "I'll remove all active resource limits and reset priorities.",
+                    "source": {"source_type": "resource_plan", "handler": "resource_reset", "confidence": 0.9},
+                    "plan": {
+                        "intent": "Reset resource policies",
+                        "intent_class": "resource_control",
+                        "steps": [{"tool": "resource.reset_all", "args": {}, "description": "Reset all active policies", "risk": "SAFE"}],
+                        "summary": "Remove all resource throttling and restore normal priorities",
+                        "reversible": True,
+                    },
+                    "needs_llm": False,
+                }
+
+        except Exception as e:
+            logger.error("Resource control handler failed: %s", e)
+
+        return None
+
+    def _handle_time_travel(
+        self, meta: RequestMeta, sub_type: str,
+        message: str, context: Dict, memory: Dict,
+    ) -> Optional[Dict]:
+        """Phase K: Route time travel intents."""
+        if not self._recovery:
+            return None
+
+        meta.used_deterministic_handler = True
+        meta.route_type = "time_travel"
+        meta.handler_name = f"time_travel_{sub_type}"
+
+        try:
+            if sub_type == "list_snapshots":
+                result = self._recovery.handle_snapshot_query(context, memory)
+                return {
+                    "content": result.get("text", "No snapshots available."),
+                    "source": {"source_type": "deterministic", "handler": "time_travel_list",
+                               "confidence": result.get("confidence", 0.7), "has_offer": result.get("has_offer", False)},
+                    "needs_llm": False,
+                }
+
+            elif sub_type in ("create_snapshot", "snapshot_thread", "snapshot_workspace"):
+                scope_type = "file"
+                scope_id = ""
+                if sub_type == "snapshot_thread":
+                    scope_type = "thread"
+                    scope_id = context.get("active_thread", "")
+                elif sub_type == "snapshot_workspace":
+                    scope_type = "workspace"
+                    scope_id = context.get("workspace", "")
+
+                plan = self._recovery.build_snapshot_plan(scope_type, scope_id)
+                meta.used_plan_path = True
+                return {
+                    "content": f"I'll create a {scope_type} snapshot{' for ' + scope_id if scope_id else ''}.",
+                    "source": {"source_type": "time_travel_plan", "handler": f"time_travel_{sub_type}", "confidence": 0.9},
+                    "plan": plan,
+                    "needs_llm": False,
+                }
+
+            elif sub_type == "restore_snapshot":
+                return {
+                    "content": "Which snapshot would you like to restore from? I can show a diff preview first.",
+                    "source": {"source_type": "deterministic", "handler": "time_travel_restore", "confidence": 0.8},
+                    "needs_llm": False,
+                    "has_offer": True,
+                }
+
+            elif sub_type == "diff_snapshot":
+                return {
+                    "content": "Which snapshot would you like to compare against the current state?",
+                    "source": {"source_type": "deterministic", "handler": "time_travel_diff", "confidence": 0.8},
+                    "needs_llm": False,
+                    "has_offer": True,
+                }
+
+        except Exception as e:
+            logger.error("Time travel handler failed: %s", e)
+
         return None
 
     # ── Logging ──
