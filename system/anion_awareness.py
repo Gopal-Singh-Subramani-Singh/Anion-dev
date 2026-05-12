@@ -212,9 +212,10 @@ class AwarenessEngine:
         engine.stop()
     """
 
-    def __init__(self, event_logger=None, on_session_reset=None):
+    def __init__(self, event_logger=None, on_session_reset=None, window_manager=None):
         self._logger = event_logger
         self._on_session_reset = on_session_reset
+        self._wm = window_manager  # Phase G
         self._stop = threading.Event()
         self._lock = threading.RLock()
 
@@ -307,7 +308,7 @@ class AwarenessEngine:
     def get_context_dict(self) -> Dict[str, Any]:
         """Get awareness data as a dict for context engine integration."""
         snap = self.get_snapshot()
-        return {
+        out = {
             "active_window": snap.active_window,
             "active_window_title": snap.active_window_title,
             "session_duration_minutes": snap.session_minutes,
@@ -322,6 +323,15 @@ class AwarenessEngine:
             "window_switch_count": snap.window_switch_count,
             "session_active": not snap.idle_state,
         }
+        
+        # Phase G: Inject desktop state
+        if self._wm:
+            try:
+                out["desktop"] = self._wm.get_context_dict()
+            except Exception:
+                pass
+                
+        return out
 
     def reset_session(self, reason: str = "manual_or_idle") -> None:
         """Reset session timer (called on long idle recovery or reboot)."""

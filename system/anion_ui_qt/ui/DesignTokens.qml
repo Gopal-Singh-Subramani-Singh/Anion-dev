@@ -184,4 +184,15 @@ QtObject {
     readonly property int maxActivityItems: 100    // Activity feed cap
     readonly property int maxChatMessages: 50      // Chat history limit
     readonly property int maxCardHeight: 120       // Suggestion card max height
+
+    // ══════════════════════════════════════
+    // PHASE E: AMBIENT PRESENCE BAR
+    // ══════════════════════════════════════
+    readonly property int ambientBarHeight: 30
+    readonly property int ambientBarRadius: 15
+    readonly property color ambientBarBg: Qt.rgba(0.04, 0.05, 0.08, 0.88)
+    readonly property color ambientBarBorder: Qt.rgba(1, 1, 1, 0.06)
+    readonly property color ambientNudgeAccent: "#ff6a3d"
+    readonly property color ambientThinkingAccent: "#a855f7"
+    readonly property color ambientIdleAccent: "#4a8cff"
 }

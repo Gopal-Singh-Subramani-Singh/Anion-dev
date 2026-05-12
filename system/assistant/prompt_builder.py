@@ -199,6 +199,18 @@ def _format_context_block(context: Dict[str, Any]) -> str:
         if activity_summary:
             lines.append(f"Recent activity: {activity_summary}")
 
+    # Phase G: Desktop Environment State
+    desktop = context.get("desktop", {})
+    if desktop and desktop.get("desktop_available"):
+        dt_lines = []
+        if desktop.get("desktop_focused_workspace"):
+            dt_lines.append(f"Focused WS: {desktop['desktop_focused_workspace']}")
+        apps = desktop.get("desktop_active_apps", [])
+        if apps:
+            dt_lines.append(f"Open apps: {', '.join(apps[:6])}")
+        if dt_lines:
+            lines.append("Desktop: " + "; ".join(dt_lines))
+
     if not lines:
         return ""
 
@@ -367,20 +379,25 @@ def _format_user_block(user_input: str, mode: str) -> str:
 
 
 def _summarize_events(events: list) -> str:
-    """Create a compact summary of recent events."""
+    """Create a compact summary of recent events including metadata."""
     if not events:
         return ""
     summaries = []
-    for ev in events[:5]:
+    for ev in events[:15]:
         if isinstance(ev, dict):
             event_name = ev.get("event", "")
+            meta = ev.get("meta", {})
             if event_name:
-                # Clean up event names for readability
                 clean = event_name.replace(".", " ").replace("_", " ")
+                if meta and isinstance(meta, dict):
+                    # Try to extract useful info like path, process, or query
+                    target = meta.get("path") or meta.get("query") or meta.get("process") or meta.get("window")
+                    if target:
+                        clean += f" ({_truncate(str(target), 40)})"
                 summaries.append(clean)
         elif isinstance(ev, str):
-            summaries.append(ev[:50])
-    return ", ".join(summaries) if summaries else ""
+            summaries.append(ev[:60])
+    return "; ".join(summaries) if summaries else ""
 
 
 def _truncate(text: str, max_len: int) -> str:

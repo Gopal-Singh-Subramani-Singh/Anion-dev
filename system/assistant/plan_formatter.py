@@ -155,6 +155,24 @@ def _action_to_natural(action_desc: str) -> str:
         path = desc.replace("xdg-open", "").strip()
         return f"open `{path}`"
 
+    # Phase G: Environment action translations
+    if lower == "focus_window" or lower.startswith("focus window"):
+        return "switch focus to the window"
+    elif lower == "move_window" or lower.startswith("move window"):
+        return "move the window"
+    elif lower == "switch_workspace":
+        return "switch workspace"
+    elif lower == "launch_app":
+        return "launch the application"
+    elif lower == "focus_mode_enter":
+        return "enter focus mode"
+    elif lower == "focus_mode_exit":
+        return "exit focus mode"
+    elif lower == "analyze_layout":
+        return "analyze current window layout"
+    elif lower == "suggest_layout":
+        return "suggest an optimal window arrangement"
+
     # If it's already fairly readable, just lowercase the first letter
     if len(desc) > 5 and desc[0].isupper() and " " in desc:
         return _lowercase_first(desc)

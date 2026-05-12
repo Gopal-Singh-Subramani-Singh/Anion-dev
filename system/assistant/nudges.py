@@ -259,14 +259,27 @@ class NudgeEngine:
             return None
 
         active_window = ctx.get("active_window", "")
-        hint = f" while using {active_window}" if active_window else ""
+        active_title = ctx.get("active_window_title", "")
+
+        # Phase F: Grounded explanation with context
+        build_apps = ["terminal", "konsole", "gnome-terminal", "alacritty", "kitty",
+                       "wezterm", "cargo", "make", "gcc", "npm", "node", "python"]
+        is_build_context = any(app in active_window.lower() for app in build_apps) if active_window else False
+
+        if is_build_context:
+            hint = f" while your dev build is active in {active_window}"
+            text = f"CPU is spiking{hint}. Want me to check what's consuming it?"
+        elif active_window:
+            text = f"CPU usage is at {cpu:.0f}% while you're in {active_window}. A heavy process may be running."
+        else:
+            text = f"CPU usage is at {cpu:.0f}%. A heavy process may be running."
 
         return NudgeEvent(
             nudge_type="cpu_spike",
-            text=f"CPU usage is at {cpu:.0f}%{hint}. A heavy process may be running.",
+            text=text,
             confidence=0.8,
             timestamp=now,
-            metadata={"cpu": cpu, "active_window": active_window},
+            metadata={"cpu": cpu, "active_window": active_window, "is_build_context": is_build_context},
         )
 
     def _check_idle_recovery(self, ctx: Dict, now: float) -> Optional[NudgeEvent]:
@@ -301,7 +314,7 @@ class NudgeEngine:
 
                 return NudgeEvent(
                     nudge_type="idle_recovery",
-                    text=f"Welcome back! You were away for {int(idle_duration / 60)} minutes.{hint}",
+                    text=f"You were paused for {int(idle_duration / 60)} minutes.{hint} Ready to pick up?",
                     confidence=0.7,
                     timestamp=now,
                     metadata={"idle_duration_minutes": round(idle_duration / 60, 1)},

@@ -101,6 +101,29 @@ Window {
     }
 
     // ══════════════════════════════════════
+    // PHASE E: AMBIENT PRESENCE BAR
+    // ══════════════════════════════════════
+    AmbientPresenceBar {
+        id: ambientPresenceBar
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: 6
+        z: 800
+
+        anionStatus: backend.ambientAnionStatus
+        workspaceLabel: backend.ambientWorkspaceLabel
+        sessionDuration: backend.ambientSessionDuration
+        focusContext: backend.ambientFocusContext
+        hasNudge: backend.ambientHasNudge
+        nudgePreview: backend.ambientNudgePreview
+        isThinking: backend.ambientIsThinking
+        presenceColor: backend.ambientPresenceColor
+
+        onBarClicked: backend.ambientBarClicked()
+        onNudgeDismissed: backend.dismissAmbientNudge()
+    }
+
+    // ══════════════════════════════════════
     // TOP CONTROLS (Collapsible Panel Toggles)
     // ══════════════════════════════════════
     Row {
