@@ -40,6 +40,7 @@ Window {
         }
     }
 
+    // ── Resizing Logic ──
     // Resize handle
     Rectangle {
         width: 20
@@ -95,6 +96,7 @@ Window {
     Shortcut { sequence: "Ctrl+6"; onActivated: { tabStack.currentIndex = 5; backend.setActiveTab(5); backend.refreshSuggestionFeed() } }
     Shortcut { sequence: "Ctrl+7"; onActivated: { tabStack.currentIndex = 6; backend.setActiveTab(6); backend.openAssistantChat() } }
     Shortcut { sequence: "Ctrl+8"; onActivated: { tabStack.currentIndex = 7; backend.setActiveTab(7); backend.refreshModelHub() } }
+    Shortcut { sequence: "Ctrl+9"; onActivated: { tabStack.currentIndex = 8; backend.setActiveTab(8) } }
 
     // ── Removed Background Grid ──
 
@@ -256,7 +258,8 @@ Window {
                 { icon: "📂", label: "WORKSPACE", accent: "#22d3ee" },
                 { icon: "💡", label: "SUGGEST", accent: "#fbbf24" },
                 { icon: "💬", label: "ASSIST", accent: "#34d399" },
-                { icon: "🧩", label: "MODELS", accent: "#e879f9" }
+                { icon: "🧩", label: "MODELS", accent: "#e879f9" },
+                { icon: "🧬", label: "BRAIN", accent: "#06b6d4" }
             ]
             delegate: Rectangle {
                 width: tokens.tabPillWidth; height: tokens.tabPillHeight; radius: tokens.radiusPill
@@ -299,6 +302,7 @@ Window {
                         if (index === 5) backend.refreshSuggestionFeed();
                         if (index === 6) backend.openAssistantChat();
                         if (index === 7) backend.refreshModelHub();
+                        // No specific refresh needed for Brain tab (8) yet
                     }
                 }
             }
@@ -2020,6 +2024,14 @@ Window {
         // ════════════════════════════════════════
         ModelHubPage {
             tokens: win.tokens
+        }
+
+        // ════════════════════════════════════════
+        // TAB 8: BRAIN (Phase UX-K++++)
+        // ════════════════════════════════════════
+        BrainPage {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
         }
 
     } // End of StackLayout

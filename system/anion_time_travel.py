@@ -31,6 +31,52 @@ from anion_ct import EventLogger
 
 SNAPSHOT_BASE = os.path.expanduser("~/.anion/snapshots")
 
+# Directories and patterns to ALWAYS exclude from snapshots.
+# These are reproducible artifacts that waste disk and copy time.
+SNAPSHOT_EXCLUDE_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "env",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    "node_modules",
+    "target",         # Rust/Cargo build cache
+    "dist",
+    "build",
+    ".next",
+    ".nuxt",
+    ".tox",
+    ".eggs",
+    "*.egg-info",
+    ".cache",
+    ".cargo",
+    ".rustup",
+}
+
+# Max file size to include in snapshot (50 MB)
+SNAPSHOT_MAX_FILE_SIZE = 50 * 1024 * 1024
+
+
+def _snapshot_ignore(directory, contents):
+    """shutil.copytree ignore function: skip heavy reproducible dirs and large files."""
+    ignored = []
+    for name in contents:
+        # Skip excluded directory names
+        if name in SNAPSHOT_EXCLUDE_DIRS or name.endswith(".egg-info"):
+            ignored.append(name)
+            continue
+        fullpath = os.path.join(directory, name)
+        # Skip large files (binaries, archives, etc.)
+        if os.path.isfile(fullpath):
+            try:
+                if os.path.getsize(fullpath) > SNAPSHOT_MAX_FILE_SIZE:
+                    ignored.append(name)
+            except OSError:
+                pass
+    return set(ignored)
+
 
 def _iso_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -133,11 +179,25 @@ class FileCopySnapshotBackend(SnapshotBackend):
         return True
 
     def create_file_snapshot(self, source: str, dest: str) -> bool:
-        """Copy source to dest as a snapshot."""
+        """Copy source to dest as a snapshot.
+
+        Directories are copied with smart exclusions (see _snapshot_ignore):
+          - .git, .venv, node_modules, target/, __pycache__, dist/, build/
+          - Individual files larger than SNAPSHOT_MAX_FILE_SIZE (50 MB)
+        This keeps snapshots small and fast.
+        """
         try:
             if os.path.isdir(source):
-                shutil.copytree(source, dest, symlinks=True)
+                shutil.copytree(
+                    source, dest,
+                    symlinks=True,
+                    ignore=_snapshot_ignore,
+                    dirs_exist_ok=True,
+                )
             else:
+                # Single file: skip if too large
+                if os.path.getsize(source) > SNAPSHOT_MAX_FILE_SIZE:
+                    return False
                 os.makedirs(dest, exist_ok=True)
                 shutil.copy2(source, os.path.join(dest, os.path.basename(source)))
             return True

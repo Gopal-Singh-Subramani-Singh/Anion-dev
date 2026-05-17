@@ -2385,6 +2385,68 @@ class EventLogger:
                     cur.execute("CREATE INDEX IF NOT EXISTS idx_snap_status ON snapshots(status);")
                     cur.execute("CREATE INDEX IF NOT EXISTS idx_snap_label ON snapshots(label);")
 
+                    # --- Phase 10 (Triage & Maintenance): triage_scans table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS triage_scans (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          path TEXT NOT NULL,
+                          started_at TEXT NOT NULL,
+                          completed_at TEXT,
+                          files_scanned INTEGER DEFAULT 0,
+                          duplicates_found INTEGER DEFAULT 0,
+                          suggestions_generated INTEGER DEFAULT 0,
+                          status TEXT NOT NULL DEFAULT 'running'
+                                 CHECK(status IN ('running','completed','failed')),
+                          metadata TEXT DEFAULT '{}'
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_scans_path ON triage_scans(path);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_scans_status ON triage_scans(status);")
+
+                    # --- Phase 10 (Triage & Maintenance): triage_file_cache table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS triage_file_cache (
+                          path TEXT PRIMARY KEY,
+                          sha256 TEXT NOT NULL,
+                          phash TEXT DEFAULT '',
+                          size INTEGER NOT NULL,
+                          mtime REAL NOT NULL,
+                          atime REAL DEFAULT 0.0,
+                          file_type TEXT DEFAULT 'unknown',
+                          category TEXT DEFAULT '',
+                          scanned_at TEXT NOT NULL
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_cache_sha256 ON triage_file_cache(sha256);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_cache_phash ON triage_file_cache(phash);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_cache_type ON triage_file_cache(file_type);")
+
+                    # --- Phase 10 (Triage & Maintenance): triage_actions table ---
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS triage_actions (
+                          id INTEGER PRIMARY KEY AUTOINCREMENT,
+                          action_type TEXT NOT NULL
+                                      CHECK(action_type IN ('move','trash','tag','group','link','restore')),
+                          source_path TEXT NOT NULL,
+                          dest_path TEXT DEFAULT '',
+                          metadata TEXT DEFAULT '{}',
+                          status TEXT NOT NULL DEFAULT 'pending'
+                                 CHECK(status IN ('pending','executed','undone','failed')),
+                          created_at TEXT NOT NULL,
+                          executed_at TEXT,
+                          undone_at TEXT
+                        );
+                        """
+                    )
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_actions_status ON triage_actions(status);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_actions_type ON triage_actions(action_type);")
+                    cur.execute("CREATE INDEX IF NOT EXISTS idx_triage_actions_created ON triage_actions(created_at);")
+
                     self._conn.commit()
                 return
             except sqlite3.OperationalError as e:

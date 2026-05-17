@@ -31,7 +31,7 @@ def ask_vision_api(prompt: str) -> str:
     payload = {
         "model": "llava:7b",
         "prompt": prompt,
-        "images": [b64_image],
+        "images": [capture_screen_base64()],
         "stream": False,
         "options": {"num_predict": 300}
     }

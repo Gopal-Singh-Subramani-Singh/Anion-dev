@@ -6289,7 +6289,7 @@ class AnionBackend(QObject):
             })
         ram_gb = hw.get("ram_gb", 0)
         avail_gb = hw.get("ram_available_gb", 0)
-        cpu_count = hw.get("cpu_count", 0)
+        cpu_count = hw.get("_count", 0)
         hw_str = f"{ram_gb}GB RAM · {avail_gb:.1f}GB free · {cpu_count} cores"
         self._model_hub_filtered = models
         self._model_hub_installed = installed

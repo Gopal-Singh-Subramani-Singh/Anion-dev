@@ -60,6 +60,11 @@ CONN_TIMEOUT_SEC = 5.0
 
 # Phase 8A: module-level workspace engine (initialized in main())
 _workspace_engine = None
+_triage_engine = None
+_dedup_engine = None
+_trash_mgr = None
+_resource_monitor = None
+_time_travel_engine = None
 
 # Phase B: module-level awareness engine (initialized in main())
 _awareness_engine = None
@@ -889,6 +894,90 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             except Exception as e:
                 return {"ok": False, "error": f"Backfill failed: {e}"}
 
+        # ── Phase K: Triage Operations ──
+
+        elif op == "triage_scan":
+            if _triage_engine is None:
+                return {"ok": False, "error": "Triage engine not available"}
+            paths = payload.get("paths", [])
+            if not paths:
+                return {"ok": False, "error": "triage_scan: paths required"}
+            res = _triage_engine.scan_path(paths[0])
+            return {"ok": res.get("ok", False), "data": res}
+
+        elif op == "triage_duplicates":
+            if _dedup_engine is None:
+                return {"ok": False, "error": "Dedup engine not available"}
+            groups = _dedup_engine.get_exact_duplicate_groups()
+            return {"ok": True, "data": {"groups": list(groups.values()) if isinstance(groups, dict) else groups}}
+
+        elif op == "triage_old_files":
+            if _triage_engine is None:
+                return {"ok": False, "error": "Triage engine not available"}
+            paths = payload.get("paths", [])
+            days = payload.get("days")
+            res = _triage_engine.find_old_files(paths, days=days)
+            return {"ok": True, "data": res}
+
+        # ── Phase K: Resource Operations ──
+
+        elif op == "resource_snapshot":
+            if _resource_monitor is None:
+                return {"ok": False, "error": "Resource monitor not available"}
+            snap = _resource_monitor.snapshot()
+            top = _resource_monitor.top_processes(limit=5)
+            snap["top_processes"] = top
+            return {"ok": True, "data": snap}
+
+        elif op == "resource_pressure":
+            if _resource_monitor is None:
+                return {"ok": False, "error": "Resource monitor not available"}
+            pressure = _resource_monitor.detect_pressure()
+            return {"ok": True, "data": pressure or {}}
+
+        # ── Phase K: Time Travel Operations ──
+
+        elif op == "time_travel_snapshot":
+            if _time_travel_engine is None:
+                return {"ok": False, "error": "Time travel engine not available"}
+            
+            # Extract scope fields from payload
+            scope_type = payload.get("scope_type", "workspace")
+            paths = payload.get("paths", [])
+            trigger = payload.get("trigger", "user_request")
+            label = payload.get("label", "Manual Snapshot")
+
+            scope = {
+                "scope_type": scope_type,
+                "scope_id": scope_type,
+                "paths": paths,
+                "trigger": trigger,
+            }
+            res = _time_travel_engine.create_snapshot(scope=scope, label=label)
+            return {"ok": res.get("ok", False), "data": res}
+
+        elif op == "time_travel_list":
+            if _time_travel_engine is None:
+                return {"ok": False, "error": "Time travel engine not available"}
+            
+            # The UI asks for limits and filters but list_snapshots takes a scope dict
+            snaps = _time_travel_engine.list_snapshots(scope=None)
+            limit = int(payload.get("limit") or 0)
+            if limit > 0:
+                snaps = snaps[:limit]
+            return {"ok": True, "data": {"snapshots": snaps}}
+
+        elif op == "time_travel_restore":
+            if _time_travel_engine is None:
+                return {"ok": False, "error": "Time travel engine not available"}
+            
+            snap_id = payload.get("snapshot_id")
+            if not snap_id:
+                return {"ok": False, "error": "snapshot_id required"}
+            
+            res = _time_travel_engine.restore_snapshot(snap_id)
+            return {"ok": res.get("ok", False), "data": res}
+
         # ── Phase 8A: Workspace Operations ──
 
         elif op == "workspace_list":
@@ -1425,6 +1514,26 @@ def main() -> None:
         except Exception as e:
             logger.log_event("system", "awareness_engine_init", {"status": "failed", "error": str(e)})
             _awareness_engine = None
+
+    # Phase K: Initialize Triage engines
+    global _triage_engine, _dedup_engine, _trash_mgr, _resource_monitor, _time_travel_engine
+    try:
+        from anion_triage import TriageEngine, DeduplicationEngine, TrashManager
+        from anion_resource_control import ResourceMonitor
+        from anion_time_travel import TimeTravelEngine
+        _triage_engine = TriageEngine(logger)
+        _trash_mgr = TrashManager(logger)
+        _dedup_engine = DeduplicationEngine(logger)
+        _resource_monitor = ResourceMonitor(logger)
+        _time_travel_engine = TimeTravelEngine(logger)
+        logger.log_event("system", "triage_engine_init", {"status": "ok"})
+    except Exception as e:
+        logger.log_event("system", "triage_engine_init", {"status": "failed", "error": str(e)})
+        _triage_engine = None
+        _dedup_engine = None
+        _trash_mgr = None
+        _resource_monitor = None
+        _time_travel_engine = None
 
     # Optional: enable file feed (watchdog) so CT indexes files continuously
     if os.environ.get("ANION_FILE_FEED", "0") == "1":

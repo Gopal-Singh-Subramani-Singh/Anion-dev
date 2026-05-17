@@ -40,7 +40,11 @@ class HotkeyController(QObject):
         if not root_objs: return
         QMetaObject.invokeMethod(root_objs[0], "toggleVisibility")
 
+from PySide6 import QtWebEngineQuick
+
 def main() -> int:
+    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = "--disable-gpu --no-sandbox"
+    QtWebEngineQuick.QtWebEngineQuick.initialize()
     app = QGuiApplication(sys.argv)
     engine = QQmlApplicationEngine()
 

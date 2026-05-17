@@ -93,6 +93,7 @@ Window {
     Shortcut { sequence: "Ctrl+5"; onActivated: { tabStack.currentIndex = 4; backend.setActiveTab(4); backend.refreshWorkspaces() } }
     Shortcut { sequence: "Ctrl+6"; onActivated: { tabStack.currentIndex = 5; backend.setActiveTab(5); backend.refreshSuggestionFeed() } }
     Shortcut { sequence: "Ctrl+7"; onActivated: { tabStack.currentIndex = 6; backend.setActiveTab(6); backend.openAssistantChat() } }
+    Shortcut { sequence: "Ctrl+8"; onActivated: { tabStack.currentIndex = 7; backend.setActiveTab(7) } }
 
     // ── Removed Background Grid ──
 
@@ -199,7 +200,8 @@ Window {
                 { icon: "🔍", label: "CONTEXT", accent: "#00ff88" },
                 { icon: "📂", label: "WORKSPACE", accent: "#22d3ee" },
                 { icon: "💡", label: "SUGGEST", accent: "#fbbf24" },
-                { icon: "💬", label: "ASSIST", accent: "#34d399" }
+                { icon: "💬", label: "ASSIST", accent: "#34d399" },
+                { icon: "🧬", label: "BRAIN", accent: "#06b6d4" }
             ]
             delegate: Rectangle {
                 width: tokens.tabPillWidth; height: tokens.tabPillHeight; radius: tokens.radiusPill
@@ -241,6 +243,7 @@ Window {
                         if (index === 4) backend.refreshWorkspaces();
                         if (index === 5) backend.refreshSuggestionFeed();
                         if (index === 6) backend.openAssistantChat();
+                        // No specific refresh needed for Brain tab yet
                     }
                 }
             }
@@ -1956,6 +1959,14 @@ Window {
                 Item { Layout.fillWidth: true; height: tokens.spaceXL }
             }
         } // End Assistant Tab
+
+        // ════════════════════════════════════════
+        // TAB 7: BRAIN (Phase UX-K++++)
+        // ════════════════════════════════════════
+        BrainPage {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+        }
 
     } // End of StackLayout
 

@@ -26,6 +26,11 @@ from dataclasses import dataclass, field, asdict
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
+from anion_neural_activity import get_engine
+
+_engine = get_engine()
+_last_processed_ts = 0.0
+
 
 # ── Data Types ──
 
@@ -68,6 +73,7 @@ class SubsystemNode:
     uses_storage: List[str] = field(default_factory=list)
     error_reason: str = ""
     recovery_action: str = ""
+    events_per_min: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -92,6 +98,7 @@ class BrainEvent:
     pulse_type: str  # assistant, semantic, resource, triage, time_travel
     label: str
     timestamp: float = 0.0
+    path: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -453,6 +460,16 @@ def get_subsystem_nodes() -> List[SubsystemNode]:
         error_reason=model_err, recovery_action=model_recovery,
     ))
 
+    # Apply real activity from engine
+    for node in nodes:
+        act = _engine.get_node_activity(node.id)
+        if act:
+            node.events_per_min = act.events_per_min
+            if act.current_task:
+                node.current_task = act.current_task
+            if act.last_activity > 0:
+                node.last_event_ago = _time_ago(act.last_activity)
+
     return nodes
 
 
@@ -497,8 +514,9 @@ def get_storage_edges(storage_nodes: List[StorageNode]) -> List[BrainEdge]:
 
 def get_recent_events(n: int = 10) -> List[BrainEvent]:
     """Convert real daemon events into pulse-ready BrainEvents."""
+    global _last_processed_ts
     events = []
-    resp = _daemon_call("events_tail", {"n": n})
+    resp = _daemon_call("events_tail", {"n": max(n, 50)})
     if not resp.get("ok"):
         return events
 
@@ -506,38 +524,62 @@ def get_recent_events(n: int = 10) -> List[BrainEvent]:
     if isinstance(raw, dict) and "rows" in raw:
         raw = raw["rows"]
 
-    # Map source categories to node pairs
+    # Map source categories to node pairs and event_types
     SOURCE_MAP = {
-        "desktop": ("awareness", "desktop", "assistant"),
-        "fs_watch": ("semantic_fs", "threads", "semantic"),
-        "semantic_fs": ("semantic_fs", "threads", "semantic"),
-        "resource": ("res_monitor", "res_control", "resource"),
-        "triage": ("triage", "core", "triage"),
-        "ai": ("core", "memory_db", "assistant"),
-        "intent": ("intent", "core", "assistant"),
-        "thread": ("threads", "memory_db", "semantic"),
-        "awareness": ("awareness", "router", "assistant"),
-        "time_travel": ("time_travel", "triage", "time_travel"),
-        "snapshot": ("time_travel", "core", "time_travel"),
+        "desktop": ("awareness", "desktop", "assistant", "action_plan"),
+        "fs_watch": ("semantic_fs", "threads", "semantic", "semantic_query"),
+        "semantic_fs": ("semantic_fs", "threads", "semantic", "semantic_query"),
+        "resource": ("res_monitor", "res_control", "resource", "resource_alert"),
+        "triage": ("triage", "core", "triage", "action_plan"),
+        "ai": ("core", "memory_db", "assistant", "assistant_request"),
+        "intent": ("intent", "core", "assistant", "assistant_request"),
+        "thread": ("threads", "memory_db", "semantic", "semantic_query"),
+        "awareness": ("awareness", "router", "assistant", "assistant_request"),
+        "time_travel": ("time_travel", "triage", "time_travel", "triage_snapshot"),
+        "snapshot": ("time_travel", "core", "time_travel", "triage_snapshot"),
     }
 
+    # Sort raw events chronologically
+    try:
+        raw = sorted(raw, key=lambda x: float(x.get("timestamp", 0)))
+    except ValueError:
+        pass
+
+    new_events = []
     for ev in raw:
+        try:
+            ts = float(ev.get("timestamp", 0))
+        except ValueError:
+            ts = 0.0
+            
+        if ts <= _last_processed_ts:
+            continue
+            
         src = ev.get("source", "")
         action = ev.get("action", "")
-        ts = ev.get("timestamp", 0)
-
+        
         mapping = SOURCE_MAP.get(src)
         if mapping:
-            src_node, tgt_node, pulse_type = mapping
+            src_node, tgt_node, pulse_type, eng_type = mapping
         else:
-            src_node, tgt_node, pulse_type = "core", "awareness", "assistant"
+            src_node, tgt_node, pulse_type, eng_type = "core", "awareness", "assistant", "assistant_request"
 
+        _engine.emit_event(eng_type, src_node, tgt_node, {"task": action[:30]})
+        _last_processed_ts = ts
+
+    # Get recent pulses from engine
+    _engine.decay_activity()
+    pulses = _engine.get_recent_pulses(limit=n)
+    
+    for p in pulses:
+        # map back to BrainEvent
         events.append(BrainEvent(
-            source_node=src_node,
-            target_node=tgt_node,
-            pulse_type=pulse_type,
-            label=action[:30] if action else src,
-            timestamp=ts,
+            source_node=p["path"][0]["source"] if p["path"] else "core",
+            target_node=p["path"][-1]["target"] if p["path"] else "awareness",
+            pulse_type=p["event_type"].split("_")[0], # approximate pulse type mapping
+            label=p["event_type"],
+            timestamp=p["started_at"],
+            path=p["path"]
         ))
 
     return events

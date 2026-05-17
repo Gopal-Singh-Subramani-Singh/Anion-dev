@@ -123,6 +123,16 @@ try:
 except ImportError:
     HAS_BRAIN_HEALTH = False
 
+# Phase JΩ Companion imports
+try:
+    from assistant.companion_orchestrator import CompanionOrchestrator
+    from assistant.model_router import ModelRouter
+    from assistant.privacy_redactor import PrivacyRedactor, PrivacySettings
+    from assistant.live_voice import LiveVoiceSystem
+    HAS_PHASE_J = True
+except ImportError:
+    HAS_PHASE_J = False
+
 # ── Daemon RPC ──
 
 def daemon_call(op: str, payload: Optional[Dict[str, Any]] = None,
@@ -285,12 +295,22 @@ class BridgeState:
             self.resource_policy_assistant = None
             self.recovery_assistant = None
 
+        # Phase JΩ Companion
+        if HAS_PHASE_J:
+            try:
+                self.companion = CompanionOrchestrator(cloud_enabled=True)
+            except Exception:
+                self.companion = None
+        else:
+            self.companion = None
+
     def get_brain_state(self) -> Dict[str, Any]:
         """Aggregate system state into clean neural clusters for the Brain UI visualization."""
         import time as _t
         import random
 
         nodes = [
+            {"id": "core-node", "label": "Assistant Core", "zone": "core", "color": "#fbbf24", "status": "active", "latency_ms": 40},
             {"id": "n1", "label": "Reasoning", "zone": "core", "color": "#a855f7", "status": "active", "latency_ms": 15},
             {"id": "n2", "label": "Planning", "zone": "core", "color": "#a855f7", "status": "active", "latency_ms": 12},
             {"id": "n3", "label": "Context", "zone": "awareness", "color": "#06b6d4", "status": "active", "latency_ms": 18},
@@ -310,6 +330,11 @@ class BridgeState:
         ]
         
         edges = [
+            {"from": "core-node", "to": "n3", "type": "cross"},
+            {"from": "core-node", "to": "n5", "type": "cross"},
+            {"from": "n1", "to": "core-node", "type": "cross"},
+            {"from": "n7", "to": "core-node", "type": "cross"},
+            {"from": "n12", "to": "core-node", "type": "cross"},
             {"from": "n1", "to": "n3", "type": "cross"},
             {"from": "n1", "to": "n5", "type": "cross"},
             {"from": "n2", "to": "n7", "type": "cross"},
@@ -348,31 +373,39 @@ class BridgeState:
                     action = ev.get("action", "")
                     if not src or not action: continue
                     
-                    source_id, target_id = None, None
+                    path = []
                     pulse_type = "semantic"
                     
                     if src == "desktop":
-                        source_id, target_id = get_rand_node("awareness"), get_rand_node("action")
+                        path = [get_rand_node("awareness"), "core-node", get_rand_node("action")]
                     elif src in ("fs_watch", "semantic_fs"):
-                        source_id, target_id = get_rand_node("memory"), get_rand_node("core")
+                        path = [get_rand_node("memory"), "core-node", get_rand_node("action")]
                     elif src == "resource":
-                        source_id, target_id = get_rand_node("awareness"), get_rand_node("action")
+                        path = [get_rand_node("awareness"), "core-node", get_rand_node("action")]
                         pulse_type = "resource"
                     elif src == "triage":
-                        source_id, target_id = get_rand_node("action"), get_rand_node("core")
+                        path = ["core-node", get_rand_node("action"), "core-node"]
                         pulse_type = "triage"
                     elif src == "ai":
-                        source_id, target_id = get_rand_node("core"), get_rand_node("memory")
+                        path = ["core-node", get_rand_node("memory"), "core-node"]
                         pulse_type = "assistant"
                     else:
-                        source_id, target_id = random.choice(nodes)["id"], random.choice(nodes)["id"]
+                        path = [random.choice(nodes)["id"], "core-node", random.choice(nodes)["id"]]
                         
-                    if source_id and target_id:
-                        pulses.append({"source": source_id, "target": target_id, "type": pulse_type, "label": action[:20]})
+                    path = [p for p in path if p is not None]
+                    if len(path) >= 2:
+                        pulses.append({"path": path, "type": pulse_type, "label": action[:20]})
         except Exception:
             pass
 
-        current_activity = "processing events" if pulses else "idle"
+        mood = "Healthy"
+        if len(pulses) > 3:
+            mood = "Focused"
+        if len(pulses) >= 5:
+            mood = "Under Load"
+            
+        current_thread = "semantic-filesystem" if pulses else "idle-maintenance"
+        recent_thoughts = [p["label"] for p in pulses[-3:]]
         
         return {
             "nodes": nodes,
@@ -385,7 +418,10 @@ class BridgeState:
                 "down": 0,
                 "overall": "healthy"
             },
-            "current_activity": current_activity,
+            "current_activity": "processing events" if pulses else "idle",
+            "mood": mood,
+            "current_thread": current_thread,
+            "recent_thoughts": recent_thoughts,
             "timestamp": _t.time()
         }
 
@@ -868,6 +904,90 @@ class BridgeHandler(BaseHTTPRequestHandler):
             else:
                 self._json_response({"ok": False, "error": "brain health module not available"})
 
+        elif path == "/api/models/available":
+            try:
+                from model_hub import ModelHub
+                hub = ModelHub()
+                hub.fetch_installed_models()
+                hub.refresh_library(force=False)
+                models = hub.get_available_models()
+                roles = hub.get_roles()
+                hw = hub.get_hardware_info()
+                role_defs = hub.get_role_definitions()
+                self._json_response({
+                    "ok": True, 
+                    "data": {
+                        "models": models,
+                        "roles": roles,
+                        "hw": hw,
+                        "role_defs": role_defs
+                    }
+                })
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                self._json_response({"ok": False, "error": str(e)})
+
+        elif path == "/api/system/awareness":
+            try:
+                import anion_vision
+                vision_context = anion_vision.ask_vision_api("Describe what the user is doing on the screen in one short sentence.")
+                self._json_response({
+                    "ok": True,
+                    "data": {
+                        "situation_bulletin": vision_context or "System state normal.",
+                        "active_window_context": "Desktop"
+                    }
+                })
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                self._json_response({"ok": False, "error": str(e)})
+
+        # ═══════════════════════════════════════════════════════
+        # Phase JΩ — Live Companion Endpoints
+        # ═══════════════════════════════════════════════════════
+
+        elif path == "/api/companion/state":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                ctx = _state.get_context()
+                data = _state.companion.get_companion_state(ctx)
+                self._json_response({"ok": True, "data": data})
+            else:
+                self._json_response({"ok": True, "data": {
+                    "mode": "ambient", "conversation": [], "suggestions": [],
+                    "voice_state": {"mode": "idle", "voice_available": False},
+                    "model_info": {}, "privacy_settings": {},
+                }})
+
+        elif path == "/api/companion/voice":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                data = _state.companion.voice.get_state()
+                self._json_response({"ok": True, "data": data})
+            else:
+                self._json_response({"ok": True, "data": {"mode": "idle", "voice_available": False}})
+
+        elif path == "/api/companion/model_info":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                data = _state.companion.model_router.get_model_info()
+                self._json_response({"ok": True, "data": data})
+            else:
+                self._json_response({"ok": True, "data": {}})
+
+        elif path == "/api/companion/cloud_health":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                data = _state.companion.get_cloud_health()
+                self._json_response({"ok": True, "data": data})
+            else:
+                self._json_response({"ok": True, "data": {"reachable": False}})
+
+        elif path == "/api/companion/privacy":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                data = _state.companion.privacy.settings.to_dict()
+                self._json_response({"ok": True, "data": data})
+            else:
+                self._json_response({"ok": True, "data": {}})
+
         else:
             self._json_response({"ok": False, "error": "not found"}, 404)
 
@@ -1092,6 +1212,109 @@ class BridgeHandler(BaseHTTPRequestHandler):
             if _state.deep_context_engine:
                 _state.deep_context_engine.update_settings(payload)
                 self._json_response({"ok": True})
+            else:
+                self._json_response({"ok": False, "error": "not available"})
+
+        # ═══════════════════════════════════════════════════════
+        # Phase JΩ — Live Companion POST Endpoints
+        # ═══════════════════════════════════════════════════════
+
+        elif path == "/api/companion/chat":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                text = (payload.get("input") or payload.get("text") or "").strip()
+                if not text:
+                    self._json_response({"ok": False, "error": "empty input"}, 400)
+                    return
+                ctx = dict(_state.get_context())
+                try:
+                    cp_resp = daemon_call("context_pack", {"max_terminal": 10, "max_summaries": 5})
+                    if cp_resp and cp_resp.get("ok"):
+                        ctx["db_context_pack"] = cp_resp.get("data", {}).get("text", "")
+                except Exception:
+                    pass
+                result = _state.companion.process_input(text, ctx)
+                self._json_response({"ok": True, "data": result})
+            else:
+                self._json_response({"ok": False, "error": "companion not available"})
+
+        elif path == "/api/companion/chat_stream":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                text = (payload.get("input") or payload.get("text") or "").strip()
+                if not text:
+                    self._json_response({"ok": False, "error": "empty input"}, 400)
+                    return
+                ctx = dict(_state.get_context())
+                try:
+                    cp_resp = daemon_call("context_pack", {"max_terminal": 10, "max_summaries": 5})
+                    if cp_resp and cp_resp.get("ok"):
+                        ctx["db_context_pack"] = cp_resp.get("data", {}).get("text", "")
+                except Exception:
+                    pass
+                self._sse_headers()
+                try:
+                    for chunk in _state.companion.stream_input(text, ctx):
+                        event = f"data: {json.dumps({'text': chunk})}\n\n"
+                        self.wfile.write(event.encode("utf-8"))
+                        self.wfile.flush()
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                except Exception as e:
+                    self.wfile.write(f"data: {json.dumps({'error': str(e)})}\n\n".encode())
+                    self.wfile.flush()
+            else:
+                self._json_response({"ok": False, "error": "companion not available"})
+
+        elif path == "/api/companion/interrupt":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                data = _state.companion.voice.interrupt()
+                self._json_response({"ok": True, "data": data})
+            else:
+                self._json_response({"ok": True})
+
+        elif path == "/api/companion/speak":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                text = payload.get("text", "")
+                ctx = _state.get_context()
+                result = _state.companion.voice.speak_response(text, ctx)
+                self._json_response({"ok": True, "data": result})
+            else:
+                self._json_response({"ok": False, "error": "voice not available"})
+
+        elif path == "/api/companion/privacy":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                data = _state.companion.update_privacy_settings(payload)
+                self._json_response({"ok": True, "data": data})
+            else:
+                self._json_response({"ok": False, "error": "not available"})
+
+        elif path == "/api/companion/history":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                conversations = _state.companion.list_conversations()
+                current_id = _state.companion._conversation_id
+                self._json_response({"ok": True, "data": {
+                    "conversations": conversations,
+                    "current_id": current_id,
+                }})
+            else:
+                self._json_response({"ok": False, "error": "not available"})
+
+        elif path == "/api/companion/history/load":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                conv_id = payload.get("id", "")
+                ok = _state.companion.load_conversation(conv_id)
+                self._json_response({"ok": ok, "data": {
+                    "messages": [m.to_dict() for m in _state.companion._conversation],
+                    "title": _state.companion._conversation_title,
+                    "id": _state.companion._conversation_id,
+                }})
+            else:
+                self._json_response({"ok": False, "error": "not available"})
+
+        elif path == "/api/companion/history/new":
+            if HAS_PHASE_J and hasattr(_state, 'companion'):
+                title = payload.get("title", "")
+                conv_id = _state.companion.new_conversation(title)
+                self._json_response({"ok": True, "data": {"id": conv_id}})
             else:
                 self._json_response({"ok": False, "error": "not available"})
 

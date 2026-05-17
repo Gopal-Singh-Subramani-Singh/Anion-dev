@@ -1735,10 +1735,25 @@ class AnionShell:
         self.pinned_file = None
         self.pinned_content = ""
 
+        # Phase T: Super Terminal integration
+        try:
+            from anion_terminal_phaseT import PhaseTMixin
+            PhaseTMixin.apply(self)
+        except Exception:
+            self._phaseT_enabled = False
+
     def banner(self):
         user = getpass.getuser()
         printc(f"ANION — AI Shell (model: {self.model})", "cyan")
         printc(f"Mode: {'BEGINNER' if self.beginner else 'POWER'}", "dim")
+        # Phase T: show thread context
+        if getattr(self, '_phaseT_enabled', False):
+            try:
+                thread_label = self._super_terminal.get_thread_label()
+                if thread_label:
+                    printc(f"Thread: {thread_label}", "dim")
+            except Exception:
+                pass
         printc(f"Hello, {user}. Type :help for internal commands.\n", "dim")
 
     def handle_internal(self, line: str) -> bool:
@@ -1974,6 +1989,14 @@ class AnionShell:
             return True
 
 
+        # Phase T: handle Super Terminal internal commands
+        try:
+            from anion_terminal_phaseT import PhaseTMixin
+            if PhaseTMixin.handle_internal_phaseT(self, line):
+                return True
+        except Exception:
+            pass
+
         return False
     def run_shell_guarded(self, cmd: str, nl: str = "", route: str = "", client: str = "terminal"):
         """
@@ -2015,7 +2038,15 @@ class AnionShell:
         return self.run_shell(cmd)
 
     def run_shell(self, command: str) -> Dict[str, Any]:
-        return sh(command)
+        result = sh(command)
+        # Phase T: record execution for predictive suggestions
+        if getattr(self, '_phaseT_enabled', False):
+            try:
+                from anion_terminal_phaseT import PhaseTMixin
+                PhaseTMixin.post_execute(self, command, result)
+            except Exception:
+                pass
+        return result
 
         # --------- Intelligent intent handlers ----------
     def maybe_handle_install_intent(self, line: str) -> Optional[Dict[str, Any]]:
@@ -2122,7 +2153,13 @@ class AnionShell:
         self.banner()
         while True:
             try:
-                line = input("ANION > ").strip()
+                if getattr(self, '_phaseT_enabled', False):
+                    from anion_terminal_phaseT import PhaseTMixin
+                    PhaseTMixin.show_suggestions(self)
+                    prompt_text = PhaseTMixin.build_prompt(self)
+                else:
+                    prompt_text = "ANION > "
+                line = input(prompt_text).strip()
                  # FS v1: cached-result navigation ("open result N", "show lines A-B of result N")
                                 # -----------------------------
                 # FS v1 deterministic rewrites (terminal-owned)
@@ -2216,6 +2253,52 @@ class AnionShell:
                 thought = ""
                 evidence = []
 
+                # Phase T: Predictive suggestions shortcuts
+                if getattr(self, '_phaseT_enabled', False):
+                    try:
+                        from anion_terminal_phaseT import PhaseTMixin
+                        # Check suggestion shortcuts (user typed '1' or '2')
+                        remap = PhaseTMixin.try_handle_suggestion(self, line)
+                        if remap:
+                            line = remap
+                        # Phase T intent routing
+                        intent_result = PhaseTMixin.try_intent_route(self, line)
+                        if intent_result is not None:
+                            # Auto-execute requested by Phase T (e.g. run tests or raw shell)
+                            if intent_result.get("execute"):
+                                self.last_cmd = intent_result["execute"]
+                                exec_res = self.run_shell_guarded(intent_result["execute"], nl=line, route="PHASE_T")
+                                rc = exec_res["returncode"]
+                                stdout = exec_res.get("stdout", "")
+                                stderr = exec_res.get("stderr", "")
+                                render_file_listing_or_stdout(stdout, stderr)
+                                
+                                append_history({
+                                    "time": now_iso(), "nl": line,
+                                    "command": intent_result["execute"],
+                                    "returncode": rc,
+                                    "stdout": stdout[:4000],
+                                    "stderr": stderr[:4000],
+                                    "model": self.model
+                                })
+                            else:
+                                append_history({
+                                    "time": now_iso(), "nl": line,
+                                    "command": f"(phaseT:{intent_result.get('intent','')})",
+                                    "returncode": 0 if intent_result.get('ok') else 1,
+                                    "stdout": intent_result.get('message','')[:4000],
+                                    "stderr": "",
+                                    "model": self.model
+                                })
+                            
+                            # If the intent orchestrated a custom prompt, fall through to the AI pipeline
+                            if intent_result.get("use_llm") and intent_result.get("llm_prompt"):
+                                line = intent_result["llm_prompt"]
+                            else:
+                                continue
+                    except Exception:
+                        pass
+
                 # 1) Smart install/remove
                 smart_result = self.maybe_handle_install_intent(line) or self.maybe_handle_remove_intent(line)
                 if smart_result is not None:
@@ -2282,6 +2365,14 @@ class AnionShell:
                 full_context = ai_context
                 if hasattr(self, "pinned_content") and self.pinned_content:
                     full_context = self.pinned_content + "\n\n" + ai_context
+
+                # Phase T: inject semantic context
+                if getattr(self, '_phaseT_enabled', False):
+                    try:
+                        from anion_terminal_phaseT import PhaseTMixin
+                        full_context = PhaseTMixin.inject_context_to_prompt(self, full_context)
+                    except Exception:
+                        pass
 
 
                 plugin_tools_prompt = self.plugins.get_tools_prompt()
