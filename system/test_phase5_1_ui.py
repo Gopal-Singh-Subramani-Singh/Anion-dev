@@ -130,5 +130,107 @@ class TestPhase51UIBehavior(unittest.TestCase):
         self.assertEqual(model.rowCount(), 1)
         self.assertEqual(model.get_item_at(0).suggestion_id, "fresh")
 
+    @patch("anion_ui_qt.backend.ContextWatcher")
+    def test_submit_command_sanitizes_and_logs(self, _mock_cw):
+        backend = AnionBackend("/tmp/fake.sock")
+        backend.createIntentPlan = MagicMock()
+        backend._log_ui_event = MagicMock()
+        backend.submitCommand("\x00  open my coding setup  ")
+        backend.createIntentPlan.assert_called_once_with("open my coding setup")
+        self.assertEqual(backend._log_ui_event.call_args[0][0], "ui.command_submitted")
+
+    @patch("anion_ui_qt.backend.ContextWatcher")
+    def test_create_plan_emits_intent_and_plan_events(self, _mock_cw):
+        backend = AnionBackend("/tmp/fake.sock")
+        backend._log_ui_event = MagicMock()
+        backend._call = MagicMock(return_value={
+            "ok": True,
+            "data": {
+                "id": "plan-1",
+                "intent": "open_setup",
+                "route": "confirm",
+                "confidence": 0.87,
+                "steps": [{"id": "s1", "status": "pending", "command": "open browser"}],
+            }
+        })
+        backend._start_worker = lambda fn, done, err: done(fn())
+
+        backend.createIntentPlan("open my coding setup")
+        event_names = [c.args[0] for c in backend._log_ui_event.call_args_list]
+        self.assertIn("intent.parsed", event_names)
+        self.assertIn("intent.plan_generated", event_names)
+        self.assertIn("ui.plan_displayed", event_names)
+        self.assertEqual(backend.pendingPlanId, "plan-1")
+
+    @patch("anion_ui_qt.backend.ContextWatcher")
+    def test_plan_confirm_cancel_and_rollback_events(self, _mock_cw):
+        backend = AnionBackend("/tmp/fake.sock")
+        backend._log_ui_event = MagicMock()
+        backend._call = MagicMock(return_value={"ok": True, "data": {}})
+        backend._start_worker = lambda fn, done, err: done(fn())
+
+        backend.approvePlan("plan-1")
+        backend.rejectPlan("plan-1")
+        backend.rollbackPlanStep("plan-1", "s1")
+        event_names = [c.args[0] for c in backend._log_ui_event.call_args_list]
+        self.assertIn("ui.plan_confirmed", event_names)
+        self.assertIn("ui.execution_started", event_names)
+        self.assertIn("ui.plan_cancelled", event_names)
+        self.assertIn("ui.rollback_completed", event_names)
+
+    @patch("anion_ui_qt.backend.ContextWatcher")
+    def test_execution_step_and_finish_events_from_plan_refresh(self, _mock_cw):
+        backend = AnionBackend("/tmp/fake.sock")
+        backend._log_ui_event = MagicMock()
+        backend._start_worker = lambda fn, done, err: done(fn())
+        backend._call = MagicMock(side_effect=[
+            {"ok": True, "data": {"plans": [{"id": "plan-2", "status": "executing", "steps": [{"id": "s1", "status": "executing"}]}]}},
+            {"ok": True, "data": {"plans": [{"id": "plan-2", "status": "completed", "steps": [{"id": "s1", "status": "completed"}]}]}},
+        ])
+
+        backend.refreshPendingPlans()
+        backend.refreshPendingPlans()
+
+        event_names = [c.args[0] for c in backend._log_ui_event.call_args_list]
+        self.assertIn("ui.execution_step_updated", event_names)
+        self.assertIn("ui.execution_finished", event_names)
+        self.assertIn("ui.plan_displayed", event_names)
+
+    @patch("anion_ui_qt.backend.ContextWatcher")
+    def test_plan_display_dedup_for_stable_refresh(self, _mock_cw):
+        backend = AnionBackend("/tmp/fake.sock")
+        backend._log_ui_event = MagicMock()
+        backend._start_worker = lambda fn, done, err: done(fn())
+        stable = {"ok": True, "data": {"plans": [{"id": "plan-3", "status": "created", "route": "confirm", "confidence": 0.5, "steps": []}]}}
+        backend._call = MagicMock(side_effect=[stable, stable])
+
+        backend.refreshPendingPlans()
+        backend.refreshPendingPlans()
+
+        displayed = [c for c in backend._log_ui_event.call_args_list if c.args and c.args[0] == "ui.plan_displayed"]
+        self.assertEqual(len(displayed), 1)
+
+    @patch("anion_ui_qt.backend.ContextWatcher")
+    def test_rollback_failure_logs_failed_event(self, _mock_cw):
+        backend = AnionBackend("/tmp/fake.sock")
+        backend._log_ui_event = MagicMock()
+        backend._call = MagicMock(return_value={"ok": False, "error": "rollback denied"})
+        backend._start_worker = lambda fn, done, err: done(fn())
+
+        backend.rollbackPlanStep("plan-4", "s2")
+        event_names = [c.args[0] for c in backend._log_ui_event.call_args_list]
+        self.assertIn("ui.rollback_failed", event_names)
+
+    @patch("anion_ui_qt.backend.ContextWatcher")
+    def test_rapid_command_submit_handling(self, _mock_cw):
+        backend = AnionBackend("/tmp/fake.sock")
+        backend._log_ui_event = MagicMock()
+        backend.createIntentPlan = MagicMock()
+
+        for i in range(40):
+            backend.submitCommand(f"open setup {i}")
+
+        self.assertEqual(backend.createIntentPlan.call_count, 40)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

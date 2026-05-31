@@ -13,6 +13,10 @@ Window {
     title: "ANION · Intelligent OS"
     color: "transparent"
     flags: Qt.Window | Qt.FramelessWindowHint
+    Component.onCompleted: {
+        q.forceActiveFocus()
+        backend.commandSurfaceOpened()
+    }
 
     // ── Phase 14: Design token aliases for readability ──
     readonly property var tokens: DesignTokens
@@ -23,6 +27,8 @@ Window {
         } else {
             win.show()
             win.requestActivate()
+            q.forceActiveFocus()
+            backend.commandSurfaceOpened()
         }
     }
 
@@ -163,7 +169,7 @@ Window {
                     if (Qt.inputModifiers & Qt.ControlModifier)
                         backend.searchFilesSemantic(q.text)
                     else
-                        backend.runIntent(q.text)
+                        backend.submitCommand(q.text)
                 }
                 
                 Timer { id: debounce; interval: 170; repeat: false; onTriggered: backend.searchFiles(q.text) }
@@ -1589,6 +1595,16 @@ Window {
                                         RowLayout {
                                             Layout.fillWidth: true; spacing: 6
                                             Text { text: planIntent; color: "#e0eaff"; font.pixelSize: 11; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true }
+                                            Rectangle {
+                                                width: routeLbl.width + 10; height: 16; radius: 8
+                                                color: "#0c1420"
+                                                Text { id: routeLbl; anchors.centerIn: parent; text: (planRouting || "confirm").toUpperCase(); color: "#22d3ee"; font.pixelSize: 8; font.bold: true }
+                                            }
+                                            Rectangle {
+                                                width: confLbl.width + 10; height: 16; radius: 8
+                                                color: "#0c1420"
+                                                Text { id: confLbl; anchors.centerIn: parent; text: "CONF " + Math.round((planConfidence || 0) * 100) + "%"; color: "#fbbf24"; font.pixelSize: 8; font.bold: true }
+                                            }
                                             Rectangle {
                                                 width: sugClsLbl.width + 10; height: 16; radius: 8
                                                 color: "#0a0a1a"

@@ -1228,6 +1228,7 @@ class IntentPlanRow:
     steps_json: str = "[]"
     explanation: str = ""
     confidence: float = 0.0
+    routing_mode: str = "confirm"
 
 class IntentPlanModel(QAbstractListModel):
     PlanIdRole  = Qt.UserRole + 1
@@ -1239,6 +1240,7 @@ class IntentPlanModel(QAbstractListModel):
     StepsRole   = Qt.UserRole + 7
     ExplainRole = Qt.UserRole + 8
     ConfidenceRole = Qt.UserRole + 9
+    RoutingRole = Qt.UserRole + 10
 
     def __init__(self):
         super().__init__()
@@ -1255,6 +1257,7 @@ class IntentPlanModel(QAbstractListModel):
             self.StepsRole:    b"planSteps",
             self.ExplainRole:  b"planExplain",
             self.ConfidenceRole: b"planConfidence",
+            self.RoutingRole: b"planRouting",
         }
 
     def rowCount(self, parent=QModelIndex()):
@@ -1273,6 +1276,7 @@ class IntentPlanModel(QAbstractListModel):
         if role == self.StepsRole:    return it.steps_json
         if role == self.ExplainRole:  return it.explanation
         if role == self.ConfidenceRole: return it.confidence
+        if role == self.RoutingRole: return it.routing_mode
         return None
 
     def set_items(self, rows: List[Dict[str, Any]]):
@@ -1295,6 +1299,7 @@ class IntentPlanModel(QAbstractListModel):
                     steps_json=json.dumps(steps) if isinstance(steps, list) else str(steps),
                     explanation=str(r.get("explanation") or r.get("reasoning") or ""),
                     confidence=float(r.get("confidence") or 0.0),
+                    routing_mode=str(r.get("route") or r.get("routing_mode") or "confirm"),
                 ))
             except Exception as e:
                 print(f"Error parsing plan row: {e}")
@@ -1678,6 +1683,9 @@ class AnionBackend(QObject):
             "plans": 0.0,
             "activity": 0.0
         }
+        self._plan_step_status_cache: Dict[str, Dict[str, str]] = {}
+        self._plan_status_cache: Dict[str, str] = {}
+        self._plan_display_cache: Dict[str, tuple] = {}
 
         self._sys_timer = QTimer(self)
         self._sys_timer.setInterval(1000)
@@ -1983,6 +1991,16 @@ class AnionBackend(QObject):
             }, timeout=2.0)
         except Exception:
             pass  # Never crash the UI for logging
+
+    def _sanitize_command_input(self, text: str) -> str:
+        """Normalize user command text for safe intent parsing."""
+        raw = str(text or "")
+        cleaned = raw.replace("\x00", "")
+        cleaned = "".join(ch for ch in cleaned if ch.isprintable() or ch in ("\n", "\t"))
+        cleaned = cleaned.strip()
+        if len(cleaned) > 500:
+            cleaned = cleaned[:500]
+        return cleaned
 
     # ── Phase 5: Graceful Degradation ──
 
@@ -5775,10 +5793,22 @@ class AnionBackend(QObject):
 
     # ── Intent / Plan Approval Slots ──
 
+    @Slot()
+    def commandSurfaceOpened(self) -> None:
+        self._log_ui_event("ui.command_opened", {})
+
+    @Slot(str)
+    def submitCommand(self, query: str) -> None:
+        q = self._sanitize_command_input(query)
+        if not q:
+            return
+        self._log_ui_event("ui.command_submitted", {"query_len": len(q)})
+        self.createIntentPlan(q)
+
     @Slot(str)
     def createIntentPlan(self, query: str) -> None:
         """Create a new intent plan and show it for approval."""
-        q = (query or "").strip()
+        q = self._sanitize_command_input(query)
         if not q:
             return
         self._set_status("Creating plan...")
@@ -5791,12 +5821,21 @@ class AnionBackend(QObject):
                 return
             data = resp.get("data") or {}
             plan_id = str(data.get("plan_id") or data.get("id") or "")
+            route = str(data.get("route") or data.get("routing_mode") or "confirm")
+            try:
+                confidence = float(data.get("confidence") or 0.0)
+            except Exception:
+                confidence = 0.0
+            self._log_ui_event("intent.parsed", {"plan_id": plan_id, "confidence": confidence, "routing_mode": route})
+            self._log_ui_event("intent.plan_generated", {"plan_id": plan_id, "confidence": confidence, "routing_mode": route})
             self._pending_plan_id = plan_id
             self._pending_plan_data = data
             self.pendingPlanChanged.emit()
             # Populate the intent plan model
             self._intent_plan_model.set_items([data])
             self.intentPlansChanged.emit()
+            self._log_ui_event("ui.plan_displayed", {"plan_id": plan_id, "confidence": confidence, "routing_mode": route})
+            self._plan_display_cache[plan_id] = (confidence, route, ExecutionState.normalize(str(data.get("status") or "created")))
             self._set_status(f"Plan ready: {plan_id[:8]}…")
         def err(msg):
             self.errorToast.emit(f"Plan error: {msg}")
@@ -5811,6 +5850,7 @@ class AnionBackend(QObject):
             return
         self._set_status("Approving plan...")
         self._log_ui_event("ui.plan_approved", {"plan_id": pid})
+        self._log_ui_event("ui.plan_confirmed", {"plan_id": pid})
         def fn():
             return self._call("preflight", {"plan_id": pid, "approve": True}, timeout=10.0)
         def done(resp):
@@ -5822,6 +5862,7 @@ class AnionBackend(QObject):
                 self.intentPlansChanged.emit()
                 self._set_status("Plan approved")
                 self.notificationTriggered.emit("✅ Plan approved and executing")
+                self._log_ui_event("ui.execution_started", {"plan_id": pid})
             else:
                 self.errorToast.emit(f"Approve failed: {resp.get('error', 'unknown')}")
                 self._set_status("Approve failed")
@@ -5837,6 +5878,7 @@ class AnionBackend(QObject):
             return
         self._set_status("Rejecting plan...")
         self._log_ui_event("ui.plan_rejected", {"plan_id": pid})
+        self._log_ui_event("ui.plan_cancelled", {"plan_id": pid})
         def fn():
             return self._call("preflight", {"plan_id": pid, "approve": False}, timeout=10.0)
         def done(resp):
@@ -5857,8 +5899,17 @@ class AnionBackend(QObject):
         if not tid:
             return
         self._log_ui_event("ui.explain_requested", {"target_id": tid})
-        # Could fetch dynamically from backend if not pre-populated.
-        # For now, it relies on pre-populated explain fields.
+        explanation_text = ""
+        for i in range(self._intent_plan_model.rowCount()):
+            mi = self._intent_plan_model.index(i, 0)
+            plan_id = str(self._intent_plan_model.data(mi, IntentPlanModel.PlanIdRole) or "")
+            if plan_id == tid:
+                explanation_text = str(self._intent_plan_model.data(mi, IntentPlanModel.ExplainRole) or "")
+                break
+        self._log_ui_event("ui.explain_rendered", {
+            "target_id": tid,
+            "has_explanation": bool(explanation_text.strip()),
+        })
 
     @Slot(str, str)
     def rollbackPlanStep(self, plan_id: str, step_id: str) -> None:
@@ -5874,11 +5925,14 @@ class AnionBackend(QObject):
         def done(resp):
             if resp.get("ok"):
                 self.notificationTriggered.emit(f"Step {sid} reversed.")
+                self._log_ui_event("ui.rollback_completed", {"plan_id": pid, "step_id": sid})
                 # We expect the state engine to push a D-Bus signal updating the step to "reverted"
             else:
                 self.errorToast.emit(f"Rollback failed: {resp.get('error', 'unknown')}")
+                self._log_ui_event("ui.rollback_failed", {"plan_id": pid, "step_id": sid})
         def err(msg):
             self.errorToast.emit(f"Rollback error: {msg}")
+            self._log_ui_event("ui.rollback_failed", {"plan_id": pid, "step_id": sid, "error": msg})
         self._start_worker(fn, done, err)
 
     @Slot()
@@ -5901,6 +5955,45 @@ class AnionBackend(QObject):
             if isinstance(rows, list):
                 self._intent_plan_model.set_items(rows)
                 self.intentPlansChanged.emit()
+                for p in rows:
+                    pid = str(p.get("id") or p.get("plan_id") or "")
+                    if not pid:
+                        continue
+                    route = str(p.get("route") or p.get("routing_mode") or "confirm")
+                    try:
+                        confidence = float(p.get("confidence") or 0.0)
+                    except Exception:
+                        confidence = 0.0
+                    plan_status = ExecutionState.normalize(str(p.get("status") or "created"))
+                    display_key = (confidence, route, plan_status)
+                    if self._plan_display_cache.get(pid) != display_key:
+                        self._log_ui_event("ui.plan_displayed", {"plan_id": pid, "confidence": confidence, "routing_mode": route})
+                        self._plan_display_cache[pid] = display_key
+                    prev_plan_status = self._plan_status_cache.get(pid)
+                    if prev_plan_status != plan_status and plan_status == ExecutionState.EXECUTING:
+                        self._log_ui_event("ui.execution_started", {"plan_id": pid})
+                    if prev_plan_status != plan_status and plan_status in (ExecutionState.COMPLETED, ExecutionState.FAILED, ExecutionState.REVERTED):
+                        self._log_ui_event("ui.execution_finished", {"plan_id": pid, "status": plan_status})
+                    self._plan_status_cache[pid] = plan_status
+                    steps = p.get("steps") or p.get("steps_json") or []
+                    if isinstance(steps, str):
+                        try:
+                            steps = json.loads(steps)
+                        except Exception:
+                            steps = []
+                    if not isinstance(steps, list):
+                        steps = []
+                    step_cache = self._plan_step_status_cache.setdefault(pid, {})
+                    for s in steps:
+                        if not isinstance(s, dict):
+                            continue
+                        sid = str(s.get("id") or s.get("step_id") or "")
+                        if not sid:
+                            continue
+                        s_status = ExecutionState.normalize(str(s.get("status") or "pending"))
+                        if step_cache.get(sid) != s_status:
+                            self._log_ui_event("ui.execution_step_updated", {"plan_id": pid, "step_id": sid, "status": s_status})
+                        step_cache[sid] = s_status
                 # Check if any pending plans
                 for p in rows:
                     if p.get("status") in ("CREATED", "PENDING", "planned"):
