@@ -163,7 +163,7 @@ async function createMainWindow(port) {
     title: "Anion",
     icon: path.join(__dirname, "../public/anion_icon.png"),
     autoHideMenuBar: true,
-    show: false, // Start hidden
+    show: true, // Start visible
     webPreferences: { contextIsolation: true, nodeIntegration: false },
   });
 
@@ -282,8 +282,18 @@ ipcMain.on('show-orb-menu', () => {
       } 
     },
     { type: 'separator' },
+    {
+      label: 'Disable Ambient Orb (Current Session)',
+      click: () => {
+        if (orbWindow) {
+          orbWindow.close();
+          orbWindow = null;
+        }
+      }
+    },
+    { type: 'separator' },
     { 
-      label: 'Quit ARIA', 
+      label: 'Quit Anion', 
       click: () => { 
         app.quit(); 
       } 

@@ -130,7 +130,7 @@ export default function App() {
 
   // View state — persisted globally (not per workspace).
   // Default landing surface is the ARIA page (the orb hero + dashboard).
-  const [view, setView] = useViewState<ViewMode>("active-view", "aria" as ViewMode, {
+  const [view, setView] = useViewState<ViewMode>("active-view", "focus" as ViewMode, {
     workspaceId: "global",
   });
   const [prevView, setPrevView] = useState<ViewMode | null>(null);
