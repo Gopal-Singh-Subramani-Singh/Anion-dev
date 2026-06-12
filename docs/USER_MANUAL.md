@@ -51,38 +51,39 @@ Before installing Anion, verify this checklist:
 
 ## 6. Installation
 
-Installation handles setting up the systemd user services that run Anion in the background.
+Anion is split into two parts: the background daemons (Python) and the frontend desktop shell (Electron).
 
-To install Anion systemd services, run:
+### Step 1: Install the Backend Daemons
+To install the Anion systemd background services, run from the cloned repository:
 ```bash
 ./scripts/anion install-services
 ```
 
-Next, you will need to install the Node dependencies for the desktop UI:
+### Step 2: Install the Desktop App
+You do not need to build the UI from source. Use one of the pre-built packages from the `ui/anion-shell/release/` directory.
+
+**Option A: Debian Installer (.deb) - Recommended for Ubuntu/Debian**
 ```bash
-cd ui/anion-shell
-npm install
+sudo apt install ./ui/anion-shell/release/anion_0.1.0_arm64.deb
+# Replace arm64 with amd64 if you built the x64 version.
+```
+This installs the app globally. You can launch "Anion" directly from your application launcher.
+
+**Option B: Portable AppImage**
+```bash
+chmod +x ./ui/anion-shell/release/Anion-0.1.0-arm64.AppImage
+./ui/anion-shell/release/Anion-0.1.0-arm64.AppImage
+# Replace arm64 with x64 based on your architecture.
 ```
 
 ## 7. First Launch
-
-Anion is split into background daemons and a frontend desktop shell.
 
 First, start the backend daemons:
 ```bash
 ./scripts/anion up
 ```
 
-Then, launch the Anion Desktop UI (which will automatically serve the Electron app):
-```bash
-cd ui/anion-shell
-npm run electron:dev
-```
-
-Alternatively, you can use the desktop launcher wrapper:
-```bash
-./scripts/anion-desktop
-```
+Then, launch the **Anion** Desktop UI from your application launcher (if you used the `.deb`) or by running the AppImage.
 
 Once launched, you should see the main Anion desktop interface. If the "Brain" or UI visualizations appear, your shell is successfully connected to the backend.
 
