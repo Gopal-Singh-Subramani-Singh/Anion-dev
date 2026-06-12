@@ -83,7 +83,15 @@ function startStaticServer() {
         res.end(buf);
       });
     });
-    staticServer.listen(0, "localhost", () => resolve(staticServer.address().port));
+    staticServer.listen(38122, "localhost", () => resolve(staticServer.address().port));
+    staticServer.on('error', (e) => {
+      if (e.code === 'EADDRINUSE') {
+        // If 38122 is taken, it might be an old zombie process, but let's fallback to random
+        // Note: this will reset localStorage if it happens!
+        console.warn('Port 38122 in use, falling back to random port (localStorage will reset)');
+        staticServer.listen(0, "localhost", () => resolve(staticServer.address().port));
+      }
+    });
   });
 }
 
