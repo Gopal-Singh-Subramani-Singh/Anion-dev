@@ -116,6 +116,33 @@ Anion provides a dedicated CLI wrapper `scripts/anion` to easily manage its back
 ./scripts/anion logs --follow
 ```
 
+## 9. Uninstallation
+
+To completely remove Anion from your system, follow these steps:
+
+**1. Stop the background services:**
+```bash
+./scripts/anion down
+```
+
+**2. Uninstall the systemd services:**
+```bash
+./scripts/anion uninstall-services
+```
+
+**3. Remove the Desktop UI:**
+If you installed the `.deb` package:
+```bash
+sudo apt remove anion
+```
+If you used the `.AppImage`, simply delete the AppImage file.
+
+**4. Delete user data (Optional):**
+To completely wipe all Anion chat history, memory databases, and configuration, remove the hidden `.anion` folder in your home directory:
+```bash
+rm -rf ~/.anion
+```
+
 **Run Diagnostics**:
 ```bash
 ./scripts/anion doctor
@@ -126,7 +153,7 @@ Anion provides a dedicated CLI wrapper `scripts/anion` to easily manage its back
 systemctl --user status anion.target
 ```
 
-## 9. Using the Anion Desktop UI
+## 10. Using the Anion Desktop UI
 
 The Anion Desktop UI (`anion-shell`) is an Electron and React-based application that visualizes your system state.
 It features a "Brain" or ambient presence bar that pulses and changes based on your system load. 
@@ -134,7 +161,7 @@ The UI is "passive"—it relies entirely on a real-time Server-Sent Events (SSE)
 
 If the UI ever shows as disconnected, it means the `anion.target` systemd daemon is not running in the background.
 
-## 10. Using ARIA
+## 11. Using ARIA
 
 ARIA is your built-in agentic assistant. You can ask ARIA to perform actions on your behalf through the UI. 
 
@@ -147,14 +174,14 @@ ARIA is constrained to a strict allowlist of predefined tools. It can:
 
 ARIA uses an intelligent ReAct loop to string together these tools, but it is deeply sandboxed. It cannot run arbitrary bash commands or delete files. If ARIA needs to do something potentially sensitive, it will halt its execution loop and surface a request for your explicit approval in the UI.
 
-## 11. Using Voice Features
+## 12. Using Voice Features
 
 Anion supports voice interaction for ARIA, utilizing browser-based speech recognition.
 Native System Text-to-Speech (STT) integration has been deferred for v1, meaning voice capabilities rely on Chromium media streams via Electron.
 
 > Verify before publishing: Exact microphone permission prompts and keyboard shortcuts to activate voice.
 
-## 12. Using Terminal Intelligence
+## 13. Using Terminal Intelligence
 
 Anion ships with an intelligent terminal wrapper (`anion_terminal1.py`) that upgrades your standard CLI experience.
 
@@ -162,7 +189,7 @@ Anion ships with an intelligent terminal wrapper (`anion_terminal1.py`) that upg
 * **Risk Previews**: Deterministically scans incoming terminal commands for destructive actions (e.g., `rm -rf`). If detected, it safely pauses execution to demand your confirmation.
 * **Auto-Fix Recovery**: If you hit an error like `ModuleNotFoundError`, the wrapper can instantly diagnose and suggest a `pip install` fix without forcing you to query the LLM manually.
 
-## 13. Using Context and Memory
+## 14. Using Context and Memory
 
 Anion possesses a deep "Context and Memory" engine. 
 * **Context**: It constantly indexes your active window, system performance, and terminal operations in the background.
@@ -172,7 +199,7 @@ This allows ARIA to understand when you say "summarize this window" or "remind m
 
 > Verify before publishing: Command line interface for manually clearing or dumping memory.
 
-## 14. Using Cross-Device Sync
+## 15. Using Cross-Device Sync
 
 If you run Anion on multiple Linux machines on the same local network, they can securely sync state.
 * Sync relies on custom UDP discovery broadcasts.
@@ -181,19 +208,19 @@ If you run Anion on multiple Linux machines on the same local network, they can 
 
 If files or states collide across devices, the desktop UI will prompt you with a conflict resolution modal.
 
-## 15. Using File and Workspace Features
+## 16. Using File and Workspace Features
 
 * **Workspace Context**: Anion leverages `wmctrl`, `xdotool`, Sway, or i3 IPC to understand exactly what applications you have in focus.
 * **Pinned Files**: You can pin files in the UI to manually inject them into the LLM's context.
 * **FUSE**: Anion uses a FUSE filesystem layer (`anion-fuse.service`) to transparently track your file interactions and enrich memory.
 
-## 16. Settings and Configuration
+## 17. Settings and Configuration
 
 Most settings in Anion are managed automatically by the internal backend. The system connects over `127.0.0.1:9120` and uses Ollama by default for local AI execution.
 
 > Verify before publishing: The exact path for user-facing configuration files (like `config.json` or `.env` files) if available.
 
-## 17. Updating Anion
+## 18. Updating Anion
 
 To safely update Anion to the latest version:
 
@@ -219,7 +246,7 @@ cd ../..
 ./scripts/anion up
 ```
 
-## 18. Running Tests as a User
+## 19. Running Tests as a User
 
 Anion includes a robust test harness. It is highly recommended to run the "gate" test suite to ensure your system is healthy.
 
@@ -236,7 +263,7 @@ Available test scopes:
 * `soak`: Long-running stability test for memory leaks.
 * `gate`: The ultimate packaging check—returns ready or blocked.
 
-## 19. Troubleshooting
+## 20. Troubleshooting
 
 | Symptom | Likely Cause | Commands to Check / Fix |
 | :--- | :--- | :--- |
@@ -247,7 +274,7 @@ Available test scopes:
 | **Missing desktop context** | Missing `wmctrl` / `xdotool`. | Install these packages via your distro's package manager. |
 | **ARIA not responding** | LLM timeout or daemon fail. | Run `./scripts/anion doctor` and check logs. |
 
-## 20. Security and Privacy Notes
+## 21. Security and Privacy Notes
 
 * **Local-First Design**: Anion is specifically built to use local models via Ollama. It does not send your terminal history or files to the cloud unless you explicitly configure a cloud model fallback.
 * **Tool Allowlist**: ARIA uses a hardcoded list of 22 specific actions. It cannot arbitrarily execute bash scripts.
@@ -255,7 +282,7 @@ Available test scopes:
 * **Terminal Safety**: The terminal intelligence feature pauses commands that match destructive patterns.
 * **Warning**: While the architecture is designed defensively, the current release candidate has known subprocess warnings and dependency CVEs. Avoid feeding malicious inputs directly to the daemon.
 
-## 21. Known Limitations
+## 22. Known Limitations
 
 * **Linux Only**: No macOS or Windows support.
 * **Manual Setup Needed**: No automated AppImage onboarding yet.
@@ -263,7 +290,7 @@ Available test scopes:
 * **Voice Native STT**: Voice input relies on Chromium web-speech rather than a dedicated local whisper daemon.
 * **Docker**: Running Anion in Docker is heavily discouraged because Anion needs low-level access to user systemd processes and Window Manager protocols.
 
-## 22. Frequently Asked Questions
+## 23. Frequently Asked Questions
 
 **Is Anion available for Windows or macOS?**
 No, Anion relies heavily on Linux-specific tools like systemd user services, FUSE, and X11/Wayland integrations.
@@ -301,7 +328,7 @@ Run `./scripts/anion doctor` and `./scripts/anion test gate` to gather system he
 **Is Anion production-ready?**
 No, it is currently in a release candidate/beta phase. 
 
-## 23. Getting Logs and Asking for Help
+## 24. Getting Logs and Asking for Help
 
 If you run into issues, you should first check the health of the system:
 ```bash
@@ -315,7 +342,7 @@ Then check the live daemon logs:
 
 If you are reporting a bug on the issue tracker, please include the output of the `doctor` command and any output from `./scripts/anion test quick`.
 
-## 24. Uninstalling Anion
+## 25. Uninstalling Anion
 
 To safely stop and disable all background services:
 
@@ -325,7 +352,7 @@ To safely stop and disable all background services:
 > Note:
 > This will disable the `anion.target` services, but will leave the `.service` files and your configuration databases intact on disk. 
 
-## 25. Glossary
+## 26. Glossary
 
 * **Anion**: The core local AI desktop operating layer.
 * **ARIA**: The built-in agentic assistant identity.
