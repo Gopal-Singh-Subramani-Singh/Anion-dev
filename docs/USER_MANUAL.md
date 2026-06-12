@@ -56,7 +56,7 @@ Anion is split into two parts: the background daemons (Python) and the frontend 
 ### Step 1: Install the Backend Daemons
 To install the Anion systemd background services, run from the cloned repository:
 ```bash
-./scripts/anion install-services
+./scripts/anion install-services --apply
 ```
 
 ### Step 2: Install the Desktop App
