@@ -12,20 +12,17 @@ Tests:
   - UI model (SuggestionListModel with new roles)
 """
 
+import datetime as dt
 import json
 import os
-import sys
 import sqlite3
+import sys
 import tempfile
-import uuid
-import datetime as dt
-from unittest.mock import MagicMock, patch
 
 # Ensure system modules are importable
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 
 from anion_ct import EventLogger
-
 
 # ═══════════════════════════════════════
 # Database Schema Tests

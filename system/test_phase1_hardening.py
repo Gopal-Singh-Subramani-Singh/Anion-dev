@@ -14,12 +14,9 @@ Tests cover:
   - Max files cap enforcement
   - Performance safeguards
 """
-import math
+import json
 import os
 import sys
-import time
-import json
-import sqlite3
 import tempfile
 import unittest
 
@@ -372,7 +369,6 @@ class PerformanceSafeguardsTest(unittest.TestCase):
 
     def test_detect_lock_prevents_concurrent_runs(self):
         """Detection lock should prevent concurrent detect_workspaces calls."""
-        import threading
 
         # Acquire the lock manually
         self.engine._detect_lock.acquire()

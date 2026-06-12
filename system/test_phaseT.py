@@ -14,11 +14,8 @@ Tests the Tauri 2 Migration components:
 import json
 import os
 import sys
-import socket
-import threading
 import time
 import unittest
-from typing import Any, Dict, Optional
 from unittest.mock import MagicMock, patch
 
 # Add system dir to path
@@ -53,7 +50,7 @@ class TestHTTPBridge(unittest.TestCase):
         # Set cache manually
         state._context_cache = {"workspace": "test", "session_duration_minutes": 10}
         state._context_ts = time.time()  # Fresh cache
-        
+
         # Should return cached data
         ctx = state.get_context(max_age=5.0)
         self.assertEqual(ctx.get("workspace"), "test")
@@ -110,9 +107,8 @@ class TestHTTPBridge(unittest.TestCase):
     @patch('anion_http_bridge.daemon_call')
     def test_chat_stream_file_query_deterministic(self, mock_call):
         """Verify asking about changed files intercepts and returns deterministic FS events."""
-        from anion_http_bridge import BridgeHandler, BridgeState
         import anion_http_bridge
-        
+
         # Mock daemon_call to return fake events
         mock_call.return_value = {
             "ok": True,
@@ -120,7 +116,7 @@ class TestHTTPBridge(unittest.TestCase):
                 {"source": "fs", "event": "modified", "metadata": {"path": "/home/user/test.py"}},
             ]
         }
-        
+
         # We don't want to actually spin up HTTP, just call _handle_chat_stream directly.
         # But _handle_chat_stream requires self to have _json_response, _sse_headers, wfile
         class FakeHandler:
@@ -136,10 +132,10 @@ class TestHTTPBridge(unittest.TestCase):
         handler = FakeHandler()
         # Bind the function
         bound_func = anion_http_bridge.BridgeHandler._handle_chat_stream.__get__(handler, anion_http_bridge.BridgeHandler)
-        
+
         payload = {"input": "what files changed recently"}
         bound_func(payload)
-        
+
         # Check if it intercepted by verifying wfile.write was called with the deterministic response
         writes = [call[0][0].decode('utf-8') for call in handler.wfile.write.call_args_list]
         found_test_py = any("test.py" in w for w in writes)
@@ -220,7 +216,7 @@ class TestPresenceEngine(unittest.TestCase):
 
     def test_presence_visual_tokens(self):
         """Test visual token retrieval."""
-        from anion_presence import PresenceEngine, PresenceState
+        from anion_presence import PresenceEngine
         engine = PresenceEngine(debounce_sec=0)
 
         visual = engine.visual

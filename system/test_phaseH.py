@@ -1,6 +1,5 @@
-import pytest
-from unittest.mock import MagicMock, patch
 from assistant.anticipation import AnticipationEngine
+
 
 def test_anticipation_resume_flow():
     engine = AnticipationEngine()
@@ -18,7 +17,7 @@ def test_anticipation_resume_flow():
             "files": ["auth.py", "login.tsx"]
         }
     }
-    
+
     # Engine should predict resume flow since active file was in recent_session
     prediction = engine.predict(context, memory, [], desktop_state)
     assert prediction is not None
@@ -37,7 +36,7 @@ def test_anticipation_debugging_continuation():
         "recent_errors": [{"error": "KeyError"}],
         "last_error_file": "user.py"
     }
-    
+
     prediction = engine.predict(context, memory, [])
     assert prediction is not None
     assert prediction["prediction_kind"] == "debugging_continuation"
@@ -54,7 +53,7 @@ def test_anticipation_app_sequence():
             {"from": "editor", "to": "terminal", "confidence": 0.8}
         ]
     }
-    
+
     prediction = engine.predict(context, memory, [], desktop_state)
     assert prediction is not None
     assert prediction["prediction_kind"] == "app_sequence"
@@ -69,7 +68,7 @@ def test_anticipation_idle_resume():
     memory = {
         "active_unfinished_work": True
     }
-    
+
     prediction = engine.predict(context, memory, [], desktop_state)
     assert prediction is not None
     assert prediction["prediction_kind"] == "idle_resume"
@@ -82,7 +81,7 @@ def test_anticipation_build():
         "active_app": "terminal"
     }
     memory = {}
-    
+
     prediction = engine.predict(context, memory, [], desktop_state)
     assert prediction is not None
     assert prediction["prediction_kind"] == "build_anticipation"
@@ -95,7 +94,7 @@ def test_anticipation_focus_mode():
         "window_count": 6
     }
     memory = {}
-    
+
     prediction = engine.predict(context, memory, [], desktop_state)
     assert prediction is not None
     assert prediction["prediction_kind"] == "focus_mode"
@@ -117,7 +116,7 @@ def test_suppress_during_typing():
             "files": ["auth.py"]
         }
     }
-    
+
     # Resume flow has 0.85 confidence. If is_typing is true, we suppress if < 0.8
     # 0.85 is > 0.8, so it might not suppress. Let's test app sequence with 0.75 confidence.
     context2 = {}
@@ -130,7 +129,7 @@ def test_suppress_during_typing():
             {"from": "editor", "to": "terminal", "confidence": 0.75}
         ]
     }
-    
+
     prediction = engine.predict(context2, memory2, [], desktop_state2)
     assert prediction is None # Suppressed because 0.75 < 0.8 and typing
 
@@ -141,10 +140,10 @@ def test_cooldown():
         "cpu_spike": True,
         "active_app": "terminal"
     }
-    
+
     pred1 = engine.predict(context, {}, [], desktop_state)
     assert pred1 is not None
-    
+
     pred2 = engine.predict(context, {}, [], desktop_state)
     assert pred2 is None # Cooldown kicks in
 

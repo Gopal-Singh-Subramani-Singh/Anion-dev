@@ -1,10 +1,11 @@
-import sys
 import os
+import sys
+
 sys.path.insert(0, os.path.dirname(os.path.abspath('.')))
-from anion_ollama import ModelManager, OllamaGateway
-from test_phase4_hardening import TestIntegration, MockEventLogger, make_gateway, reset_gateway
 from unittest.mock import patch
-import json
+
+from anion_ollama import ModelManager
+from test_phase4_hardening import MockEventLogger, make_gateway
 
 logger = MockEventLogger()
 gw = make_gateway(logger)

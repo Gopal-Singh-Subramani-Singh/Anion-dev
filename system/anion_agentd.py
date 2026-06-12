@@ -7,7 +7,7 @@ import os
 import socket
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from aniond_client import call
 
@@ -48,8 +48,8 @@ def _hash_short(obj: Any) -> str:
     return hashlib.sha256(s.encode("utf-8")).hexdigest()[:16]
 
 
-def _events_tail(n: int = 120, source: str = "", contains: str = "", exclude_telemetry: bool = True) -> List[Dict[str, Any]]:
-    payload: Dict[str, Any] = {"n": int(n)}
+def _events_tail(n: int = 120, source: str = "", contains: str = "", exclude_telemetry: bool = True) -> list[dict[str, Any]]:
+    payload: dict[str, Any] = {"n": int(n)}
     if source:
         payload["source"] = source
     if contains:
@@ -63,7 +63,7 @@ def _events_tail(n: int = 120, source: str = "", contains: str = "", exclude_tel
     return (r.get("data") or {}).get("rows") or []
 
 
-def _parse_metadata(row: Dict[str, Any]) -> Dict[str, Any]:
+def _parse_metadata(row: dict[str, Any]) -> dict[str, Any]:
     md = row.get("metadata") or ""
     if not md:
         return {}
@@ -98,7 +98,7 @@ def _recent_nudge_exists(nudge_id: str) -> bool:
     return bool(rows)
 
 
-def _emit_nudge(kind: str, title: str, detail: str, suggested_cmd: str = "", evidence: str = "") -> bool:
+def _emit_nudge(kind: str, title: str, detail: str, suggested_cmd: str = "", evidence: str = "", custom_id: str = "", cooldown: float = None) -> bool:
     """
     Store a nudge in CT via daemon log_event.
     Must use allowed sources: {'app','terminal','ai','system'}.
@@ -113,7 +113,10 @@ def _emit_nudge(kind: str, title: str, detail: str, suggested_cmd: str = "", evi
         "evidence": (evidence or "")[:MAX_EVIDENCE_CHARS],
         "ts": _now(),
     }
-    nudge_id = _hash_short({"kind": kind, "title": title, "detail": detail, "suggested_cmd": suggested_cmd})
+    if custom_id:
+        nudge_id = custom_id
+    else:
+        nudge_id = _hash_short({"kind": kind, "title": title, "detail": detail, "suggested_cmd": suggested_cmd})
     meta["nudge_id"] = nudge_id
 
     # Lookback dedupe (persisted) + cooldown (service runtime)
@@ -124,13 +127,14 @@ def _emit_nudge(kind: str, title: str, detail: str, suggested_cmd: str = "", evi
     # (store it in a simple file so service restarts don't spam)
     state_path = os.path.expanduser("~/.anion/agent_state.json")
     try:
-        with open(state_path, "r", encoding="utf-8") as f:
+        with open(state_path, encoding="utf-8") as f:
             st = json.load(f) if f.readable() else {}
     except Exception:
         st = {}
 
     last_emit = float(st.get(nudge_id, 0.0) or 0.0)
-    if _now() - last_emit < NUDGE_COOLDOWN:
+    effective_cooldown = cooldown if cooldown is not None else NUDGE_COOLDOWN
+    if _now() - last_emit < effective_cooldown:
         return False
 
     r = call("log_event", {"source": "ai", "event": "nudge", "meta": meta}, timeout=4.0)
@@ -144,7 +148,7 @@ def _emit_nudge(kind: str, title: str, detail: str, suggested_cmd: str = "", evi
             json.dump(st, f)
     except Exception:
         pass
-        
+
     try:
         import shutil
         import subprocess
@@ -156,7 +160,7 @@ def _emit_nudge(kind: str, title: str, detail: str, suggested_cmd: str = "", evi
     return True
 
 
-def _detect_module_not_found(rows: List[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
+def _detect_module_not_found(rows: list[dict[str, Any]]) -> tuple[str, str] | None:
     import re
     for row in rows[:50]:
         md = _parse_metadata(row)
@@ -170,7 +174,7 @@ def _detect_module_not_found(rows: List[Dict[str, Any]]) -> Optional[Tuple[str, 
     return None
 
 
-def _detect_repeated_nonzero(rows: List[Dict[str, Any]]) -> Optional[str]:
+def _detect_repeated_nonzero(rows: list[dict[str, Any]]) -> str | None:
     fails = 0
     for row in rows[:50]:
         md = _parse_metadata(row)
@@ -181,34 +185,68 @@ def _detect_repeated_nonzero(rows: List[Dict[str, Any]]) -> Optional[str]:
 
 
 # --- Phase 5: Active Plan Execution ---
-def _execute_active_plans(active_goals: List[Dict[str, Any]]) -> List[str]:
+def _aria_tool_dispatch(action_content: str) -> tuple[str, str]:
+    """Route a plan step's TOOL action through ARIA's safe tool layer.
+
+    ``action_content`` must be JSON: {"tool": "<name>", "args": {...}}.
+    Only ARIA's allowlisted + guardrailed tools run; medium/high-risk tools
+    return approval_required and are NOT auto-executed by the background agent.
+    Returns (status, result_text).
+    """
+    try:
+        spec = json.loads(action_content)
+        name = spec["tool"]
+        args = spec.get("args", {}) or {}
+    except Exception:
+        return "failed", f"TOOL step must be JSON {{'tool','args'}}; got: {action_content[:200]}"
+    try:
+        import sys
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        from assistant.aria_actions import AriaActionEngine
+        from assistant.aria_tools import dispatch
+        res = dispatch(name, args, AriaActionEngine(), route="local")
+    except Exception as e:
+        return "failed", f"tool dispatch error: {e}"
+    if res.approval_required:
+        return "failed", f"tool '{name}' needs approval (risk={res.risk}); not auto-run"
+    if res.ok:
+        return "done", f"tool '{name}' ok: {res.output}"
+    return "failed", f"tool '{name}' failed: {res.error}"
+
+
+def _execute_active_plans(active_goals: list[dict[str, Any]]) -> list[str]:
     did = []
     import subprocess
     import time
-    
+
     for goal in sorted(active_goals, key=lambda g: g.get("priority", 5), reverse=True):
         gid = goal.get("id")
         if not gid: continue
-        
+
         # Get next step
         sr = call("plan_next_step", {"goal_id": gid}, timeout=3.0)
         if not sr.get("ok"): continue
-        
+
         step = (sr.get("data") or {}).get("step")
         if not step: continue # No pending steps
-        
+
         step_id = step.get("id")
         action_type = step.get("action_type")
         action_content = step.get("action_content")
-        
+
         if action_type == "SHELL":
             # Execute shell command
             t0 = time.time()
             try:
+                import shlex
+                cmd_list = shlex.split(action_content)
                 proc = subprocess.run(
-                    action_content, 
-                    shell=True,
-                    stdout=subprocess.PIPE, 
+                    cmd_list,
+                    shell=False,
+                    check=False,
+                    stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
                     timeout=30.0
@@ -216,7 +254,7 @@ def _execute_active_plans(active_goals: List[Dict[str, Any]]) -> List[str]:
                 output = proc.stdout.strip()
                 if len(output) > 2000:
                     output = output[:2000] + "\n... [truncated]"
-                    
+
                 status = "done" if proc.returncode == 0 else "failed"
                 res_text = f"Exit code {proc.returncode}\nOutput:\n{output}" if output else f"Exit code {proc.returncode}"
             except subprocess.TimeoutExpired:
@@ -225,21 +263,20 @@ def _execute_active_plans(active_goals: List[Dict[str, Any]]) -> List[str]:
             except Exception as e:
                 status = "failed"
                 res_text = f"Error: {e}"
-                
+
             # Update step
             call("plan_step_update", {"step_id": step_id, "status": status, "result": res_text})
             call("log_event", {"source": "terminal", "event": "shell_exec", "meta": {"cmd": action_content, "status": status, "duration": time.time()-t0}})
             did.append(f"execute:shell:{step_id}")
             break # Execute only one step per tick
-            
+
         elif action_type == "TOOL":
-            # Handle basic tool actions by executing them via eval() (controlled environment)
-            status = "failed"
-            res_text = f"TOOL execution not fully implemented. Requested: {action_content}"
+            # Route through ARIA's safe tool layer (allowlist + guardrail).
+            status, res_text = _aria_tool_dispatch(action_content or "")
             call("plan_step_update", {"step_id": step_id, "status": status, "result": res_text})
-            did.append(f"execute:tool_fail:{step_id}")
+            did.append(f"execute:tool:{status}:{step_id}")
             break
-            
+
         elif action_type == "CHAT":
             # Requires user intervention
             _emit_nudge(
@@ -250,16 +287,16 @@ def _execute_active_plans(active_goals: List[Dict[str, Any]]) -> List[str]:
                 evidence=f"step_id={step_id}"
             )
             did.append(f"nudge:chat_req:{step_id}")
-            
+
     return did
 
 
-def agent_tick(reason: str) -> Dict[str, Any]:
+def agent_tick(reason: str) -> dict[str, Any]:
     """
     One safe agent pass: read recent activity and emit nudges (no shell execution).
     Now goal-aware: reads active goals from CT and nudges on stale ones.
     """
-    did: List[str] = []
+    did: list[str] = []
     # Starter nudge: if no nudges exist yet, create one once.
     recent_nudges = _events_tail(n=30, source="ai", contains='"subsystem": "agent"', exclude_telemetry=True)
     if not recent_nudges:
@@ -297,7 +334,7 @@ def agent_tick(reason: str) -> Dict[str, Any]:
             did.append("nudge:repeated_fail")
 
     # --- Goal awareness ---
-    active_goals: List[Dict[str, Any]] = []
+    active_goals: list[dict[str, Any]] = []
     try:
         r = call("goals_list", {"status": "active", "limit": 20}, timeout=4.0)
         if r.get("ok"):
@@ -335,6 +372,8 @@ def agent_tick(reason: str) -> Dict[str, Any]:
                     ),
                     suggested_cmd="",
                     evidence=f"goal_id={goal.get('id')} updated_at={updated_at_str}",
+                    custom_id=nudge_key,
+                    cooldown=86400.0, # Nudge once a day
                 ):
                     did.append(f"nudge:{nudge_key}")
         except Exception:
@@ -389,6 +428,8 @@ def agent_tick(reason: str) -> Dict[str, Any]:
                     ),
                     suggested_cmd="",
                     evidence=f"goal_id={gid} next_step_id={next_step.get('id')}",
+                    custom_id=nudge_key,
+                    cooldown=28800.0, # Nudge every 8 hours
                 ):
                     did.append(f"nudge:{nudge_key}")
         except Exception:

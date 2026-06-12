@@ -27,9 +27,8 @@ import re
 import sqlite3
 import threading
 import time
-from collections import Counter, defaultdict
-from typing import Any, Dict, List, Optional, Tuple
-
+from collections import Counter
+from typing import Any
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Constants
@@ -134,7 +133,7 @@ class SemanticThreadEngine:
         self._lock = lock
         self._logger = event_logger
         self._last_recompute = 0.0
-        self._thread_cache: Dict[str, Dict] = {}
+        self._thread_cache: dict[str, dict] = {}
         self._cache_ts = 0.0
         self._cache_ttl = 30.0
 
@@ -154,8 +153,8 @@ class SemanticThreadEngine:
         self,
         file_id: str,
         canonical_path: str,
-        context: Dict[str, Any] = None,
-    ) -> Optional[str]:
+        context: dict[str, Any] = None,
+    ) -> str | None:
         """Incrementally update thread membership when a file changes.
 
         Returns the thread_id the file was assigned to, or None.
@@ -198,7 +197,7 @@ class SemanticThreadEngine:
 
         return None
 
-    def _record_cross_device_activity(self, thread_id: str, file_path: str, context: Dict[str, Any]):
+    def _record_cross_device_activity(self, thread_id: str, file_path: str, context: dict[str, Any]):
         """Auto-record thread activity into the CrossDeviceEngine."""
         try:
             from assistant.cross_device import record_thread_activity
@@ -247,7 +246,7 @@ class SemanticThreadEngine:
 
         return modified
 
-    def get_active_thread(self, context: Dict[str, Any] = None) -> Optional[Dict]:
+    def get_active_thread(self, context: dict[str, Any] = None) -> dict | None:
         """Get the currently most active semantic thread for the given context."""
         context = context or {}
         workspace = context.get("workspace", "")
@@ -258,8 +257,8 @@ class SemanticThreadEngine:
 
         # Cross-device Resume Flow (CRITICAL)
         try:
-            import sys
             import os
+            import sys
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             from assistant.cross_device import detect_cross_device_resume
             for t in threads:
@@ -271,7 +270,7 @@ class SemanticThreadEngine:
                 resume = detect_cross_device_resume(chk_context, self._conn)
                 if resume:
                     return t
-        except Exception as e:
+        except Exception:
             pass
 
         # Prefer threads matching current workspace
@@ -282,7 +281,7 @@ class SemanticThreadEngine:
         # Return most recently active
         return threads[0] if threads else None
 
-    def list_threads(self, limit: int = 20, status: str = "active") -> List[Dict]:
+    def list_threads(self, limit: int = 20, status: str = "active") -> list[dict]:
         """List threads ordered by last_active DESC."""
         now = time.time()
         if now - self._cache_ts < self._cache_ttl and self._thread_cache:
@@ -312,7 +311,7 @@ class SemanticThreadEngine:
 
         return threads
 
-    def get_thread(self, thread_id: str) -> Optional[Dict]:
+    def get_thread(self, thread_id: str) -> dict | None:
         """Get a single thread by ID or slug."""
         with self._lock:
             cur = self._conn.cursor()
@@ -330,7 +329,7 @@ class SemanticThreadEngine:
         t["key_files"] = self._get_thread_key_files(t["thread_id"], limit=10)
         return t
 
-    def get_thread_files(self, thread_id: str, limit: int = 50) -> List[Dict]:
+    def get_thread_files(self, thread_id: str, limit: int = 50) -> list[dict]:
         """Get files belonging to a thread, ranked by membership strength."""
         with self._lock:
             cur = self._conn.cursor()
@@ -371,7 +370,7 @@ class SemanticThreadEngine:
 
     # ── Internal Helpers ──────────────────────────────────────────────────
 
-    def _get_file_thread(self, file_id: str) -> Optional[str]:
+    def _get_file_thread(self, file_id: str) -> str | None:
         """Get the dominant thread for a file."""
         with self._lock:
             cur = self._conn.cursor()
@@ -385,13 +384,12 @@ class SemanticThreadEngine:
             row = cur.fetchone()
             return row[0] if row else None
 
-    def _get_recent_co_files(self, file_id: str, window_sec: int = 3600) -> Dict[str, Dict]:
+    def _get_recent_co_files(self, file_id: str, window_sec: int = 3600) -> dict[str, dict]:
         """Get files edited close in time to the given file by reading raw events."""
         import datetime
-        import json
         now = time.time()
         cutoff_iso = datetime.datetime.fromtimestamp(now - window_sec, datetime.timezone.utc).astimezone().isoformat()
-        
+
         with self._lock:
             cur = self._conn.cursor()
             try:
@@ -421,8 +419,8 @@ class SemanticThreadEngine:
         return result
 
     def _find_best_thread_for_file(
-        self, file_id: str, co_files: Dict, context: Dict
-    ) -> Optional[str]:
+        self, file_id: str, co_files: dict, context: dict
+    ) -> str | None:
         """Find the best existing thread for a file based on co-file overlap."""
         if not co_files:
             return None
@@ -449,9 +447,9 @@ class SemanticThreadEngine:
 
     def _create_thread_from_files(
         self,
-        file_ids: List[str],
-        paths: Dict[str, str],
-        context: Dict,
+        file_ids: list[str],
+        paths: dict[str, str],
+        context: dict,
         now: float,
     ) -> str:
         """Create a new thread from a cluster of files."""
@@ -562,7 +560,7 @@ class SemanticThreadEngine:
             )
             self._conn.commit()
 
-    def _generate_thread_name(self, paths: List[str]) -> str:
+    def _generate_thread_name(self, paths: list[str]) -> str:
         """Generate a human-meaningful thread name from file paths."""
         if not paths:
             return "Unnamed Thread"
@@ -646,7 +644,7 @@ class SemanticThreadEngine:
             )
             return cur.fetchone()[0]
 
-    def _get_thread_key_files(self, thread_id: str, limit: int = 5) -> List[str]:
+    def _get_thread_key_files(self, thread_id: str, limit: int = 5) -> list[str]:
         with self._lock:
             cur = self._conn.cursor()
             cur.execute(
@@ -779,7 +777,7 @@ class SemanticThreadEngine:
 
         return updated
 
-    def _emit(self, event: str, meta: Dict):
+    def _emit(self, event: str, meta: dict):
         if self._logger:
             try:
                 self._logger.log_event("system", event, meta)

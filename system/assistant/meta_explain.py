@@ -15,7 +15,7 @@ explanations.
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-meta-explain")
 
@@ -39,10 +39,10 @@ class MetaExplainer:
         self,
         sub_type: str,
         message: str,
-        context: Dict[str, Any],
-        continuity: Optional[Dict[str, Any]] = None,
+        context: dict[str, Any],
+        continuity: dict[str, Any] | None = None,
         last_route=None,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Generate an explanation for a meta query.
 
         Args:
@@ -76,9 +76,9 @@ class MetaExplainer:
     # ── Handlers ────────────────────────────────────────────────────────────
 
     def _explain_capabilities(
-        self, message: str, context: Dict,
-        continuity: Optional[Dict], last_route,
-    ) -> Dict[str, Any]:
+        self, message: str, context: dict,
+        continuity: dict | None, last_route,
+    ) -> dict[str, Any]:
         """What can you do?"""
         capabilities = [
             "Track your active window, workspace, and session duration",
@@ -97,9 +97,9 @@ class MetaExplainer:
         return {"text": text, "confidence": 1.0}
 
     def _explain_behavior(
-        self, message: str, context: Dict,
-        continuity: Optional[Dict], last_route,
-    ) -> Dict[str, Any]:
+        self, message: str, context: dict,
+        continuity: dict | None, last_route,
+    ) -> dict[str, Any]:
         """Why did you say/suggest that?"""
         parts = []
 
@@ -130,9 +130,9 @@ class MetaExplainer:
         return {"text": text, "confidence": 0.8}
 
     def _explain_tracking(
-        self, message: str, context: Dict,
-        continuity: Optional[Dict], last_route,
-    ) -> Dict[str, Any]:
+        self, message: str, context: dict,
+        continuity: dict | None, last_route,
+    ) -> dict[str, Any]:
         """What are you tracking?"""
         tracking = []
 
@@ -167,9 +167,9 @@ class MetaExplainer:
         return {"text": text, "confidence": 0.9}
 
     def _explain_memory(
-        self, message: str, context: Dict,
-        continuity: Optional[Dict], last_route,
-    ) -> Dict[str, Any]:
+        self, message: str, context: dict,
+        continuity: dict | None, last_route,
+    ) -> dict[str, Any]:
         """What do you remember?"""
         parts = []
 
@@ -210,9 +210,9 @@ class MetaExplainer:
         return {"text": text, "confidence": 0.8}
 
     def _explain_source(
-        self, message: str, context: Dict,
-        continuity: Optional[Dict], last_route,
-    ) -> Dict[str, Any]:
+        self, message: str, context: dict,
+        continuity: dict | None, last_route,
+    ) -> dict[str, Any]:
         """How do you know that?"""
         sources = []
 

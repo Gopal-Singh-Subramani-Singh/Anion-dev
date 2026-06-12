@@ -33,10 +33,32 @@ Suppression:
 import logging
 import os
 import time
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any, Optional
 
 logger = logging.getLogger("anion-suggestions-v2")
+
+
+# ── ai_policy migration ──
+# When two or more candidate suggestions land within RANKING_AMBIGUITY
+# of each other on score, ask ai_policy.decide() to pick the most
+# context-relevant one. The deterministic max(score) rule remains the
+# authoritative fallback for clear winners and for every failure mode
+# of the policy call (no model, timeout, hallucination, raise).
+# Set ANION_SUGGESTIONS_V2_RANKING_AMBIGUITY=0 to disable the AI tier
+# entirely; set it to a value >=1 to always invoke the policy.
+
+try:
+    from ai_policy import decide as _ai_policy_decide  # noqa: F401
+except Exception:  # pragma: no cover — defensive
+    _ai_policy_decide = None  # type: ignore
+
+try:
+    RANKING_AMBIGUITY = float(
+        os.environ.get("ANION_SUGGESTIONS_V2_RANKING_AMBIGUITY", "0.05")
+    )
+except Exception:
+    RANKING_AMBIGUITY = 0.05
 
 
 # Banned generic labels
@@ -73,7 +95,7 @@ class SuggestionV2:
     repetition: float = 0.0
     anticipation_boost: float = 0.0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "label": self.label,
             "action_type": self.action_type,
@@ -99,14 +121,14 @@ class SuggestionEngineV2:
 
     def generate(
         self,
-        context: Dict[str, Any],
-        memory: Dict[str, Any],
+        context: dict[str, Any],
+        memory: dict[str, Any],
         insight: Any = None,
-        anticipation: Optional[Dict] = None,
+        anticipation: dict | None = None,
         flow_state: str = "active",
         is_typing: bool = False,
-        activations: Optional[list] = None,
-    ) -> Optional[SuggestionV2]:
+        activations: list | None = None,
+    ) -> SuggestionV2 | None:
         """Generate the single best suggestion or None.
 
         Pipeline: activation → insight → anticipation → memory → context → score → output
@@ -127,7 +149,7 @@ class SuggestionEngineV2:
             return None
 
         # Generate candidates from all sources
-        candidates: List[SuggestionV2] = []
+        candidates: list[SuggestionV2] = []
 
         # Source 0 (Phase R): Activation-driven suggestions — highest priority
         candidates.extend(self._from_activation(context, memory, activations))
@@ -164,13 +186,13 @@ class SuggestionEngineV2:
         if not candidates:
             return None
 
-        # Pick best
-        best = max(candidates, key=lambda c: c.score)
+        # Pick best — rule layer with optional ai_policy tie-break.
+        best = self._pick_best(candidates, context, memory, anticipation)
 
         # Don't repeat same suggestion consecutively
-        if best.label == self._last_label:
+        if best and best.label == self._last_label:
             others = [c for c in candidates if c.label != best.label]
-            best = max(others, key=lambda c: c.score) if others else None
+            best = self._pick_best(others, context, memory, anticipation) if others else None
 
         if not best or best.score < MIN_SCORE:
             return None
@@ -192,12 +214,158 @@ class SuggestionEngineV2:
     def shown_count(self) -> int:
         return self._shown_count
 
+    # ── Selection: rule layer with optional ai_policy tie-break ─────────────
+
+    def _pick_best(
+        self,
+        candidates: list["SuggestionV2"],
+        context: dict,
+        memory: dict,
+        anticipation: dict | None = None,
+    ) -> Optional["SuggestionV2"]:
+        """Return the best candidate from ``candidates``.
+
+        Two paths:
+
+        1. **Rule (default).** If the top-scored candidate dominates by
+           more than ``RANKING_AMBIGUITY`` over every other, return it.
+           Same behaviour as the legacy ``max(score)`` had, just made
+           explicit on the contested set.
+
+        2. **ai_policy tie-break.** When two or more candidates are
+           within ``RANKING_AMBIGUITY`` of the top, ask
+           ``ai_policy.decide()`` which is most relevant to the current
+           context. Bounded by a small timeout. The rule pick is the
+           fallback for every failure mode (no model, timeout, bad
+           output, raise). The returned chip is tagged with
+           ``:llm`` / ``:cache`` / ``:fallback`` appended to its
+           ``source`` so callers can audit how the pick was made.
+
+        Never raises. Returns the rule pick on any failure.
+        """
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            return candidates[0]
+
+        # Sort candidates by score descending; rule pick is candidates[0].
+        ordered = sorted(candidates, key=lambda c: c.score, reverse=True)
+        rule_pick = ordered[0]
+
+        # Disable: AMBIGUITY <= 0 means "always rule".
+        if RANKING_AMBIGUITY <= 0 or _ai_policy_decide is None:
+            return rule_pick
+
+        # Identify the contested set (within AMBIGUITY of the top).
+        top_score = rule_pick.score
+        contested = [c for c in ordered if (top_score - c.score) <= RANKING_AMBIGUITY]
+
+        # Clear winner: top dominates by more than AMBIGUITY.
+        if len(contested) <= 1:
+            return rule_pick
+
+        labels = [c.label for c in contested]
+        ws = (context or {}).get("workspace") or ""
+        active = (context or {}).get("active_window_title", "") or ""
+        cache_key = (
+            "suggestions_v2:"
+            + "|".join(sorted(labels))
+            + f"|ws={ws}|af={active[:40]}"
+        )
+
+        situation = self._format_situation(context, memory, contested, anticipation)
+        # Hint each option with its grounding/source so the model has
+        # signal to pick from. Short on purpose to keep prompts cheap.
+        hints = {
+            c.label: ((c.grounding or c.source or "")[:160]) for c in contested
+        }
+
+        try:
+            d = _ai_policy_decide(
+                situation=situation,
+                options=labels,
+                fallback=lambda: (
+                    rule_pick.label,
+                    f"rule fallback (max score={rule_pick.score:.2f})",
+                ),
+                hints=hints,
+                cache_key=cache_key,
+                ttl=60.0,
+                timeout=2.5,
+            )
+        except Exception:
+            return rule_pick
+
+        # Resolve the chosen label back to its candidate.
+        for c in contested:
+            if c.label == d.chosen:
+                # Tag the source so callers can audit the pick.
+                tagged_source = f"{c.source}:{d.source}" if c.source else d.source
+                return SuggestionV2(
+                    label=c.label,
+                    action_type=c.action_type,
+                    payload=c.payload,
+                    score=c.score,
+                    source=tagged_source,
+                    grounding=c.grounding,
+                    relevance=c.relevance,
+                    recency=c.recency,
+                    repetition=c.repetition,
+                    anticipation_boost=c.anticipation_boost,
+                )
+
+        # Fallback returned something not in `contested`: prefer rule pick.
+        return rule_pick
+
+    @staticmethod
+    def _format_situation(
+        context: dict,
+        memory: dict,
+        contested: list["SuggestionV2"],
+        anticipation: dict | None = None,
+    ) -> str:
+        """Build a small, deterministic situation string for ai_policy.
+
+        Kept short on purpose — the model only needs enough signal to
+        pick among labels, not a full session dump.
+        """
+        ctx = context or {}
+        bits: list[str] = []
+        ws = ctx.get("workspace") or ctx.get("workspace_name", "")
+        if ws:
+            bits.append(f"workspace={ws}")
+        sm = ctx.get("session_duration_minutes")
+        if sm is not None:
+            bits.append(f"session_min={int(sm)}")
+        tod = ctx.get("time_of_day")
+        if tod:
+            bits.append(f"tod={tod}")
+        af = ctx.get("active_window_title")
+        if af:
+            bits.append(f"active={af[:40]}")
+        if anticipation:
+            kind = anticipation.get("prediction_kind")
+            if kind:
+                bits.append(f"anticipation={kind}")
+
+        ctx_line = ", ".join(bits) if bits else "(no context)"
+
+        candidates_line = "; ".join(
+            f"{c.label} (score={c.score:.2f}, src={c.source})"
+            for c in contested
+        )
+
+        return (
+            "Pick the suggestion most relevant to the user's current "
+            "context. Context: " + ctx_line + ". Candidates: " + candidates_line
+        )
+
     # ── Scoring ─────────────────────────────────────────────────────────────
 
     def _compute_score(
         self,
         candidate: SuggestionV2,
-        anticipation: Optional[Dict] = None,
+        anticipation: dict | None = None,
     ) -> float:
         """Compute composite score:
         score = relevance * 0.4 + recency * 0.2 + repetition * 0.2 + anticipation_confidence * 0.2
@@ -217,21 +385,21 @@ class SuggestionEngineV2:
             repetition * 0.2 +
             antic_confidence * 0.2
         )
-        
+
         # 8.2 Suggestions Engine: Boost cross-device threads (+0.3)
         if "cross_device" in candidate.source:
             score += 0.3
-            
+
         return min(1.0, max(0.0, score))
 
     # ── Source: Insight ──────────────────────────────────────────────────────
 
     def _from_insight(
         self,
-        context: Dict,
-        memory: Dict,
+        context: dict,
+        memory: dict,
         insight: Any,
-    ) -> List[SuggestionV2]:
+    ) -> list[SuggestionV2]:
         """Generate suggestions from insight engine output."""
         if not insight or not hasattr(insight, "kind"):
             return []
@@ -300,10 +468,10 @@ class SuggestionEngineV2:
 
     def _from_anticipation(
         self,
-        context: Dict,
-        memory: Dict,
-        anticipation: Optional[Dict],
-    ) -> List[SuggestionV2]:
+        context: dict,
+        memory: dict,
+        anticipation: dict | None,
+    ) -> list[SuggestionV2]:
         """Generate suggestions from anticipation engine predictions."""
         if not anticipation:
             return []
@@ -334,9 +502,9 @@ class SuggestionEngineV2:
 
     def _from_context(
         self,
-        context: Dict,
-        memory: Dict,
-    ) -> List[SuggestionV2]:
+        context: dict,
+        memory: dict,
+    ) -> list[SuggestionV2]:
         """Generate suggestions from current system context."""
         results = []
 
@@ -379,9 +547,9 @@ class SuggestionEngineV2:
 
     def _from_memory(
         self,
-        context: Dict,
-        memory: Dict,
-    ) -> List[SuggestionV2]:
+        context: dict,
+        memory: dict,
+    ) -> list[SuggestionV2]:
         """Generate suggestions from cross-session memory."""
         results = []
 
@@ -429,10 +597,10 @@ class SuggestionEngineV2:
 
     def _from_activation(
         self,
-        context: Dict,
-        memory: Dict,
-        activations: Optional[list] = None,
-    ) -> List[SuggestionV2]:
+        context: dict,
+        memory: dict,
+        activations: list | None = None,
+    ) -> list[SuggestionV2]:
         """Phase R: Generate suggestions from active feature activations.
 
         Activation-driven suggestions are the highest-signal suggestions.
@@ -451,11 +619,11 @@ class SuggestionEngineV2:
 
             if feature == "resume":
                 workspace = payload.get("workspace", "")
-                label = f"Continue your last task" if not workspace else f"Resume {workspace} work"
+                label = "Continue your last task" if not workspace else f"Resume {workspace} work"
                 results.append(SuggestionV2(
                     label=label,
                     action_type="prefill",
-                    payload=f"Resume my work" + (f" in {workspace}" if workspace else ""),
+                    payload="Resume my work" + (f" in {workspace}" if workspace else ""),
                     score=0.0,
                     source="activation_resume",
                     grounding=activation.trigger if hasattr(activation, "trigger") else "activation",

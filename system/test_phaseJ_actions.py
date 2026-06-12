@@ -6,8 +6,9 @@ Tests that all action execution flows through the proper approval pipeline.
 No unsafe direct execution should ever occur from cloud-generated actions.
 """
 
-import sys
 import os
+import sys
+
 sys.path.insert(0, os.path.dirname(__file__))
 
 import pytest
@@ -18,8 +19,8 @@ class TestActionSafety:
 
     def test_cloud_cannot_execute_directly(self):
         """Cloud model cannot directly execute system actions."""
-        from assistant.model_router import ModelRouter, ProviderClass, INTENT_ROUTING
-        
+        from assistant.model_router import INTENT_ROUTING, ProviderClass
+
         # All action intents must route to local
         action_intents = [
             "tool_execution", "desktop_action", "file_operation",
@@ -32,8 +33,8 @@ class TestActionSafety:
 
     def test_cloud_safe_intents(self):
         """Only safe intents should route to cloud."""
-        from assistant.model_router import ProviderClass, INTENT_ROUTING
-        
+        from assistant.model_router import INTENT_ROUTING, ProviderClass
+
         cloud_intents = [
             "conversation", "reasoning", "explanation",
             "summarization", "rewrite", "coding_explanation",
@@ -93,12 +94,12 @@ class TestPlanApproval:
         """Intent classification properly separates action intents."""
         from assistant.companion_orchestrator import CompanionOrchestrator
         orch = CompanionOrchestrator(cloud_enabled=False)
-        
+
         # These should be classified as action intents (local-only)
         assert orch._classify_intent("run pytest", {}) == "tool_execution"
         assert orch._classify_intent("open VS Code", {}) == "desktop_action"
         assert orch._classify_intent("restore backup", {}) == "time_travel_restore"
-        
+
         # These should be classified as conversational (cloud-safe)
         assert orch._classify_intent("explain generators", {}) == "explanation"
         assert orch._classify_intent("what should I do", {}) == "reasoning"

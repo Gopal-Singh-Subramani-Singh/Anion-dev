@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
 import os
-import time
-import subprocess
 import sqlite3
-import json
-
-from anion_ct import EventLogger
-from anion_search_cli import main as cli_main
+import subprocess
+import time
 
 TEST_DIR = os.path.expanduser("~/anion/test_semantic")
 DB_PATH = os.path.expanduser("~/.anion/context/events.db")
@@ -24,7 +20,7 @@ def main():
     print("--- Setting up test environment ---")
     os.makedirs(TEST_DIR, exist_ok=True)
     test_file = os.path.join(TEST_DIR, "integration_test.txt")
-    
+
     # Start the services in quickly-terminating mode or just run them in background
     print("Starting pipeline services...")
     p_watch = subprocess.Popen(["./anion_fs_watch.py"])
@@ -54,20 +50,20 @@ def main():
                 chunk_id = chunks[0]["id"]
                 embeddings = query_db("SELECT * FROM embeddings WHERE chunk_id = ?", (chunk_id,))
                 print(f"Embeddings found: {len(embeddings)}")
-        
+
         print("\n--- Testing Search CLI ---")
         try:
             subprocess.run(["./anion_search_cli.py", "quetzalcoatlus"], check=True)
         except subprocess.CalledProcessError:
             print("CLI search failed.")
-            
+
     finally:
         print("Cleaning up...")
         p_watch.terminate()
         p_extract.terminate()
         p_embed.terminate()
         p_search.terminate()
-        
+
         if os.path.exists(test_file):
             os.remove(test_file)
         if os.path.exists(TEST_DIR):

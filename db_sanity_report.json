@@ -1,0 +1,417 @@
+{
+  "databases": [
+    {
+      "path": "/home/aniondev/.anion/events.db",
+      "size": 0,
+      "last_modified": "2026-05-22T17:50:37.815253",
+      "tables": [],
+      "journal_mode": "unknown",
+      "schema_version": "unknown"
+    },
+    {
+      "path": "/home/aniondev/.anion/memory_items.db",
+      "size": 24576,
+      "last_modified": "2026-05-02T19:59:33.536678",
+      "tables": [
+        "memory_items"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 1
+    },
+    {
+      "path": "/home/aniondev/.anion/anion.db",
+      "size": 147456,
+      "last_modified": "2026-05-16T01:07:59.214448",
+      "tables": [
+        "events",
+        "sqlite_sequence",
+        "event_vecs",
+        "summary_vecs",
+        "nudges",
+        "file_vecs",
+        "nudge_actions",
+        "events_fts",
+        "events_fts_data",
+        "events_fts_idx",
+        "events_fts_docsize",
+        "events_fts_config",
+        "summaries",
+        "triage_scans",
+        "triage_file_cache",
+        "triage_actions",
+        "snapshots",
+        "time_travel_snapshots"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 1
+    },
+    {
+      "path": "/home/aniondev/.anion/aifs.db",
+      "size": 45056,
+      "last_modified": "2026-05-02T19:59:33.520678",
+      "tables": [
+        "files",
+        "chunks",
+        "vecs",
+        "fts",
+        "fts_data",
+        "fts_idx",
+        "fts_docsize",
+        "fts_config"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 1
+    },
+    {
+      "path": "/home/aniondev/.anion/context/events.snapshot.db",
+      "size": 696320,
+      "last_modified": "2026-05-02T19:59:33.533678",
+      "tables": [
+        "events",
+        "sqlite_sequence",
+        "event_vecs",
+        "summary_vecs",
+        "nudges",
+        "file_vecs",
+        "nudge_actions",
+        "events_fts_data",
+        "events_fts_idx",
+        "events_fts_docsize",
+        "events_fts_config",
+        "summaries",
+        "events_fts"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 1
+    },
+    {
+      "path": "/home/aniondev/.anion/anion_ct.db",
+      "size": 45056,
+      "last_modified": "2026-05-02T19:59:33.522677",
+      "tables": [
+        "semantic_threads",
+        "thread_file_edges",
+        "sqlite_sequence",
+        "thread_activity"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 1
+    },
+    {
+      "path": "/home/aniondev/.anion/context/events.db",
+      "size": 372027392,
+      "last_modified": "2026-05-29T00:13:05.454686",
+      "tables": [
+        "events",
+        "sqlite_sequence",
+        "event_vecs",
+        "summary_vecs",
+        "nudges",
+        "file_vecs",
+        "nudge_actions",
+        "events_fts",
+        "events_fts_data",
+        "events_fts_idx",
+        "events_fts_docsize",
+        "events_fts_config",
+        "summaries",
+        "file_meta",
+        "goals",
+        "memory_log",
+        "goal_steps",
+        "files",
+        "chunks",
+        "embeddings",
+        "context_snapshots",
+        "context_index",
+        "graph_edges",
+        "workspaces",
+        "workspace_entities",
+        "workspace_activity",
+        "coordinator_state",
+        "time_travel_snapshots",
+        "devices",
+        "memory_facts",
+        "sync_state",
+        "clipboard_state",
+        "suggestion_feedback",
+        "sync_cursor",
+        "sync_conflicts",
+        "sync_retry_queue",
+        "triage_scans",
+        "triage_file_cache",
+        "triage_actions",
+        "event_feedback",
+        "semantic_file_metadata",
+        "semantic_relationships",
+        "user_patterns",
+        "recovery_checkpoints",
+        "perf_traces",
+        "automations",
+        "semantic_threads",
+        "thread_file_edges",
+        "thread_activity",
+        "cross_device_activity",
+        "semantic_embeddings",
+        "triage_candidates",
+        "resource_policies",
+        "snapshots",
+        "deep_context_events"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 1
+    },
+    {
+      "path": "/home/aniondev/.anion/aria.db",
+      "size": 61440,
+      "last_modified": "2026-05-26T17:57:42.167820",
+      "tables": [
+        "reminders",
+        "timers",
+        "todos",
+        "action_history",
+        "sqlite_sequence"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 0
+    }
+  ],
+  "issues": [
+    {
+      "severity": "critical",
+      "store": "/home/aniondev/.anion/events.db",
+      "issue": "zero-byte DB",
+      "repair_available": true,
+      "repair_action": "DELETE_ZERO_BYTE_DB",
+      "destructive": true
+    },
+    {
+      "severity": "critical",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "quick_check failed: [('malformed inverted index for FTS5 table main.events_fts',)]",
+      "repair_available": false,
+      "repair_action": null,
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/aria.db",
+      "issue": "missing schema versioning (user_version=0, no schema_migrations)",
+      "repair_available": true,
+      "repair_action": "SET_SCHEMA_VERSION_1",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "prompt leakage in summaries row 519",
+      "repair_available": true,
+      "repair_action": "HIDE_CORRUPT_SUMMARY_519",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "prompt leakage in summaries row 520",
+      "repair_available": true,
+      "repair_action": "HIDE_CORRUPT_SUMMARY_520",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "prompt leakage in summaries row 521",
+      "repair_available": true,
+      "repair_action": "HIDE_CORRUPT_SUMMARY_521",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "prompt leakage in summaries row 522",
+      "repair_available": true,
+      "repair_action": "HIDE_CORRUPT_SUMMARY_522",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "prompt leakage in summaries row 523",
+      "repair_available": true,
+      "repair_action": "HIDE_CORRUPT_SUMMARY_523",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "prompt leakage in summaries row 524",
+      "repair_available": true,
+      "repair_action": "HIDE_CORRUPT_SUMMARY_524",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "prompt leakage in summaries row 525",
+      "repair_available": true,
+      "repair_action": "HIDE_CORRUPT_SUMMARY_525",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "prompt leakage in summaries row 526",
+      "repair_available": true,
+      "repair_action": "HIDE_CORRUPT_SUMMARY_526",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "prompt leakage in summaries row 527",
+      "repair_available": true,
+      "repair_action": "HIDE_CORRUPT_SUMMARY_527",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "prompt leakage in summaries row 528",
+      "repair_available": true,
+      "repair_action": "HIDE_CORRUPT_SUMMARY_528",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "prompt leakage in summaries row 529",
+      "repair_available": true,
+      "repair_action": "HIDE_CORRUPT_SUMMARY_529",
+      "destructive": false
+    }
+  ],
+  "repairs_applied": [
+    {
+      "store": "/home/aniondev/.anion/events.db",
+      "action": "DELETE_ZERO_BYTE_DB",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/aria.db",
+      "action": "SET_SCHEMA_VERSION_1",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/context/events.db",
+      "action": "HIDE_CORRUPT_SUMMARY_519",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/context/events.db",
+      "action": "HIDE_CORRUPT_SUMMARY_520",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/context/events.db",
+      "action": "HIDE_CORRUPT_SUMMARY_521",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/context/events.db",
+      "action": "HIDE_CORRUPT_SUMMARY_522",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/context/events.db",
+      "action": "HIDE_CORRUPT_SUMMARY_523",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/context/events.db",
+      "action": "HIDE_CORRUPT_SUMMARY_524",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/context/events.db",
+      "action": "HIDE_CORRUPT_SUMMARY_525",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/context/events.db",
+      "action": "HIDE_CORRUPT_SUMMARY_526",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/context/events.db",
+      "action": "HIDE_CORRUPT_SUMMARY_527",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/context/events.db",
+      "action": "HIDE_CORRUPT_SUMMARY_528",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/context/events.db",
+      "action": "HIDE_CORRUPT_SUMMARY_529",
+      "status": "success"
+    }
+  ],
+  "prompt_leakage": [
+    {
+      "table": "summaries",
+      "row_id": 519,
+      "preview": "\u2022 You are a concise activity summarizer. Produce 3"
+    },
+    {
+      "table": "summaries",
+      "row_id": 520,
+      "preview": "\u2022 You are a concise activity summarizer. Produce 3"
+    },
+    {
+      "table": "summaries",
+      "row_id": 521,
+      "preview": "\u2022 You are a concise activity summarizer. Produce 3"
+    },
+    {
+      "table": "summaries",
+      "row_id": 522,
+      "preview": "\u2022 You are a concise activity summarizer. Produce 3"
+    },
+    {
+      "table": "summaries",
+      "row_id": 523,
+      "preview": "\u2022 You are a concise activity summarizer. Produce 3"
+    },
+    {
+      "table": "summaries",
+      "row_id": 524,
+      "preview": "\u2022 You are a concise activity summarizer. Produce 3"
+    },
+    {
+      "table": "summaries",
+      "row_id": 525,
+      "preview": "\u2022 You are a concise activity summarizer. Produce 3"
+    },
+    {
+      "table": "summaries",
+      "row_id": 526,
+      "preview": "\u2022 You are a concise activity summarizer. Produce 3"
+    },
+    {
+      "table": "summaries",
+      "row_id": 527,
+      "preview": "\u2022 You are a concise activity summarizer. Produce 3"
+    },
+    {
+      "table": "summaries",
+      "row_id": 528,
+      "preview": "\u2022 You are a concise activity summarizer. Produce 3"
+    },
+    {
+      "table": "summaries",
+      "row_id": 529,
+      "preview": "\u2022 You are a concise activity summarizer. Produce 3"
+    }
+  ]
+}

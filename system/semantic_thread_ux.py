@@ -17,9 +17,6 @@ Provides:
 """
 
 import os
-import time
-from typing import Any, Dict, List, Optional
-
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Thread UX Engine
@@ -40,7 +37,7 @@ class SemanticThreadUX:
 
     # ── Assistant Reply Integration ───────────────────────────────────────
 
-    def get_current_thread_context(self, context: Dict = None) -> Optional[Dict]:
+    def get_current_thread_context(self, context: dict = None) -> dict | None:
         """Return the active high-confidence semantic thread for current context."""
         if not self._threads:
             return None
@@ -63,7 +60,7 @@ class SemanticThreadUX:
             "workspace": active.get("dominant_workspace", ""),
         }
 
-    def format_thread_reference(self, thread: Dict) -> str:
+    def format_thread_reference(self, thread: dict) -> str:
         """Convert a thread object into user-facing text."""
         name = thread.get("thread_name", "current work")
         files = thread.get("key_files", [])
@@ -75,7 +72,7 @@ class SemanticThreadUX:
 
         return text
 
-    def threadify_response_context(self, raw_context: Dict) -> Dict:
+    def threadify_response_context(self, raw_context: dict) -> dict:
         """Replace/augment raw file/path-heavy context with thread-level context."""
         result = dict(raw_context)
 
@@ -94,7 +91,7 @@ class SemanticThreadUX:
 
     # ── Resume / Continue Flow ────────────────────────────────────────────
 
-    def build_thread_resume_card(self, context: Dict = None) -> Optional[Dict]:
+    def build_thread_resume_card(self, context: dict = None) -> dict | None:
         """Build a structured resume card for UI."""
         if not self._activation:
             return None
@@ -120,7 +117,7 @@ class SemanticThreadUX:
 
     # ── Change Summary ────────────────────────────────────────────────────
 
-    def build_thread_change_summary(self, time_window: str = "today") -> Optional[Dict]:
+    def build_thread_change_summary(self, time_window: str = "today") -> dict | None:
         """Summarize recent changes by semantic thread."""
         if not self._activation:
             return None
@@ -151,9 +148,9 @@ class SemanticThreadUX:
     # ── Thread Suggestions ────────────────────────────────────────────────
 
     def get_thread_suggestions(
-        self, context: Dict = None, memory: Dict = None,
-        insights: Dict = None, limit: int = 5,
-    ) -> List[Dict]:
+        self, context: dict = None, memory: dict = None,
+        insights: dict = None, limit: int = 5,
+    ) -> list[dict]:
         """Return high-value thread-based suggestions."""
         if not self._activation:
             return []
@@ -167,7 +164,7 @@ class SemanticThreadUX:
 
     # ── Ambient Bar ───────────────────────────────────────────────────────
 
-    def get_ambient_thread_label(self, context: Dict = None) -> Optional[str]:
+    def get_ambient_thread_label(self, context: dict = None) -> str | None:
         """Get a short thread label for the ambient bar.
 
         Only shown when confidence is high. Returns None otherwise.
@@ -196,7 +193,7 @@ class SemanticThreadUX:
 
     # ── Cross-Device ──────────────────────────────────────────────────────
 
-    def get_thread_activity_by_device(self, thread_id: str) -> List[Dict]:
+    def get_thread_activity_by_device(self, thread_id: str) -> list[dict]:
         """Get thread activity across devices via CrossDeviceEngine."""
         try:
             if self._threads and hasattr(self._threads, '_conn'):
@@ -207,7 +204,7 @@ class SemanticThreadUX:
             pass
         return []
 
-    def detect_cross_device_thread_resume(self, context: Dict = None) -> Optional[Dict]:
+    def detect_cross_device_thread_resume(self, context: dict = None) -> dict | None:
         """Detect if a thread was active on another device."""
         try:
             if self._threads and hasattr(self._threads, '_conn'):
@@ -219,7 +216,7 @@ class SemanticThreadUX:
 
     # ── Terminal Integration ──────────────────────────────────────────────
 
-    def get_terminal_suggestions_for_thread(self, thread_id: str) -> List[Dict]:
+    def get_terminal_suggestions_for_thread(self, thread_id: str) -> list[dict]:
         """Generate safe terminal suggestions for code/debug threads."""
         if not self._threads:
             return []
@@ -260,7 +257,7 @@ class SemanticThreadUX:
 
     # ── Workspace Integration ─────────────────────────────────────────────
 
-    def get_workspace_thread_info(self, workspace_id: str = "") -> Dict:
+    def get_workspace_thread_info(self, workspace_id: str = "") -> dict:
         """Get thread info for workspace display."""
         if not self._activation:
             return {}
@@ -278,7 +275,7 @@ class SemanticThreadUX:
             ],
         }
 
-    def suggest_workspace_from_thread(self, thread: Dict) -> Optional[Dict]:
+    def suggest_workspace_from_thread(self, thread: dict) -> dict | None:
         """Suggest a workspace based on thread's dominant workspace."""
         ws = thread.get("dominant_workspace", "")
         if ws:
@@ -290,13 +287,13 @@ class SemanticThreadUX:
 
     # ── Goal Integration ──────────────────────────────────────────────────
 
-    def map_goal_to_threads(self, goal_id: str, goal_text: str = "") -> List[Dict]:
+    def map_goal_to_threads(self, goal_id: str, goal_text: str = "") -> list[dict]:
         """Map a goal to semantic threads."""
         if not self._activation:
             return []
         return self._activation.map_goal_to_threads(goal_text)
 
-    def summarize_goal_progress_from_threads(self, goal_text: str) -> Dict:
+    def summarize_goal_progress_from_threads(self, goal_text: str) -> dict:
         """Summarize goal progress using thread evidence."""
         if not self._activation:
             return {"goal": goal_text, "threads": [], "progress_summary": ""}

@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -83,7 +83,7 @@ class AwarenessSnapshot:
     ram_percent: float = 0.0
     time_of_day: str = ""  # morning, afternoon, evening, night
     hour: int = 0
-    recent_files: List[str] = field(default_factory=list)
+    recent_files: list[str] = field(default_factory=list)
     window_switch_count: int = 0
     timestamp: str = ""
 
@@ -106,7 +106,7 @@ def _time_of_day(hour: int) -> str:
         return "night"
 
 
-def _get_active_window_xdotool() -> Optional[Dict[str, str]]:
+def _get_active_window_xdotool() -> dict[str, str] | None:
     """Get active window info using xdotool."""
     try:
         result = subprocess.run(
@@ -135,7 +135,7 @@ def _get_active_window_xdotool() -> Optional[Dict[str, str]]:
         return None
 
 
-def _get_idle_time_xprintidle() -> Optional[int]:
+def _get_idle_time_xprintidle() -> int | None:
     """Get idle time in milliseconds using xprintidle."""
     try:
         result = subprocess.run(
@@ -150,10 +150,10 @@ def _get_idle_time_xprintidle() -> Optional[int]:
         return None
 
 
-def _get_idle_time_proc() -> Optional[int]:
+def _get_idle_time_proc() -> int | None:
     """Fallback: estimate idle from /proc/stat (very rough)."""
     try:
-        with open("/proc/uptime", "r") as f:
+        with open("/proc/uptime") as f:
             parts = f.read().split()
             idle_seconds = float(parts[1])
             return int(idle_seconds * 1000)
@@ -161,7 +161,7 @@ def _get_idle_time_proc() -> Optional[int]:
         return None
 
 
-def _get_cpu_ram() -> Dict[str, float]:
+def _get_cpu_ram() -> dict[str, float]:
     """Get CPU and RAM usage."""
     stats = {"cpu": 0.0, "ram": 0.0}
     if HAS_PSUTIL:
@@ -174,14 +174,14 @@ def _get_cpu_ram() -> Dict[str, float]:
     else:
         # /proc fallback
         try:
-            with open("/proc/loadavg", "r") as f:
+            with open("/proc/loadavg") as f:
                 load1 = float(f.read().split()[0])
                 cpu_count = os.cpu_count() or 1
                 stats["cpu"] = round(min(100.0, (load1 / cpu_count) * 100.0), 1)
         except Exception:
             pass
         try:
-            with open("/proc/meminfo", "r") as f:
+            with open("/proc/meminfo") as f:
                 total = avail = 0
                 for line in f:
                     if line.startswith("MemTotal:"):
@@ -225,8 +225,8 @@ class AwarenessEngine:
 
         # Window tracking
         self._current_window = WindowState()
-        self._window_history: List[Tuple[str, float]] = []  # (app, timestamp)
-        self._window_switch_timestamps: List[float] = []
+        self._window_history: list[tuple[str, float]] = []  # (app, timestamp)
+        self._window_switch_timestamps: list[float] = []
 
         # Idle tracking
         self._idle_seconds: int = 0
@@ -243,10 +243,10 @@ class AwarenessEngine:
         self._current_hour: int = -1
 
         # Recent files (from event log)
-        self._recent_files: List[str] = []
+        self._recent_files: list[str] = []
 
         # Threads
-        self._threads: List[threading.Thread] = []
+        self._threads: list[threading.Thread] = []
 
         # Suspend/resume detection
         self._last_tick: float = time.monotonic()
@@ -305,7 +305,7 @@ class AwarenessEngine:
                 timestamp=_iso_now(),
             )
 
-    def get_context_dict(self) -> Dict[str, Any]:
+    def get_context_dict(self) -> dict[str, Any]:
         """Get awareness data as a dict for context engine integration."""
         snap = self.get_snapshot()
         out = {
@@ -323,14 +323,14 @@ class AwarenessEngine:
             "window_switch_count": snap.window_switch_count,
             "session_active": not snap.idle_state,
         }
-        
+
         # Phase G: Inject desktop state
         if self._wm:
             try:
                 out["desktop"] = self._wm.get_context_dict()
             except Exception:
                 pass
-                
+
         return out
 
     def reset_session(self, reason: str = "manual_or_idle") -> None:
@@ -349,7 +349,7 @@ class AwarenessEngine:
 
     # ── Private: Event emission ──
 
-    def _emit_event(self, event_type: str, data: Dict[str, Any]) -> None:
+    def _emit_event(self, event_type: str, data: dict[str, Any]) -> None:
         """Log an awareness event to the event system."""
         if not self._logger:
             return

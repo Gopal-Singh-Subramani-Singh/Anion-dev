@@ -25,7 +25,7 @@ instead of None — per Phase F fallback policy.
 import json
 import logging
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-grounded")
 
@@ -47,9 +47,9 @@ class GroundedHandlers:
     # ── 1. Recent Changed Files ─────────────────────────────────────────────
 
     def handle_changed_files(
-        self, context: Dict, memory: Dict,
-        continuity: Optional[Dict] = None,
-    ) -> Dict[str, Any]:
+        self, context: dict, memory: dict,
+        continuity: dict | None = None,
+    ) -> dict[str, Any]:
         """Answer questions about recently changed/edited files."""
         files = []
         refs = []
@@ -129,9 +129,9 @@ class GroundedHandlers:
     # ── 2. Current Active Context ───────────────────────────────────────────
 
     def handle_active_context(
-        self, context: Dict, memory: Dict,
-        continuity: Optional[Dict] = None,
-    ) -> Dict[str, Any]:
+        self, context: dict, memory: dict,
+        continuity: dict | None = None,
+    ) -> dict[str, Any]:
         """Answer questions about current workspace, app, file."""
         parts = []
         refs = []
@@ -189,9 +189,9 @@ class GroundedHandlers:
     # ── 3. Resource State ───────────────────────────────────────────────────
 
     def handle_resource_state(
-        self, context: Dict, memory: Dict,
-        continuity: Optional[Dict] = None,
-    ) -> Dict[str, Any]:
+        self, context: dict, memory: dict,
+        continuity: dict | None = None,
+    ) -> dict[str, Any]:
         """Answer questions about CPU, RAM, and resource usage."""
         cpu = context.get("cpu_percent")
         ram = context.get("ram_percent")
@@ -245,9 +245,9 @@ class GroundedHandlers:
     # ── 4. Continuity / Past Work ───────────────────────────────────────────
 
     def handle_continuity(
-        self, sub_type: str, context: Dict, memory: Dict,
-        continuity: Optional[Dict] = None,
-    ) -> Optional[Dict[str, Any]]:
+        self, sub_type: str, context: dict, memory: dict,
+        continuity: dict | None = None,
+    ) -> dict[str, Any] | None:
         """Answer questions about past work, unfinished items, session history."""
         refs = []
 
@@ -275,7 +275,6 @@ class GroundedHandlers:
                 "has_offer": False,
             }
 
-        from assistant.response_composer import compose_grounded_response
 
         if sub_type == "continuity_resume":
             return self._handle_resume(last_summary, patterns, memories, context, refs)
@@ -283,9 +282,9 @@ class GroundedHandlers:
             return self._handle_past_work(last_summary, patterns, memories, context, refs)
 
     def _handle_resume(
-        self, summary: str, patterns: List, memories: List,
-        context: Dict, refs: List,
-    ) -> Dict[str, Any]:
+        self, summary: str, patterns: list, memories: list,
+        context: dict, refs: list,
+    ) -> dict[str, Any]:
         """Handle 'continue where I left off' style queries."""
         from assistant.response_composer import compose_grounded_response
 
@@ -331,9 +330,9 @@ class GroundedHandlers:
         }
 
     def _handle_past_work(
-        self, summary: str, patterns: List, memories: List,
-        context: Dict, refs: List,
-    ) -> Dict[str, Any]:
+        self, summary: str, patterns: list, memories: list,
+        context: dict, refs: list,
+    ) -> dict[str, Any]:
         """Handle 'what was I doing' style queries."""
         from assistant.response_composer import compose_grounded_response
 
@@ -362,9 +361,9 @@ class GroundedHandlers:
     # ── 5. Repeated Errors / Problems ───────────────────────────────────────
 
     def handle_repeated_errors(
-        self, context: Dict, memory: Dict,
-        continuity: Optional[Dict] = None,
-    ) -> Dict[str, Any]:
+        self, context: dict, memory: dict,
+        continuity: dict | None = None,
+    ) -> dict[str, Any]:
         """Answer questions about recent errors and failures."""
         errors = []
         refs = []
@@ -432,9 +431,9 @@ class GroundedHandlers:
     # ── 6. Desktop State (Phase G) ──────────────────────────────────────────
 
     def handle_desktop_state(
-        self, context: Dict, memory: Dict,
-        continuity: Optional[Dict] = None,
-    ) -> Dict[str, Any]:
+        self, context: dict, memory: dict,
+        continuity: dict | None = None,
+    ) -> dict[str, Any]:
         """Answer questions about open windows, workspaces, and desktop layout."""
         desktop = context.get("desktop", {})
         refs = []

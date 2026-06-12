@@ -16,10 +16,13 @@ plan_explanation) route through build_enriched_prompt().
 """
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-from assistant.personality import ANION_SYSTEM_PROMPT, ANION_COMPACT_SUFFIX, ANION_PLAN_SUFFIX
-
+from assistant.personality import (
+    ANION_COMPACT_SUFFIX,
+    ANION_PLAN_SUFFIX,
+    ANION_SYSTEM_PROMPT,
+)
 
 # Maximum prompt size (characters) to stay within model context windows
 MAX_PROMPT_CHARS = 6000
@@ -31,13 +34,14 @@ MAX_CONTINUITY_BLOCK_CHARS = 600
 
 def build_enriched_prompt(
     user_input: str,
-    context: Dict[str, Any],
-    memory: Dict[str, Any],
+    context: dict[str, Any],
+    memory: dict[str, Any],
     mode: str = "conversation",
-    retrieved_memories: Optional[List[Dict]] = None,
-    plan_data: Optional[Dict] = None,
-    continuity_context: Optional[Dict[str, Any]] = None,
-) -> Dict[str, str]:
+    retrieved_memories: list[dict] | None = None,
+    plan_data: dict | None = None,
+    continuity_context: dict[str, Any] | None = None,
+    decision_context: dict[str, Any] | None = None,
+) -> dict[str, str]:
     """Build a structured prompt for the LLM.
 
     Args:
@@ -54,6 +58,14 @@ def build_enriched_prompt(
     """
     system_prompt = ANION_SYSTEM_PROMPT
     blocks = []
+
+    # 0. Phase VISIBILITY: DecisionContext "Right now" block — must be
+    # first so the assistant grounds in real Anion state before any other
+    # context. If a DecisionContext is provided, it dominates.
+    if decision_context:
+        rn_block = _format_decision_context_block(decision_context)
+        if rn_block:
+            blocks.append(rn_block)
 
     # 1. Context block — what's happening right now
     ctx_block = _format_context_block(context)
@@ -109,7 +121,7 @@ def build_enriched_prompt(
     }
 
 
-def _format_context_block(context: Dict[str, Any]) -> str:
+def _format_context_block(context: dict[str, Any]) -> str:
     """Format current system context into a clean prompt block."""
     if not context:
         return ""
@@ -228,7 +240,7 @@ def _format_context_block(context: Dict[str, Any]) -> str:
     return block[:MAX_CONTEXT_BLOCK_CHARS]
 
 
-def _format_memory_block(memory: Dict[str, Any]) -> str:
+def _format_memory_block(memory: dict[str, Any]) -> str:
     """Format memory/facts into a clean prompt block."""
     if not memory:
         return ""
@@ -278,7 +290,7 @@ def _format_memory_block(memory: Dict[str, Any]) -> str:
     return block[:MAX_MEMORY_BLOCK_CHARS]
 
 
-def _format_retrieval_block(retrieved: List[Dict]) -> str:
+def _format_retrieval_block(retrieved: list[dict]) -> str:
     """Format retrieved memory items into a compact prompt block."""
     if not retrieved:
         return ""
@@ -298,7 +310,7 @@ def _format_retrieval_block(retrieved: List[Dict]) -> str:
     return block[:MAX_RETRIEVAL_BLOCK_CHARS]
 
 
-def _format_continuity_block(continuity_context: Dict[str, Any]) -> str:
+def _format_continuity_block(continuity_context: dict[str, Any]) -> str:
     """Phase C: Format cross-session memory into a clean prompt block.
 
     Includes:
@@ -340,7 +352,7 @@ def _format_continuity_block(continuity_context: Dict[str, Any]) -> str:
 
 
 def _format_cross_device_block(
-    context: Dict[str, Any], continuity_context: Optional[Dict[str, Any]] = None,
+    context: dict[str, Any], continuity_context: dict[str, Any] | None = None,
 ) -> str:
     """Phase Cx: Format cross-device continuity into a prompt block.
 
@@ -358,8 +370,9 @@ def _format_cross_device_block(
         return ""
 
     try:
-        from assistant.cross_device import CrossDeviceEngine
         import sqlite3
+
+        from assistant.cross_device import CrossDeviceEngine
 
         # Look for a conn in continuity_context or global
         conn = None
@@ -385,7 +398,7 @@ def _format_cross_device_block(
     return ""
 
 
-def _format_mode_hints(mode: str, plan_data: Optional[Dict] = None) -> str:
+def _format_mode_hints(mode: str, plan_data: dict | None = None) -> str:
     """Add mode-specific behavioral instructions."""
     if mode == "greeting":
         return (
@@ -464,7 +477,7 @@ def _truncate(text: str, max_len: int) -> str:
     return text[:max_len - 3] + "..."
 
 
-def _format_deep_context_block(context: Dict[str, Any]) -> str:
+def _format_deep_context_block(context: dict[str, Any]) -> str:
     """Phase K: Format deep context into a compressed prompt block.
 
     Injects accessibility/screen context when available.
@@ -493,3 +506,74 @@ def _format_deep_context_block(context: Dict[str, Any]) -> str:
 
     block = "[Deep context]\n" + "\n".join(lines)
     return block[:400]
+
+
+
+def _format_decision_context_block(decision_context: dict[str, Any]) -> str:
+    """Phase VISIBILITY: Render DecisionContext as a compact 'Right now' block.
+
+    DecisionContext is the unified context that every assistant-facing
+    prompt must be built from. We render the most ground-truth fields
+    first so the assistant naturally references them.
+    """
+    if not decision_context:
+        return ""
+
+    lines: list[str] = ["Right now:"]
+
+    thread = decision_context.get("active_thread") or {}
+    if thread.get("name"):
+        tline = f"- Active thread: {thread['name']}"
+        if thread.get("summary"):
+            tline += f" — {_truncate(thread['summary'], 140)}"
+        lines.append(tline)
+
+    goal = decision_context.get("active_goal") or {}
+    if goal.get("title"):
+        gline = f"- Active goal: {goal['title']}"
+        if goal.get("next_step"):
+            gline += f" (next: {_truncate(goal['next_step'], 80)})"
+        lines.append(gline)
+
+    cont = decision_context.get("continuity") or {}
+    last = cont.get("last_session") or cont.get("summary")
+    if last:
+        lines.append(f"- Last session: {_truncate(last, 160)}")
+
+    summaries = decision_context.get("generated_summaries") or []
+    for s in summaries[:2]:
+        if isinstance(s, dict) and s.get("text"):
+            kind = s.get("kind", "summary")
+            lines.append(f"- {kind}: {_truncate(s['text'], 140)}")
+
+    deep = decision_context.get("deep_context") or {}
+    deep_summary = deep.get("summary") or deep.get("visible_task")
+    if deep_summary:
+        lines.append(f"- Visible context: {_truncate(deep_summary, 140)}")
+
+    cd = decision_context.get("cross_device") or {}
+    cd_hint = cd.get("resume_hint") or cd.get("message")
+    if cd_hint and cd.get("configured"):
+        lines.append(f"- Cross-device: {_truncate(cd_hint, 140)}")
+
+    rs = decision_context.get("resource_state") or {}
+    if rs.get("level") and rs.get("level") != "normal":
+        lines.append(f"- System pressure: {rs['level']}")
+
+    pinned = decision_context.get("pinned_files") or {}
+    if pinned.get("paths"):
+        names = [p.rsplit("/", 1)[-1] for p in pinned["paths"][:6]]
+        lines.append(f"- Pinned files: {', '.join(names)}")
+        snippet = pinned.get("snippet", "")
+        if snippet:
+            lines.append(_truncate(snippet, 800))
+
+    sugs = decision_context.get("suggestions") or []
+    if sugs:
+        top = sugs[0]
+        if isinstance(top, dict) and top.get("label"):
+            lines.append(f"- Suggestion: {top['label']}")
+
+    if len(lines) == 1:
+        return ""
+    return "\n".join(lines)[:2000]

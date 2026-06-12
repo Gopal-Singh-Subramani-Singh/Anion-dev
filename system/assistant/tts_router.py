@@ -22,18 +22,21 @@ Cloud TTS requires:
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import shutil
 import subprocess
-import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion.tts_router")
+
+# Module-level guard so the "no engines" message is emitted only once per
+# process even when multiple TTSRouter() instances are created (the engine
+# detection is identical for all instances on the same host).
+_NO_ENGINES_LOGGED = False
 
 
 class TTSTier(Enum):
@@ -55,15 +58,15 @@ class TTSEngine(Enum):
 @dataclass
 class TTSResult:
     """Result from a TTS synthesis."""
-    audio_path: Optional[str] = None
+    audio_path: str | None = None
     engine_used: str = "none"
     tier: str = "local"
     duration_ms: int = 0
     sample_rate: int = 22050
     success: bool = False
-    error: Optional[str] = None
+    error: str | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "audio_path": self.audio_path,
             "engine_used": self.engine_used,
@@ -84,7 +87,7 @@ class TTSConfig:
     voice_id: str = "default"
     output_format: str = "wav"
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "speed": self.speed,
             "pitch": self.pitch,
@@ -103,13 +106,13 @@ class TTSRouter:
     """
 
     def __init__(self, cloud_tts_enabled: bool = False,
-                 cache_dir: Optional[str] = None):
+                 cache_dir: str | None = None):
         self.cloud_tts_enabled = cloud_tts_enabled
         self.cache_dir = cache_dir or os.path.expanduser("~/.anion/tts_cache")
         os.makedirs(self.cache_dir, exist_ok=True)
 
         # Discover available engines
-        self._available_engines: List[TTSEngine] = []
+        self._available_engines: list[TTSEngine] = []
         self._discover_engines()
 
     def _discover_engines(self):
@@ -136,13 +139,23 @@ class TTSRouter:
             logger.info("TTS: espeak detected (fallback)")
 
         if not self._available_engines:
-            logger.warning("TTS: No engines detected. Voice output will be text-only.")
+            global _NO_ENGINES_LOGGED
+            if not _NO_ENGINES_LOGGED:
+                # Optional infrastructure — text-only is a valid mode. Demoted
+                # from WARNING to INFO so it doesn't clutter healthy logs, and
+                # only emitted once per process.
+                logger.info(
+                    "TTS: No local engines detected (piper / kokoro / espeak). "
+                    "Voice output will be text-only. "
+                    "Install with: sudo apt install espeak-ng  (or piper-tts)."
+                )
+                _NO_ENGINES_LOGGED = True
 
-    def get_available_engines(self) -> List[str]:
+    def get_available_engines(self) -> list[str]:
         """List available TTS engine names."""
         return [e.value for e in self._available_engines]
 
-    def synthesize(self, text: str, config: Optional[TTSConfig] = None) -> TTSResult:
+    def synthesize(self, text: str, config: TTSConfig | None = None) -> TTSResult:
         """
         Synthesize speech from text using the best available engine.
         
@@ -203,11 +216,51 @@ class TTSRouter:
         if not piper_cmd:
             return TTSResult(success=False, error="piper not found")
 
-        cmd = [piper_cmd, "--output_file", output_path]
+        # ── Locate a voice model. Order:
+        #   1. ANION_PIPER_VOICE env var (full path to .onnx, or just the
+        #      voice name like "en_US-amy-medium" — we'll resolve).
+        #   2. ~/.local/share/piper-voices/<name>.onnx
+        #   3. /usr/share/piper-voices/<name>.onnx
+        # If we still can't find one, return a clear error so the router
+        # falls back to the next engine instead of asking piper to guess.
+        voice_pref = os.environ.get("ANION_PIPER_VOICE", "en_US-amy-medium").strip()
+        candidates = []
+        if voice_pref:
+            if voice_pref.endswith(".onnx") and os.path.isabs(voice_pref):
+                candidates.append(voice_pref)
+            else:
+                # Treat as a voice name; look in known voice dirs.
+                name = voice_pref if voice_pref.endswith(".onnx") else f"{voice_pref}.onnx"
+                home = os.path.expanduser("~/.local/share/piper-voices")
+                candidates.extend([
+                    os.path.join(home, name),
+                    os.path.join("/usr/share/piper-voices", name),
+                    os.path.join("/usr/local/share/piper-voices", name),
+                ])
+        # Last resort: any .onnx voice in the user voice dir.
+        try:
+            home = os.path.expanduser("~/.local/share/piper-voices")
+            if os.path.isdir(home):
+                for f in sorted(os.listdir(home)):
+                    if f.endswith(".onnx"):
+                        candidates.append(os.path.join(home, f))
+                        break
+        except Exception:
+            pass
 
-        # Speed adjustment
-        if config.speed != 1.0:
-            cmd.extend(["--length_scale", str(1.0 / config.speed)])
+        model_path = next((p for p in candidates if os.path.isfile(p)), None)
+        if not model_path:
+            return TTSResult(
+                success=False,
+                error=f"piper voice model not found (tried: {voice_pref})",
+                engine_used="piper",
+            )
+
+        cmd = [piper_cmd, "--model", model_path, "--output-file", output_path]
+
+        # Speed adjustment — piper's --length-scale is inverse of speed.
+        if config.speed and config.speed != 1.0:
+            cmd.extend(["--length-scale", str(round(1.0 / config.speed, 3))])
 
         proc = subprocess.run(
             cmd, input=text, capture_output=True, text=True, timeout=30
@@ -222,7 +275,8 @@ class TTSRouter:
                 sample_rate=22050,
                 success=True,
             )
-        return TTSResult(success=False, error=proc.stderr[:200], engine_used="piper")
+        err = (proc.stderr or proc.stdout or "")[:240]
+        return TTSResult(success=False, error=err, engine_used="piper")
 
     def _synth_kokoro(self, text: str, output_path: str,
                       config: TTSConfig, t0: float) -> TTSResult:

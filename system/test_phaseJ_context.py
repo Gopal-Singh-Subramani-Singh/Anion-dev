@@ -5,8 +5,9 @@ test_phaseJ_context.py — Phase JΩ: Context Resolution Tests
 Tests deep context extraction, semantic thread integration, and context injection.
 """
 
-import sys
 import os
+import sys
+
 sys.path.insert(0, os.path.dirname(__file__))
 
 import pytest

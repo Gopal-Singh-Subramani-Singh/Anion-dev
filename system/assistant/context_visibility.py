@@ -9,7 +9,7 @@ Provides compressed deep context for:
 """
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-context-visibility")
 
@@ -20,7 +20,7 @@ class ContextVisibilityEngine:
     def __init__(self, deep_context_engine=None):
         self._deep_context = deep_context_engine
 
-    def get_context_panel(self) -> Dict[str, Any]:
+    def get_context_panel(self) -> dict[str, Any]:
         """Get friendly context panel data for UI display.
 
         Returns:
@@ -62,7 +62,7 @@ class ContextVisibilityEngine:
             return ""
         return self._deep_context.get_prompt_context()
 
-    def get_ambient_context_status(self) -> Optional[str]:
+    def get_ambient_context_status(self) -> str | None:
         """Get a compact status for the ambient bar."""
         if not self._deep_context:
             return None

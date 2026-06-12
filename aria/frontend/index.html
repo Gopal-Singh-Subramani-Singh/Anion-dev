@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070a14" />
+    <meta name="description" content="ARIA — voice-first AI assistant (Ollama Cloud + Gemma 4 31B). Architecture inspired by Taoufik AI's JARVIS reference. This project is named ARIA." />
+    <title>ARIA</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main class="aria-shell">
+      <header class="aria-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <h1 class="brand-name">ARIA</h1>
+        </div>
+        <p class="brand-tag">Ollama Cloud · Gemma 4 31B</p>
+      </header>
+
+      <section class="aria-stage">
+        <canvas id="aria-orb" aria-label="ARIA orb visualization"></canvas>
+        <div class="aria-status">
+          <p id="aria-status-text" class="status-text">Idle. Click the microphone to start.</p>
+          <p id="aria-substatus" class="substatus"></p>
+        </div>
+      </section>
+
+      <section class="aria-controls">
+        <button id="aria-mic" class="mic-btn" type="button" aria-pressed="false" title="Toggle microphone">
+          <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11Z"
+            />
+          </svg>
+          <span class="mic-label">Listen</span>
+        </button>
+        <button
+          id="aria-ambient"
+          class="ambient-btn"
+          type="button"
+          aria-pressed="false"
+          title="Always-on listening (wake word)"
+          disabled
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M12 3a4 4 0 0 0-4 4v5a4 4 0 0 0 8 0V7a4 4 0 0 0-4-4Zm-7 9a7 7 0 0 0 6 6.92V22h2v-3.08A7 7 0 0 0 19 12h-2a5 5 0 0 1-10 0H5Z"
+              opacity="0.55"
+            />
+            <circle cx="19" cy="5" r="3" fill="currentColor" />
+          </svg>
+          <span class="ambient-label">Always-on</span>
+        </button>
+        <form id="aria-text-form" class="text-form" autocomplete="off">
+          <input
+            id="aria-text-input"
+            class="text-input"
+            type="text"
+            placeholder="Or type a message and press Enter…"
+            aria-label="Type a message to ARIA"
+          />
+          <button id="aria-text-send" class="text-send" type="submit" title="Send">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path
+                fill="currentColor"
+                d="M3 11.5 21 3l-4.5 18-5.25-7.875L3 11.5Z"
+              />
+            </svg>
+          </button>
+        </form>
+      </section>
+
+      <section class="aria-panels">
+        <article class="panel transcript">
+          <header class="panel-header">
+            <h2>Transcript</h2>
+            <button id="aria-clear-transcript" class="ghost-btn" type="button">Clear</button>
+          </header>
+          <ol id="aria-transcript" class="transcript-list" aria-live="polite"></ol>
+        </article>
+
+        <article class="panel settings">
+          <header class="panel-header">
+            <h2>Settings</h2>
+            <button id="aria-refresh-settings" class="ghost-btn" type="button">Refresh</button>
+          </header>
+          <dl id="aria-settings" class="settings-grid">
+            <dt>Connection</dt>
+            <dd id="set-connection" class="pill pill-warn">connecting…</dd>
+            <dt>Model</dt>
+            <dd id="set-model">—</dd>
+            <dt>TTS</dt>
+            <dd id="set-tts">—</dd>
+            <dt>Microphone</dt>
+            <dd id="set-mic">—</dd>
+            <dt>Wake words</dt>
+            <dd id="set-wake">—</dd>
+            <dt>Confirmation</dt>
+            <dd id="set-confirm">—</dd>
+            <dt>Automation</dt>
+            <dd id="set-automation">—</dd>
+          </dl>
+        </article>
+      </section>
+
+      <footer class="aria-footer">
+        <p>
+          ARIA · Architecture inspired by
+          <a href="https://www.youtube.com/@TaoufikAI" target="_blank" rel="noopener">Taoufik AI</a>'s
+          JARVIS reference. This project is ARIA.
+        </p>
+      </footer>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

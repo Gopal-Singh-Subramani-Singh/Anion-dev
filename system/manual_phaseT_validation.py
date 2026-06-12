@@ -19,13 +19,10 @@ Prerequisites:
 
 import json
 import os
-import sys
 import socket
-import subprocess
-import time
-import urllib.request
+import sys
 import urllib.error
-from typing import Any, Dict
+import urllib.request
 
 BRIDGE_URL = "http://127.0.0.1:9120"
 DAEMON_SOCK = os.path.expanduser("~/.anion/aniond.sock")
@@ -63,7 +60,7 @@ def skip(name: str, reason: str = ""):
     log("○", f"{name} {YELLOW}SKIPPED: {reason}{RESET}")
 
 
-def http_get(path: str, timeout: float = 5.0) -> Dict:
+def http_get(path: str, timeout: float = 5.0) -> dict:
     try:
         req = urllib.request.Request(f"{BRIDGE_URL}{path}")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -72,7 +69,7 @@ def http_get(path: str, timeout: float = 5.0) -> Dict:
         return {"ok": False, "error": str(e)}
 
 
-def http_post(path: str, data: Dict, timeout: float = 10.0) -> Dict:
+def http_post(path: str, data: dict, timeout: float = 10.0) -> dict:
     try:
         body = json.dumps(data).encode("utf-8")
         req = urllib.request.Request(
@@ -126,9 +123,9 @@ def main():
 
     if not bridge_ok:
         print(f"\n{YELLOW}  ⚠ HTTP bridge not running. Start it with:{RESET}")
-        print(f"    cd /home/aniondev/anion/system")
-        print(f"    python3 anion_http_bridge.py &\n")
-        print(f"  Skipping integration tests.\n")
+        print("    cd /home/aniondev/anion/system")
+        print("    python3 anion_http_bridge.py &\n")
+        print("  Skipping integration tests.\n")
 
     # ── File Integrity ──
     print(f"\n{BOLD}▸ File Integrity{RESET}")

@@ -40,7 +40,7 @@ def cmd_create(args):
     path = os.path.abspath(os.path.expanduser(args.path))
     result = json.loads(svc.CreateSnapshot(path))
     if result.get("ok"):
-        print(f"✓ Snapshot created:")
+        print("✓ Snapshot created:")
         print(f"  ID:       {result.get('snapshot_id')}")
         print(f"  Path:     {result.get('path')}")
         print(f"  Method:   {result.get('method')}")
@@ -114,7 +114,7 @@ def cmd_restore(args):
 
     print(f"About to restore {preview.get('original_path')} from snapshot {args.id}")
     print(f"  {total} change(s) will be applied.")
-    print(f"  A safety backup will be created first.")
+    print("  A safety backup will be created first.")
 
     if not args.yes:
         confirm = input("\nProceed? [y/N] ").strip().lower()
@@ -124,7 +124,7 @@ def cmd_restore(args):
 
     result = json.loads(svc.RestoreSnapshot(int(args.id)))
     if result.get("ok"):
-        print(f"✓ Restored successfully!")
+        print("✓ Restored successfully!")
         print(f"  Backup snapshot ID: {result.get('backup_id', 'N/A')}")
         print(f"  {result.get('message', '')}")
     else:

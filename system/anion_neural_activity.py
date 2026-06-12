@@ -1,8 +1,9 @@
-import time
 import collections
-from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Any
+import time
 import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
 
 @dataclass
 class BrainNodeActivity:
@@ -17,7 +18,7 @@ class BrainNodeActivity:
 class BrainEdgeActivity:
     source: str
     target: str
-    event_types: List[str] = field(default_factory=list)
+    event_types: list[str] = field(default_factory=list)
     weight: float = 0.0
     last_activity: float = 0.0
 
@@ -25,7 +26,7 @@ class BrainEdgeActivity:
 class Pulse:
     id: str
     event_type: str
-    path: List[Dict[str, Any]]
+    path: list[dict[str, Any]]
     started_at: float
     speed: float = 1.0
     intensity: float = 1.0
@@ -42,14 +43,14 @@ class Pulse:
 
 class NeuralActivityEngine:
     """Real event-driven neural activity from Anion subsystems."""
-    
+
     def __init__(self, max_history=1000):
         self.max_history = max_history
         self._events = collections.deque(maxlen=self.max_history)
         self._pulses = collections.deque(maxlen=self.max_history)
         self._node_activity = {}
         self._edge_activity = {}
-        
+
         self._path_mappings = {
             "assistant_request": [
                 {"source": "window", "target": "awareness", "duration": 300},
@@ -89,7 +90,7 @@ class NeuralActivityEngine:
             ]
         }
 
-    def emit_event(self, event_type: str, source: str, target: str, metadata: Optional[Dict] = None):
+    def emit_event(self, event_type: str, source: str, target: str, metadata: dict | None = None):
         """Emit a real system event to generate visual pulses."""
         ts = time.time()
         event = {
@@ -101,7 +102,7 @@ class NeuralActivityEngine:
             "timestamp": ts
         }
         self._events.append(event)
-        
+
         # Track node activity
         for node_id in [source, target]:
             if node_id not in self._node_activity:
@@ -110,7 +111,7 @@ class NeuralActivityEngine:
             self._node_activity[node_id].last_activity = ts
             if metadata and metadata.get("task"):
                 self._node_activity[node_id].current_task = metadata["task"]
-        
+
         # Track edge activity
         edge_key = f"{source}-{target}"
         if edge_key not in self._edge_activity:
@@ -122,7 +123,7 @@ class NeuralActivityEngine:
 
         # Generate multi-step pulse if we have a known mapping, else a simple pulse
         path = self._path_mappings.get(event_type, [{"source": source, "target": target, "duration": 400}])
-        
+
         pulse = Pulse(
             id=event["id"],
             event_type=event_type,
@@ -132,23 +133,23 @@ class NeuralActivityEngine:
         )
         self._pulses.append(pulse)
 
-    def get_recent_events(self, limit=100) -> List[Dict]:
+    def get_recent_events(self, limit=100) -> list[dict]:
         events = list(self._events)
         return events[-limit:] if limit > 0 else events
-        
-    def get_recent_pulses(self, limit=100, since: float = 0.0) -> List[Dict]:
+
+    def get_recent_pulses(self, limit=100, since: float = 0.0) -> list[dict]:
         pulses = [p.to_dict() for p in self._pulses if p.started_at > since]
         return pulses[-limit:] if limit > 0 else pulses
 
     def get_active_flows(self):
         return [p.to_dict() for p in self._pulses if time.time() - p.started_at < 5.0]
 
-    def get_node_activity(self, node_id: str) -> Optional[BrainNodeActivity]:
+    def get_node_activity(self, node_id: str) -> BrainNodeActivity | None:
         return self._node_activity.get(node_id)
 
-    def get_edge_activity(self, edge_id: str) -> Optional[BrainEdgeActivity]:
+    def get_edge_activity(self, edge_id: str) -> BrainEdgeActivity | None:
         return self._edge_activity.get(edge_id)
-        
+
     def decay_activity(self):
         """Simulate natural decay of activity over time."""
         current_time = time.time()

@@ -13,24 +13,22 @@ Tests the Super Terminal engine:
 8. Performance (<5ms classify, <50ms context)
 """
 
-import json
 import os
 import sys
 import time
 import unittest
-from typing import Dict
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from anion_super_terminal import (
-    SuperTerminal,
-    TerminalContext,
-    PredictiveSuggestions,
-    SuperTerminalHandlers,
     IntentType,
-    looks_like_shell_command,
+    PredictiveSuggestions,
+    SuperTerminal,
+    SuperTerminalHandlers,
+    TerminalContext,
     classify_intent,
+    looks_like_shell_command,
 )
 
 

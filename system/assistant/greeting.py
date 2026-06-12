@@ -11,16 +11,16 @@ Phase C: Last session summary, patterns, continuity suggestions
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-greeting")
 
 
 def build_session_greeting(
-    context: Dict[str, Any],
-    memory: Dict[str, Any],
-    retrieved_memories: Optional[List[Dict]] = None,
-    continuity_context: Optional[Dict[str, Any]] = None,
+    context: dict[str, Any],
+    memory: dict[str, Any],
+    retrieved_memories: list[dict] | None = None,
+    continuity_context: dict[str, Any] | None = None,
 ) -> str:
     """Build a context-aware session greeting.
 
@@ -52,10 +52,10 @@ def build_session_greeting(
 
 
 def _build_specific_greeting(
-    context: Dict[str, Any],
-    memory: Dict[str, Any],
-    retrieved_memories: Optional[List[Dict]] = None,
-) -> Optional[str]:
+    context: dict[str, Any],
+    memory: dict[str, Any],
+    retrieved_memories: list[dict] | None = None,
+) -> str | None:
     """Attempt to build a specific greeting from available data.
 
     Returns None if insufficient context for a meaningful greeting.
@@ -136,9 +136,9 @@ def _build_specific_greeting(
 
 
 def _build_continuity_greeting(
-    context: Dict[str, Any],
-    continuity_context: Dict[str, Any],
-) -> Optional[str]:
+    context: dict[str, Any],
+    continuity_context: dict[str, Any],
+) -> str | None:
     """Build a greeting from Phase C continuity memory.
 
     Uses last session summary to suggest continuation.
@@ -190,9 +190,9 @@ def _build_continuity_greeting(
 
 
 def build_greeting_with_llm(
-    context: Dict[str, Any],
-    memory: Dict[str, Any],
-    retrieved_memories: Optional[List[Dict]] = None,
+    context: dict[str, Any],
+    memory: dict[str, Any],
+    retrieved_memories: list[dict] | None = None,
     gateway=None,
 ) -> str:
     """Generate a greeting using the LLM for more natural phrasing.

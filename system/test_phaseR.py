@@ -11,12 +11,11 @@ Comprehensive test suite covering:
   6. Integration (activation → suggestion → validation → refinement pipeline)
 """
 
+import json
 import os
 import sys
-import json
-import time
-import unittest
 import tempfile
+import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -29,7 +28,7 @@ class TestSummaryValidation(unittest.TestCase):
     """Test the Phase R summary validation pipeline."""
 
     def setUp(self):
-        from anion_continuity import validate_summary, fallback_summary
+        from anion_continuity import fallback_summary, validate_summary
         self.validate = validate_summary
         self.fallback = fallback_summary
 
@@ -168,7 +167,6 @@ class TestActivationEngine(unittest.TestCase):
 
     def test_cooldown_prevents_reactivation(self):
         """Same feature shouldn't activate twice within cooldown."""
-        from assistant.activation import ACTIVATION_COOLDOWN_SEC
         ctx = {
             "session_duration_minutes": 45,
             "most_returned_file": "",
@@ -422,8 +420,8 @@ class TestActivationAwareSuggestions(unittest.TestCase):
     """Test that suggestions_v2 generates activation-driven suggestions."""
 
     def setUp(self):
-        from assistant.suggestions_v2 import SuggestionEngineV2
         from assistant.activation import Activation
+        from assistant.suggestions_v2 import SuggestionEngineV2
         self.engine = SuggestionEngineV2()
         self.engine._last_time = 0.0  # Reset cooldown for each test
         self.Activation = Activation
@@ -494,9 +492,9 @@ class TestPhaseRIntegration(unittest.TestCase):
     def test_full_pipeline(self):
         """End-to-end: activate → suggest → validate → refine."""
         from assistant.activation import ActivationEngine
+        from assistant.policy_refinement import PolicyRefinementEngine
         from assistant.suggestions_v2 import SuggestionEngineV2
         from assistant.validation import ValidationEngine
-        from assistant.policy_refinement import PolicyRefinementEngine
 
         activation_engine = ActivationEngine()
         suggestion_engine = SuggestionEngineV2()

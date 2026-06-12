@@ -19,12 +19,12 @@ import logging
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
-from .tts_router import TTSRouter, TTSConfig, TTSResult
-from .voice_personality import VoiceDynamics, EmotionalTone
+from .tts_router import TTSConfig, TTSResult, TTSRouter
+from .voice_personality import VoiceDynamics
 
 logger = logging.getLogger("anion.voice_pipeline")
 
@@ -48,9 +48,9 @@ class VoiceState:
     current_text: str = ""
     volume_level: float = 0.0
     active_engine: str = "none"
-    error: Optional[str] = None
+    error: str | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "mode": self.mode.value,
             "is_speaking": self.is_speaking,
@@ -71,16 +71,27 @@ class VoicePipeline:
     with interruption support at any stage.
     """
 
-    def __init__(self, tts_router: Optional[TTSRouter] = None,
-                 voice_dynamics: Optional[VoiceDynamics] = None):
+    def __init__(self, tts_router: TTSRouter | None = None,
+                 voice_dynamics: VoiceDynamics | None = None,
+                 stt_engine: Any | None = None):
         self.tts = tts_router or TTSRouter()
         self.dynamics = voice_dynamics or VoiceDynamics()
+        # Voice INPUT (STT). Lazy/optional so the pipeline still imports on a
+        # box without an STT backend; degrades to "no transcription" cleanly.
+        if stt_engine is None:
+            try:
+                from anion_stt import STTEngine
+                stt_engine = STTEngine()
+            except Exception:
+                stt_engine = None
+        self.stt = stt_engine
         self.state = VoiceState()
         self._interrupt_flag = threading.Event()
-        self._playback_thread: Optional[threading.Thread] = None
+        self._playback_thread: threading.Thread | None = None
+        self._capture_wav: str | None = None
         self._lock = threading.Lock()
 
-    def speak(self, text: str, context: Optional[Dict[str, Any]] = None) -> TTSResult:
+    def speak(self, text: str, context: dict[str, Any] | None = None) -> TTSResult:
         """
         Synthesize and speak text with emotional modulation.
         
@@ -125,6 +136,8 @@ class VoicePipeline:
             # Play audio (async)
             if not self._interrupt_flag.is_set():
                 self._play_audio(result.audio_path)
+                if self._playback_thread:
+                    self._playback_thread.join()
 
         with self._lock:
             self.state.mode = VoiceMode.IDLE
@@ -161,14 +174,37 @@ class VoicePipeline:
         with self._lock:
             self.state.mode = VoiceMode.LISTENING
             self.state.is_listening = True
+            self.state.active_engine = getattr(getattr(self.stt, "backend", None), "name", "none")
+        # Begin mic capture if an STT engine + capture device are present.
+        if self.stt is not None:
+            import tempfile
+            self._capture_wav = os.path.join(
+                tempfile.gettempdir(), f"anion_stt_{int(time.time()*1000)}.wav")
+            try:
+                self.stt.capture.start(self._capture_wav)
+            except Exception:
+                self._capture_wav = None
 
     def stop_listening(self) -> str:
-        """Stop listening and return captured text."""
+        """Stop listening, transcribe the captured audio, return the text."""
+        text = ""
+        if self.stt is not None and self._capture_wav:
+            try:
+                self.stt.capture.stop()
+                result = self.stt.transcribe_file(self._capture_wav)
+                if result.ok:
+                    text = result.text
+                else:
+                    self.state.error = result.error
+            except Exception as exc:
+                self.state.error = str(exc)
+            finally:
+                self._capture_wav = None
         with self._lock:
             self.state.mode = VoiceMode.IDLE
             self.state.is_listening = False
-            # STT would return recognized text here
-            return self.state.current_text
+            self.state.current_text = text
+        return text
 
     def start_dictation(self):
         """Start dictation mode — continuous voice-to-text."""
@@ -186,7 +222,7 @@ class VoicePipeline:
             self.state.current_text = ""
             return text
 
-    def get_state(self) -> Dict[str, Any]:
+    def get_state(self) -> dict[str, Any]:
         """Get current voice pipeline state."""
         return self.state.to_dict()
 

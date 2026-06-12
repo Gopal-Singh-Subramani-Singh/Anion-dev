@@ -15,7 +15,6 @@ Tests for:
 
 import hashlib
 import json
-import math
 import os
 import sqlite3
 import sys
@@ -26,20 +25,17 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from anion_ct import EventLogger
 from anion_semantic import (
-    FileIdentity,
-    FileMetadataStore,
-    SemanticRelationshipGraph,
-    SemanticQueryEngine,
-    SemanticFileEmbeddings,
-    SemanticSystem,
-    SemanticEventHandler,
     MAX_RELATIONSHIPS_PER_NODE,
-    MAX_TOTAL_RELATIONSHIPS,
     MAX_UPDATES_PER_CYCLE,
     RELATION_TYPES,
-    DECAY_MIN_WEIGHT,
+    FileIdentity,
+    FileMetadataStore,
+    SemanticEventHandler,
+    SemanticFileEmbeddings,
+    SemanticQueryEngine,
+    SemanticRelationshipGraph,
+    SemanticSystem,
 )
 
 
@@ -917,7 +913,7 @@ class TestSecurity(unittest.TestCase):
     def test_no_network_in_codebase(self):
         """Verify no network imports in anion_semantic.py (local-only guarantee)."""
         import anion_semantic
-        source = open(anion_semantic.__file__, "r").read()
+        source = open(anion_semantic.__file__).read()
         network_imports = ["requests", "urllib", "http.client", "socket", "aiohttp"]
         for imp in network_imports:
             self.assertNotIn(f"import {imp}", source,

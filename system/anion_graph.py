@@ -11,14 +11,11 @@ import datetime as dt
 import json
 import os
 import sys
-import time
-import threading
-from typing import Any, Dict, List, Optional
 
 import gi
+
 gi.require_version('GLib', '2.0')
 from gi.repository import GLib
-
 from pydbus import SessionBus
 from pydbus.generic import signal
 
@@ -68,7 +65,7 @@ class GraphEngine:
                 return edge_id
 
     def get_related(self, entity_id: str, entity_type: str = "",
-                    relation_type: str = "", limit: int = 50) -> List[Dict]:
+                    relation_type: str = "", limit: int = 50) -> list[dict]:
         """Get entities related to a given entity (either direction)."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -91,7 +88,7 @@ class GraphEngine:
             return [dict(r) for r in cur.fetchall()]
 
     def get_edges(self, since_ts: str = "", relation_type: str = "",
-                  limit: int = 100) -> List[Dict]:
+                  limit: int = 100) -> list[dict]:
         """Get recent edges, optionally filtered."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -165,7 +162,7 @@ class GraphEngine:
             cur.execute("SELECT COUNT(*) FROM graph_edges")
             return cur.fetchone()[0]
 
-    def get_connected_entities(self, since_ts: str = "", min_weight: float = 0.0) -> Dict[str, set]:
+    def get_connected_entities(self, since_ts: str = "", min_weight: float = 0.0) -> dict[str, set]:
         """Get all entity connections within a time window and weight threshold.
         Returns adjacency dict: {entity_key: {related_entity_key, ...}}"""
         with self.logger._lock:
@@ -181,7 +178,7 @@ class GraphEngine:
                 f"SELECT src_id, src_type, dst_id, dst_type, weight FROM graph_edges {where}",
                 tuple(params)
             )
-            adj: Dict[str, set] = {}
+            adj: dict[str, set] = {}
             for row in cur.fetchall():
                 src_key = f"{row[1]}:{row[0]}"
                 dst_key = f"{row[3]}:{row[2]}"
@@ -216,7 +213,7 @@ class EventIngester:
         self.logger = logger
         self._last_event_id = self._get_max_event_id()
         # Track recently focused files for co-opened edges
-        self._recent_files: List[str] = []
+        self._recent_files: list[str] = []
         self._recent_files_max = 10
 
     def _get_max_event_id(self) -> int:
@@ -334,6 +331,13 @@ class EventIngester:
                 self.graph.add_edge(plan_id, "plan", "current_session", "session", "plan_executed")
                 edges_created += 1
 
+        elif event in ("fs.modified", "fs.created", "semantic.file_tracked"):
+            path = meta.get("path", "") or meta.get("file_path", "")
+            if path:
+                # Link to current session to mark as 'active' or 'visible'
+                self.graph.add_edge(path, "file", "current_session", "session", "visible_in")
+                edges_created += 1
+
         # Emit observability event if edges were created
         if edges_created > 0:
             self.logger.log_event("system", "graph.edge_added", {
@@ -369,6 +373,10 @@ class AnionGraphService:
           <arg type='d' name='weight' direction='in'/>
           <arg type='i' name='result' direction='out'/>
         </method>
+        <method name='Update'>
+          <arg type='s' name='path' direction='in'/>
+          <arg type='s' name='result' direction='out'/>
+        </method>
         <signal name='EdgeAdded'>
           <arg type='s' name='event_type'/>
           <arg type='i' name='count'/>
@@ -393,6 +401,40 @@ class AnionGraphService:
     def AddEdge(self, src_id: str, src_type: str, dst_id: str, dst_type: str,
                 relation_type: str, weight: float) -> int:
         return self.graph.add_edge(src_id, src_type, dst_id, dst_type, relation_type, weight)
+
+    def Update(self, path: str) -> str:
+        """Manually trigger a scan of a path to update the graph."""
+        abs_path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.exists(abs_path):
+            return json.dumps({"error": f"Path not found: {abs_path}", "ok": False})
+
+        count = 0
+        if os.path.isfile(abs_path):
+            self.graph.logger.log_event("system", "fs.modified", {"path": abs_path, "manual_update": True})
+            count = 1
+        elif os.path.isdir(abs_path):
+            # Walk and log events for files
+            for root, dirs, files in os.walk(abs_path):
+                # Basic exclusion common in Anion
+                dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", ".venv", "node_modules")]
+                for f in files:
+                    fpath = os.path.join(root, f)
+                    self.graph.logger.log_event("system", "fs.modified", {"path": fpath, "manual_update": True})
+                    count += 1
+                    if count >= 1000: # Bounded update for safety
+                        break
+                if count >= 1000:
+                    break
+
+        # Trigger an immediate ingestion cycle
+        ingested = self.ingester.poll_and_ingest()
+
+        return json.dumps({
+            "ok": True,
+            "path": abs_path,
+            "files_scanned": count,
+            "edges_ingested": ingested
+        })
 
 
 def _poll_tick(ingester: EventIngester, service: AnionGraphService) -> bool:

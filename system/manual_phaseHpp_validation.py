@@ -11,17 +11,15 @@ Usage:
 
 import os
 import sys
-import json
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from assistant.first_experience import FirstExperienceEngine
-from assistant.suggestions_v2 import SuggestionEngineV2
-from assistant.policy import BehaviorPolicyEngine
-from assistant.feedback import FeedbackEngine
 from assistant.anticipation import AnticipationEngine
-from assistant.insights import InsightEngine
+from assistant.feedback import FeedbackEngine
+from assistant.first_experience import FirstExperienceEngine
+from assistant.policy import BehaviorPolicyEngine
+from assistant.suggestions_v2 import SuggestionEngineV2
 
 PASS = "✅"
 FAIL = "❌"
@@ -280,7 +278,7 @@ def main():
     print(f"\n  Total: {total}  |  Passed: {passed} {PASS}  |  Failed: {failed} {FAIL}")
 
     if failed > 0:
-        print(f"\n  Failed checks:")
+        print("\n  Failed checks:")
         for name, status, detail in results:
             if status == FAIL:
                 print(f"    {FAIL} {name}: {detail}")

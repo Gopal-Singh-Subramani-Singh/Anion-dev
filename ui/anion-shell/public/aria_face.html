@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARIA Orb</title>
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@300;500;600&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:transparent;font-family:'Rajdhani',sans-serif}
+body{background:#020812}
+body.compact{background:transparent !important}
+body.theme-light{background:#f4f8ff}
+#gl{position:fixed;inset:0;z-index:0}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script>
+const isLight = new URLSearchParams(window.location.search).get('theme') === 'light';
+const BLEND_MODE = isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
+
+const C_MAIN = isLight ? 0x0f172a : 0x00E6FF; // Slate 900 (Deep dark shell)
+const C_MID  = isLight ? 0x1e3a8a : 0x29BFFF; // Blue 900 (Rich dark blue)
+const C_DARK = isLight ? 0x020617 : 0x0099FF; // Slate 950 (Almost black)
+const C_WHITE= isLight ? 0xffffff : 0xFFFFFF; // KEEP WHITE! (Bright core)
+const C_FADE = isLight ? 0x64748b : 0xAAF8FF; // Slate 500 (Soft transitions)
+
+function rng(s){s=s>>>0;return()=>{s+=0x6D2B79F5;let t=Math.imul(s^s>>>15,1|s);t^=t+Math.imul(t^t>>>7,61|t);return((t^t>>>14)>>>0)/4294967296};}
+
+const PHASES=[
+  {id:'listening', label:'Listening',  accent: isLight ? '#0f172a' : '#00E6FF', rgb: isLight ? '15,23,42' : '0,230,255',   h3: isLight ? 0x0f172a : 0x00E6FF, status:'ACTIVE',    msg:"I'm listening. How can I help you?", txt:"I'm listening.\nGo on.",     sp:1.0},
+  {id:'thinking',  label:'Thinking',   accent: isLight ? '#4c1d95' : '#29BFFF', rgb: isLight ? '76,29,149' : '41,191,255', h3: isLight ? 0x4c1d95 : 0x29BFFF, status:'PROCESSING',msg:"Analyzing... One moment.",           txt:"Analyzing...\nOne moment.",  sp:1.6},
+  {id:'speaking',  label:'Speaking',   accent: isLight ? '#115e59' : '#00FFE8', rgb: isLight ? '17,94,89' : '0,255,232',   h3: isLight ? 0x115e59 : 0x00FFE8, status:'ACTIVE',    msg:"Here's what I found.",               txt:"Here's what\nI found.",      sp:1.2},
+  {id:'processing',label:'Processing', accent: isLight ? '#831843' : '#0099FF', rgb: isLight ? '131,24,67' : '0,153,255',  h3: isLight ? 0x831843 : 0x0099FF, status:'PROCESSING',msg:"Working on it. Almost done.",        txt:"Working on it.\nAlmost done.",sp:2.0},
+  {id:'success',   label:'Success',    accent: isLight ? '#064e3b' : '#31FFC2', rgb: isLight ? '6,78,59' : '49,255,194',   h3: isLight ? 0x064e3b : 0x31FFC2, status:'COMPLETE',  msg:"All set. Done!",                     txt:"All set.\nDone!",            sp:0.8},
+  {id:'error',     label:'Error',      accent: isLight ? '#7f1d1d' : '#FF2F7D', rgb: isLight ? '127,29,29' : '255,47,125', h3: isLight ? 0x7f1d1d : 0xFF2F7D, status:'ERROR',     msg:"Something went wrong.",              txt:"Something went\nwrong.",     sp:0.6},
+];
+let active=PHASES[0];
+
+function switchPhase(ph){
+  active=ph;
+  document.documentElement.style.setProperty('--accent',ph.accent);
+  document.documentElement.style.setProperty('--accent-rgb',ph.rgb);
+  orbColor(ph.h3);
+}
+
+// ── THREE.JS ──────────────────────────────────────────────────────────────
+const cvs=document.getElementById('gl');
+const renderer=new THREE.WebGLRenderer({canvas:cvs,alpha:true,antialias:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.5));
+renderer.setSize(window.innerWidth,window.innerHeight);
+renderer.setClearColor(0,0);
+
+const scene=new THREE.Scene();
+const cam=new THREE.PerspectiveCamera(40,window.innerWidth/window.innerHeight,.1,80);
+cam.position.set(0,6.4,2.2);
+cam.lookAt(0,0,0);
+
+const controls=new THREE.OrbitControls(cam,renderer.domElement);
+controls.enableDamping=true;controls.dampingFactor=.07;
+controls.minDistance=2;controls.maxDistance=16;controls.enablePan=false;
+
+window.addEventListener('resize',()=>{
+  cam.aspect=window.innerWidth/window.innerHeight;
+  cam.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth,window.innerHeight);
+});
+
+const TAU=Math.PI*2,HPI=Math.PI/2;
+const amat=(c,o)=>new THREE.MeshBasicMaterial({color:c,transparent:true,opacity:o,blending:BLEND_MODE,depthWrite:false});
+const lmat=(c,o)=>new THREE.LineBasicMaterial({color:c,transparent:true,opacity:o,blending:BLEND_MODE,depthWrite:false});
+
+// Rings
+const RADII=[2.00,1.74,1.49,1.25,1.02,0.80,0.58,0.38];
+const TUBES=[.013,.011,.010,.009,.009,.008,.008,.007];
+const phaseMats=[];
+const outerGrp=new THREE.Group(),innerGrp=new THREE.Group();
+scene.add(outerGrp,innerGrp);
+
+RADII.forEach((r,i)=>{
+  const tube=TUBES[i],al=1-i*.038,col=i<5?C_MAIN:i<7?C_MID:C_DARK;
+  const pg=r>=1?outerGrp:innerGrp;
+  [[tube*8,5,128,.032*al],[tube*3,6,128,.11*al],[tube,8,192,.78*al]].forEach(([t,rs,ts,op])=>{
+    const m=amat(col,op);phaseMats.push(m);
+    const mesh=new THREE.Mesh(new THREE.TorusGeometry(r,t,rs,ts),m);
+    mesh.rotation.x=HPI;pg.add(mesh);
+  });
+  const mw=amat(C_FADE,.88*al);
+  const mwm=new THREE.Mesh(new THREE.TorusGeometry(r,tube*.25,6,192),mw);
+  mwm.rotation.x=HPI;pg.add(mwm);
+});
+
+// Cage lattice
+const latticeGrp=new THREE.Group();scene.add(latticeGrp);
+const LR=rng(0xC1AC1175);
+const cS=[],nP=[];
+const pt=(t,r,y)=>[Math.cos(t)*r,y,Math.sin(t)*r];
+const sg=(a,b)=>cS.push(...a,...b);
+const ac=(r,y,t1,t2,s=7)=>{for(let j=0;j<s;j++){const ta=t1+(t2-t1)*j/s,tb=t1+(t2-t1)*(j+1)/s;sg(pt(ta,r,y),pt(tb,r,y));}};
+
+for(let i=0;i<RADII.length-1;i++){
+  const ro=RADII[i],ri=RADII[i+1],ph=(.10+i*.008)*(1.2+LR()*.4);
+  let theta=LR()*.25;
+  while(theta<TAU){
+    const dT=.065+LR()*.115;
+    if(LR()<.12){theta+=dT+LR()*.06;continue;}
+    const t1=theta,t2=theta+dT;
+    sg(pt(t1,ri,-ph),pt(t1,ri,ph));sg(pt(t2,ri,-ph),pt(t2,ri,ph));
+    sg(pt(t1,ro,-ph),pt(t1,ro,ph));sg(pt(t2,ro,-ph),pt(t2,ro,ph));
+    sg(pt(t1,ri,ph),pt(t1,ro,ph));sg(pt(t1,ri,-ph),pt(t1,ro,-ph));
+    sg(pt(t2,ri,ph),pt(t2,ro,ph));sg(pt(t2,ri,-ph),pt(t2,ro,-ph));
+    ac(ri,ph,t1,t2);ac(ri,-ph,t1,t2);ac(ro,ph,t1,t2);ac(ro,-ph,t1,t2);
+    [t1,t2].forEach(t=>[ri,ro].forEach(r=>[-ph,ph].forEach(y=>{if(LR()>.28)nP.push(Math.cos(t)*r,y,Math.sin(t)*r);})));
+    if(LR()>.52){
+      const tm=(t1+t2)/2;
+      sg(pt(tm,ri,-ph),pt(tm,ri,ph));sg(pt(tm,ro,-ph),pt(tm,ro,ph));
+      ac(ri,0,t1,t2,5);ac(ro,0,t1,t2,5);
+      if(LR()>.5){nP.push(Math.cos(tm)*ri,0,Math.sin(tm)*ri);nP.push(Math.cos(tm)*ro,0,Math.sin(tm)*ro);}
+    }
+    if(LR()>.44){
+      const brT=t1+(t2-t1)*(.2+LR()*.6),brR=LR()>.5?ro:ri,brY=LR()>.5?ph:-ph;
+      const brL=.055+LR()*.09,brY2=brY+(LR()>.5?brL:-brL);
+      sg(pt(brT,brR,brY),[Math.cos(brT)*brR,brY2,Math.sin(brT)*brR]);
+      const tT=brT+(LR()-.5)*dT*.5;
+      sg(pt(brT,brR,brY2),pt(tT,brR,brY2));
+      if(LR()>.6)nP.push(Math.cos(tT)*brR,brY2,Math.sin(tT)*brR);
+    }
+    theta+=dT+LR()*.03+.015;
+  }
+}
+{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(cS),3));latticeGrp.add(new THREE.LineSegments(g,lmat(C_MAIN,.44)));}
+{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(cS),3));latticeGrp.add(new THREE.LineSegments(g,lmat(C_FADE,.22)));}
+if(nP.length){const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(nP),3));latticeGrp.add(new THREE.Points(g,new THREE.PointsMaterial({color:C_WHITE,size:.022,transparent:true,opacity:.82,blending:BLEND_MODE,depthWrite:false})));}
+
+// Particles
+const PR=rng(0xBEEF5566),PCOUNT=3200,pPos=new Float32Array(PCOUNT*3);
+for(let i=0;i<PCOUNT;i++){const th=PR()*TAU,r=.08+Math.pow(PR(),.42)*2.18,y=(PR()-.5)*.28;pPos[i*3]=Math.cos(th)*r;pPos[i*3+1]=y;pPos[i*3+2]=Math.sin(th)*r;}
+const pGeo=new THREE.BufferGeometry();pGeo.setAttribute('position',new THREE.BufferAttribute(pPos,3));
+const pMat=new THREE.PointsMaterial({color:C_MAIN,size:.015,transparent:true,opacity:.52,blending:BLEND_MODE,depthWrite:false});
+scene.add(new THREE.Points(pGeo,pMat));
+
+// Constellations — connect nearby particles within the same ring band
+// Build spatial buckets per ring band, then link close neighbors
+const RING_BANDS=[
+  {rMin:.08,rMax:.55,maxD:.28,maxLinks:2},
+  {rMin:.55,rMax:.95,maxD:.30,maxLinks:2},
+  {rMin:.95,rMax:1.35,maxD:.32,maxLinks:3},
+  {rMin:1.35,rMax:1.65,maxD:.34,maxLinks:3},
+  {rMin:1.65,rMax:2.25,maxD:.36,maxLinks:2},
+];
+
+// Collect particle indices per band
+const bands=RING_BANDS.map(()=>[]);
+for(let i=0;i<PCOUNT;i++){
+  const x=pPos[i*3],y=pPos[i*3+1],z=pPos[i*3+2];
+  const r=Math.sqrt(x*x+z*z);
+  for(let b=0;b<RING_BANDS.length;b++){
+    if(r>=RING_BANDS[b].rMin&&r<RING_BANDS[b].rMax){bands[b].push(i);break;}
+  }
+}
+
+const constSegs=[];
+const CR=rng(0xF00DCAFE);
+
+bands.forEach((pts,bi)=>{
+  const{maxD,maxLinks}=RING_BANDS[bi];
+  const maxD2=maxD*maxD;
+  // Only process a subset for performance (shuffle & slice)
+  const shuffled=pts.slice().sort(()=>CR()-.5);
+  const sample=shuffled.slice(0,Math.min(shuffled.length,340));
+  const linked=new Uint8Array(PCOUNT); // link count per particle
+  for(let ii=0;ii<sample.length;ii++){
+    const a=sample[ii];
+    if(linked[a]>=maxLinks)continue;
+    const ax=pPos[a*3],ay=pPos[a*3+1],az=pPos[a*3+2];
+    // Find nearest candidates in the same sample
+    for(let jj=ii+1;jj<sample.length;jj++){
+      const b=sample[jj];
+      if(linked[b]>=maxLinks)continue;
+      const dx=ax-pPos[b*3],dy=ay-pPos[b*3+1],dz=az-pPos[b*3+2];
+      const d2=dx*dx+dy*dy+dz*dz;
+      if(d2<maxD2&&d2>.002){
+        constSegs.push(ax,ay,az,pPos[b*3],pPos[b*3+1],pPos[b*3+2]);
+        linked[a]++;linked[b]++;
+        if(linked[a]>=maxLinks)break;
+      }
+    }
+  }
+});
+
+const constGrp=new THREE.Group();scene.add(constGrp);
+if(constSegs.length){
+  const cg=new THREE.BufferGeometry();
+  cg.setAttribute('position',new THREE.BufferAttribute(new Float32Array(constSegs),3));
+  const constMatA=lmat(C_MAIN,.28);
+  const constMatB=lmat(C_FADE,.13);
+  constGrp.add(new THREE.LineSegments(cg,constMatA));
+  constGrp.add(new THREE.LineSegments(cg,constMatB));
+  // Keep refs for color updates
+  window._constMats=[constMatA,constMatB];
+}
+
+// Star nodes at constellation vertices (brighter dots at intersections)
+const starNodes=[];
+const seen=new Set();
+for(let i=0;i<constSegs.length;i+=6){
+  for(let off of[0,3]){
+    const x=constSegs[i+off],y=constSegs[i+off+1],z=constSegs[i+off+2];
+    const key=`${(x*100|0)},${(y*100|0)},${(z*100|0)}`;
+    if(!seen.has(key)){seen.add(key);starNodes.push(x,y,z);}
+  }
+}
+if(starNodes.length){
+  const sg2=new THREE.BufferGeometry();
+  sg2.setAttribute('position',new THREE.BufferAttribute(new Float32Array(starNodes),3));
+  const starMat=new THREE.PointsMaterial({color:C_WHITE,size:.028,transparent:true,opacity:.72,blending:BLEND_MODE,depthWrite:false});
+  constGrp.add(new THREE.Points(sg2,starMat));
+  window._starMat=starMat;
+}
+
+// Core
+const coreGrp=new THREE.Group();
+const outerMat=amat(C_MAIN,.08),midMat=amat(C_MAIN,.22);
+coreGrp.add(new THREE.Mesh(new THREE.SphereGeometry(.44,24,24),outerMat));
+coreGrp.add(new THREE.Mesh(new THREE.SphereGeometry(.22,20,20),midMat));
+coreGrp.add(new THREE.Mesh(new THREE.SphereGeometry(.10,16,16),amat(C_MID,.58)));
+coreGrp.add(new THREE.Mesh(new THREE.SphereGeometry(.040,12,12),amat(C_WHITE,.97)));
+scene.add(coreGrp);
+
+// Platform
+const platGrp=new THREE.Group();platGrp.position.y=-2.55;
+for(let i=0;i<9;i++){const m=amat(C_MAIN,Math.max(.025,.34-i*.04));const mesh=new THREE.Mesh(new THREE.TorusGeometry(.5+i*.46,.003,4,80),m);mesh.rotation.x=HPI;platGrp.add(mesh);}
+{const b=new THREE.Mesh(new THREE.CylinderGeometry(.012,.18,2.6,8,1,true),amat(C_MAIN,.08));b.position.y=1.3;platGrp.add(b);}
+scene.add(platGrp);
+
+function orbColor(hex){phaseMats.forEach(m=>m.color.setHex(hex));pMat.color.setHex(hex);outerMat.color.setHex(hex);midMat.color.setHex(hex);if(window._constMats)window._constMats.forEach(m=>m.color.setHex(hex));}
+
+// Grid background
+{
+  const bg=document.createElement('canvas');bg.width=bg.height=128;
+  const bx=bg.getContext('2d');
+  bx.strokeStyle='rgba(0,119,255,0.18)';bx.lineWidth=.5;
+  for(let i=0;i<=8;i++){bx.beginPath();bx.moveTo(i*16,0);bx.lineTo(i*16,128);bx.stroke();bx.beginPath();bx.moveTo(0,i*16);bx.lineTo(128,i*16);bx.stroke();}
+  const tex=new THREE.CanvasTexture(bg);tex.wrapS=tex.wrapT=THREE.RepeatWrapping;tex.repeat.set(20,20);
+  const plane=new THREE.Mesh(new THREE.PlaneGeometry(80,80),new THREE.MeshBasicMaterial({map:tex,transparent:true,opacity:.12,depthWrite:false}));
+  plane.rotation.x=-Math.PI/2;plane.position.y=-2.6;scene.add(plane);
+}
+
+let lastT=0;
+function tick(now){
+  requestAnimationFrame(tick);
+  if(now-lastT<20)return;lastT=now;
+  const t=now/1000,sp=active.sp;
+  controls.update();
+  outerGrp.rotation.y+=.0028*sp;
+  innerGrp.rotation.y-=.0046*sp;
+  latticeGrp.rotation.y-=.0008*sp;
+  constGrp.rotation.y+=.0014*sp;
+  // Reactive pulse driven by mic / TTS amplitude (0..1) — falls back to a
+  // gentle idle breath when no audio is present. The parent forwards the
+  // current level via {type:'aria-level', level} per frame.
+  const audioBoost = (ariaSignal.audioLevel || 0) * 0.32;
+  const pulse=.88+.12*Math.sin(t*2.6)+audioBoost;
+  coreGrp.scale.setScalar(pulse);
+  // Decay the audio level so the orb settles when speech ends.
+  ariaSignal.audioLevel += (ariaSignal.audioLevelTarget - ariaSignal.audioLevel) * 0.2;
+  if (performance.now() - ariaSignal.lastAudioTs > 220) {
+    ariaSignal.audioLevelTarget *= 0.94;
+  }
+  outerMat.opacity=.06+.045*Math.sin(t*1.75);
+  renderer.render(scene,cam);
+}
+requestAnimationFrame(tick);
+
+// ── Iframe contract ──────────────────────────────────────────────────────
+// Used when the orb is embedded in AriaPage:
+//   - ?theme=light → light-mode background tweak
+//   - ?sound=1     → enable ambient audio on first gesture
+//   postMessage in:
+//     {type:'aria-phase', phase}        → switch phase + re-color
+//     {type:'aria-level', level}        → reactive audio pulse 0..1
+//     {type:'aria-audio', enabled}      → ambient hum on/off
+//   postMessage out:
+//     {type:'aria-orb-tap'}             → user tapped the orb
+
+const ariaSignal = {
+  audioLevel: 0,
+  audioLevelTarget: 0,
+  lastAudioTs: 0,
+};
+
+(function applyUrlFlags(){
+  const q = new URLSearchParams(window.location.search);
+  if (q.get('compact') === '1') document.body.classList.add('compact');
+  if (q.get('theme') === 'light') document.body.classList.add('theme-light');
+})();
+
+// Phase id → PHASES index map (must match parent's AriaPhase union).
+function phaseById(id){
+  const found = PHASES.find(p => p.id === id);
+  if (found) return found;
+  if (id === 'idle') return PHASES[0];
+  return PHASES[0];
+}
+
+window.addEventListener('message', function(ev){
+  const data = ev && ev.data;
+  if (!data) return;
+
+  // Cheap per-frame audio pings — never re-run phase logic.
+  if (data.type === 'aria-level') {
+    if (typeof data.level === 'number' && isFinite(data.level)) {
+      ariaSignal.audioLevelTarget = Math.max(0, Math.min(1, data.level));
+      ariaSignal.lastAudioTs = performance.now();
+    }
+    return;
+  }
+
+  if (data.type === 'aria-audio') {
+    ariaAudio.setEnabled(!!data.enabled);
+    return;
+  }
+
+  if (data.type !== 'aria-phase') return;
+  const ph = phaseById(data.phase);
+  const oldPh = active;
+  switchPhase(ph);
+  
+  if (oldPh !== ph) {
+    if (ph.id === 'listening') {
+      if (ariaAudio && ariaAudio.twing) ariaAudio.twing(true);
+    } else if (oldPh.id === 'listening' && ph.id === 'idle') {
+      if (ariaAudio && ariaAudio.twing) ariaAudio.twing(false);
+    } else if (ph.id !== 'idle') {
+      if (ariaAudio && ariaAudio.chime) ariaAudio.chime();
+    }
+  }
+  if (typeof data.level === 'number' && isFinite(data.level)) {
+    ariaSignal.audioLevelTarget = Math.max(0, Math.min(1, data.level));
+    ariaSignal.lastAudioTs = performance.now();
+  }
+});
+
+// Click-the-orb-to-talk — the parent listens for {type:'aria-orb-tap'} and
+// toggles the mic. Debounce so an OrbitControls drag isn't a click.
+(function setupTap(){
+  const c = document.getElementById('gl');
+  if (!c) return;
+  let downX = 0, downY = 0, downT = 0;
+  c.addEventListener('pointerdown', e => { downX = e.clientX; downY = e.clientY; downT = performance.now(); });
+  c.addEventListener('pointerup', e => {
+    const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
+    const held = performance.now() - downT;
+    if (moved < 6 && held < 400) {
+      try { window.parent.postMessage({ type: 'aria-orb-tap' }, '*'); } catch (_) {}
+    }
+  });
+})();
+
+// Ambient hum — opt-in via {type:'aria-audio', enabled:true} or ?sound=1.
+const ariaAudio = (function(){
+  let ctx = null, hum = null, gain = null, on = false;
+  const ensure = () => {
+    if (ctx) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      ctx = new AC();
+      hum = ctx.createOscillator();
+      hum.type = 'sine';
+      hum.frequency.value = 110;
+      gain = ctx.createGain();
+      gain.gain.value = 0.0;
+      hum.connect(gain).connect(ctx.destination);
+      hum.start();
+
+      const tryUnlock = () => {
+        if (ctx && ctx.state === 'suspended') {
+          ctx.resume().catch(()=>{});
+        }
+      };
+      window.addEventListener('pointerdown', tryUnlock);
+      window.addEventListener('keydown', tryUnlock);
+    } catch (_) { ctx = null; }
+  };
+  const fade = (target) => {
+    if (!gain || !ctx) return;
+    const now = ctx.currentTime;
+    gain.gain.cancelScheduledValues(now);
+    gain.gain.setValueAtTime(gain.gain.value, now);
+    gain.gain.linearRampToValueAtTime(target, now + 0.6);
+  };
+  return {
+    setEnabled(v){
+      if (v && !on) { ensure(); if (ctx && ctx.state === 'suspended') ctx.resume().catch(()=>{}); fade(0.012); }
+      if (!v && on) fade(0);
+      on = !!v;
+    },
+    chime(){
+      if (!ctx || !on) return;
+      if (ctx.state === 'suspended') return;
+      try {
+        const t = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(523.25, t); // C5
+        osc.frequency.exponentialRampToValueAtTime(1046.5, t + 0.1); // C6
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(0.015, t + 0.05);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+        osc.connect(g).connect(ctx.destination);
+        osc.start();
+        osc.stop(t + 0.6);
+      } catch(_) {}
+    },
+    twing(up){
+      if (!ctx || !on) return;
+      if (ctx.state === 'suspended') return;
+      try {
+        const t = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        if (up) {
+          osc.frequency.setValueAtTime(440, t);
+          osc.frequency.exponentialRampToValueAtTime(880, t + 0.08);
+        } else {
+          osc.frequency.setValueAtTime(880, t);
+          osc.frequency.exponentialRampToValueAtTime(440, t + 0.08);
+        }
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(0.02, t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+        osc.connect(g).connect(ctx.destination);
+        osc.start();
+        osc.stop(t + 0.4);
+      } catch(_) {}
+    }
+  };
+})();
+
+if (new URLSearchParams(window.location.search).get('sound') === '1') {
+  // Wait for first gesture before enabling audio (browser policy).
+  const arm = () => { ariaAudio.setEnabled(true); window.removeEventListener('pointerdown', arm); };
+  window.addEventListener('pointerdown', arm, { once: true });
+}
+</script>
+</body>
+</html>

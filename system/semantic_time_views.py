@@ -16,8 +16,7 @@ not just recency-sorted file dumps.
 import os
 import time
 from collections import defaultdict
-from typing import Any, Dict, List, Optional
-
+from typing import Any
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Time Windows
@@ -58,10 +57,10 @@ class TemporalViewEngine:
         self._metadata = metadata_store
         self._threads = thread_engine
         self._logger = event_logger
-        self._cache: Dict[str, tuple] = {}  # {view_name: (ts, results)}
+        self._cache: dict[str, tuple] = {}  # {view_name: (ts, results)}
         self._cache_ttl = 30.0
 
-    def get_view(self, view_name: str, limit: int = 50) -> List[Dict[str, Any]]:
+    def get_view(self, view_name: str, limit: int = 50) -> list[dict[str, Any]]:
         """Get files for a temporal view, grouped by semantic thread.
 
         Returns list of dicts with:
@@ -100,13 +99,13 @@ class TemporalViewEngine:
         self._cache[cache_key] = (now, results)
         return results
 
-    def get_available_views(self) -> List[str]:
+    def get_available_views(self) -> list[str]:
         """Return list of available temporal view names."""
         return list(TIME_WINDOW_CONFIGS.keys())
 
     def _query_files_in_window(
         self, start_ts: float, end_ts: float, limit: int
-    ) -> List[Dict]:
+    ) -> list[dict]:
         """Query metadata store for files modified in the time window."""
         if not self._metadata:
             return []
@@ -133,7 +132,7 @@ class TemporalViewEngine:
         results.sort(key=lambda x: -x["last_modified"])
         return results[:limit]
 
-    def _enrich_with_threads(self, files: List[Dict]) -> List[Dict]:
+    def _enrich_with_threads(self, files: list[dict]) -> list[dict]:
         """Add thread information to file records."""
         if not self._threads:
             return files
@@ -152,11 +151,11 @@ class TemporalViewEngine:
 
         return files
 
-    def _sort_by_thread_then_recency(self, files: List[Dict]) -> List[Dict]:
+    def _sort_by_thread_then_recency(self, files: list[dict]) -> list[dict]:
         """Sort files: grouped by thread (active threads first), then recency within."""
         # Group by thread
-        thread_groups: Dict[str, List[Dict]] = defaultdict(list)
-        no_thread: List[Dict] = []
+        thread_groups: dict[str, list[dict]] = defaultdict(list)
+        no_thread: list[dict] = []
 
         for f in files:
             tid = f.get("thread_id", "")

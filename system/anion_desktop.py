@@ -25,7 +25,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 logger = logging.getLogger("anion-desktop")
 
@@ -39,13 +39,13 @@ class WindowInfo:
     app: str = ""
     title: str = ""
     focused: bool = False
-    geometry: Dict[str, int] = field(default_factory=dict)  # x, y, width, height
+    geometry: dict[str, int] = field(default_factory=dict)  # x, y, width, height
     workspace: str = ""
     pid: int = 0
     urgent: bool = False
     floating: bool = False
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
             "app": self.app,
@@ -64,11 +64,11 @@ class WorkspaceInfo:
     """A workspace with its windows."""
     name: str = ""
     focused: bool = False
-    windows: List[WindowInfo] = field(default_factory=list)
+    windows: list[WindowInfo] = field(default_factory=list)
     output: str = ""  # monitor name
     visible: bool = False
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
             "focused": self.focused,
@@ -81,15 +81,15 @@ class WorkspaceInfo:
 @dataclass
 class DesktopState:
     """Complete structured desktop state."""
-    workspaces: List[WorkspaceInfo] = field(default_factory=list)
+    workspaces: list[WorkspaceInfo] = field(default_factory=list)
     focused_workspace: str = ""
-    focused_window: Optional[WindowInfo] = None
+    focused_window: WindowInfo | None = None
     timestamp: float = 0.0
     wm_type: str = ""  # "sway", "i3", "x11", "unknown"
     window_count: int = 0
     workspace_count: int = 0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "workspaces": [w.to_dict() for w in self.workspaces],
             "focused_workspace": self.focused_workspace,
@@ -100,14 +100,14 @@ class DesktopState:
             "workspace_count": self.workspace_count,
         }
 
-    def get_all_windows(self) -> List[WindowInfo]:
+    def get_all_windows(self) -> list[WindowInfo]:
         """Flatten all windows across all workspaces."""
         windows = []
         for ws in self.workspaces:
             windows.extend(ws.windows)
         return windows
 
-    def find_window_by_app(self, app_name: str) -> Optional[WindowInfo]:
+    def find_window_by_app(self, app_name: str) -> WindowInfo | None:
         """Find a window by app name (case-insensitive substring match)."""
         app_lower = app_name.lower()
         for w in self.get_all_windows():
@@ -115,7 +115,7 @@ class DesktopState:
                 return w
         return None
 
-    def find_workspace(self, name: str) -> Optional[WorkspaceInfo]:
+    def find_workspace(self, name: str) -> WorkspaceInfo | None:
         """Find a workspace by name."""
         for ws in self.workspaces:
             if ws.name == name:
@@ -135,7 +135,7 @@ class WindowManager:
     def __init__(self):
         self._wm_type = self._detect_wm()
         self._lock = threading.RLock()
-        self._cached_state: Optional[DesktopState] = None
+        self._cached_state: DesktopState | None = None
         self._cache_time: float = 0.0
         self._cache_ttl: float = 2.0  # 2 second cache
 
@@ -254,7 +254,7 @@ class WindowManager:
         focused_window = None
         total_windows = 0
 
-        def extract_windows(node: dict, workspace_name: str) -> List[WindowInfo]:
+        def extract_windows(node: dict, workspace_name: str) -> list[WindowInfo]:
             """Recursively extract leaf windows from a sway/i3 tree node."""
             nonlocal focused_window, total_windows
             windows = []
@@ -404,7 +404,7 @@ class WindowManager:
             pass
 
         # Group by workspace
-        ws_map: Dict[str, List[WindowInfo]] = {}
+        ws_map: dict[str, list[WindowInfo]] = {}
         for w in windows:
             ws_map.setdefault(w.workspace, []).append(w)
 
@@ -547,7 +547,7 @@ class WindowManager:
             logger.error("%s command error: %s — %s", cmd, args, e)
             return False
 
-    def _run_cmd(self, cmd: List[str]) -> bool:
+    def _run_cmd(self, cmd: list[str]) -> bool:
         """Run a generic command."""
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
@@ -558,7 +558,7 @@ class WindowManager:
 
     # ── Context Export ──
 
-    def get_context_dict(self) -> Dict[str, Any]:
+    def get_context_dict(self) -> dict[str, Any]:
         """Get desktop state as a flat context dict for prompt builder."""
         state = self.get_state()
         windows = state.get_all_windows()

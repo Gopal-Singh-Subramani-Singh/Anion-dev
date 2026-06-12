@@ -13,15 +13,17 @@ import json
 import logging
 import threading
 import time
-import urllib.request
 import urllib.error
+import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-streaming")
 
 # Ollama endpoint
 import os
+
 OLLAMA_BASE_URL = os.environ.get("ANION_OLLAMA_URL", "http://127.0.0.1:11434")
 OLLAMA_GENERATE_URL = f"{OLLAMA_BASE_URL}/api/generate"
 DEFAULT_MODEL = os.environ.get("ANION_MODEL", "qwen2.5-coder:3b")
@@ -37,7 +39,7 @@ class StreamEvent:
     error: str = ""
     model: str = ""
     latency_ms: int = 0
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class StreamingSession:
@@ -62,7 +64,7 @@ class StreamingSession:
         self._on_event = on_event
         self._event_logger = event_logger
         self._cancelled = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
         self._accumulated = ""
         self._started = False
 
@@ -75,7 +77,7 @@ class StreamingSession:
         prompt: str,
         system_prompt: str = "",
         model: str = "",
-        options: Optional[Dict[str, Any]] = None,
+        options: dict[str, Any] | None = None,
         timeout: float = 45.0,
     ) -> None:
         """Start streaming in a background thread."""
@@ -104,7 +106,7 @@ class StreamingSession:
         prompt: str,
         system_prompt: str,
         model: str,
-        options: Dict[str, Any],
+        options: dict[str, Any],
         timeout: float,
     ) -> None:
         """Background worker that reads the Ollama streaming response."""
@@ -226,9 +228,9 @@ def stream_generate(
     prompt: str,
     system_prompt: str = "",
     model: str = "",
-    options: Optional[Dict[str, Any]] = None,
+    options: dict[str, Any] | None = None,
     timeout: float = 45.0,
-    on_event: Optional[Callable[[StreamEvent], None]] = None,
+    on_event: Callable[[StreamEvent], None] | None = None,
 ) -> StreamingSession:
     """Convenience function to start a streaming session.
 

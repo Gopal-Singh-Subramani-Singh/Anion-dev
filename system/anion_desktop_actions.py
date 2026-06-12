@@ -15,12 +15,11 @@ Safety:
   - No shell passthrough, no arbitrary commands
 """
 
-import json
 import logging
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-desktop-actions")
 
@@ -44,16 +43,16 @@ class ActionRecord:
     """Full record of a desktop action for logging and rollback."""
     action_id: str = ""
     action_type: str = ""
-    params: Dict[str, Any] = field(default_factory=dict)
+    params: dict[str, Any] = field(default_factory=dict)
     timestamp: float = 0.0
     success: bool = False
     error: str = ""
     duration_ms: int = 0
-    rollback_data: Dict[str, Any] = field(default_factory=dict)
+    rollback_data: dict[str, Any] = field(default_factory=dict)
     validated: bool = False
     plan_id: str = ""
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "action_id": self.action_id,
             "action_type": self.action_type,
@@ -75,13 +74,13 @@ class EnvironmentPlan:
     plan_id: str = ""
     intent: str = ""
     description: str = ""
-    steps: List[Dict[str, Any]] = field(default_factory=list)
+    steps: list[dict[str, Any]] = field(default_factory=list)
     approved: bool = False
     executed: bool = False
     created_at: float = 0.0
-    results: List[ActionRecord] = field(default_factory=list)
+    results: list[ActionRecord] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "plan_id": self.plan_id,
             "intent": self.intent,
@@ -112,7 +111,7 @@ class ActionValidator:
     def __init__(self, wm=None):
         self._wm = wm
 
-    def validate(self, action_type: str, params: Dict[str, Any]) -> tuple:
+    def validate(self, action_type: str, params: dict[str, Any]) -> tuple:
         """Validate an action. Returns (valid: bool, error: str)."""
         validators = {
             ActionType.FOCUS_WINDOW: self._validate_focus,
@@ -128,7 +127,7 @@ class ActionValidator:
             return False, f"Unknown action type: {action_type}"
         return validator(params)
 
-    def _validate_focus(self, params: Dict) -> tuple:
+    def _validate_focus(self, params: dict) -> tuple:
         window_id = params.get("window_id", "")
         if not window_id:
             return False, "window_id is required"
@@ -139,7 +138,7 @@ class ActionValidator:
                 return False, f"Window {window_id} does not exist"
         return True, ""
 
-    def _validate_move(self, params: Dict) -> tuple:
+    def _validate_move(self, params: dict) -> tuple:
         window_id = params.get("window_id", "")
         workspace = params.get("workspace", "")
         if not window_id:
@@ -153,7 +152,7 @@ class ActionValidator:
                 return False, f"Window {window_id} does not exist"
         return True, ""
 
-    def _validate_resize(self, params: Dict) -> tuple:
+    def _validate_resize(self, params: dict) -> tuple:
         window_id = params.get("window_id", "")
         width = params.get("width", 0)
         height = params.get("height", 0)
@@ -167,13 +166,13 @@ class ActionValidator:
             return False, "Maximum size is 7680x4320"
         return True, ""
 
-    def _validate_switch(self, params: Dict) -> tuple:
+    def _validate_switch(self, params: dict) -> tuple:
         workspace = params.get("workspace", "")
         if not workspace:
             return False, "workspace name is required"
         return True, ""
 
-    def _validate_launch(self, params: Dict) -> tuple:
+    def _validate_launch(self, params: dict) -> tuple:
         app = params.get("app", "")
         if not app:
             return False, "app name is required"
@@ -181,7 +180,7 @@ class ActionValidator:
             return False, f"App '{app}' is not in the safe launch list"
         return True, ""
 
-    def _validate_focus_mode(self, params: Dict) -> tuple:
+    def _validate_focus_mode(self, params: dict) -> tuple:
         return True, ""
 
 
@@ -205,14 +204,14 @@ class DesktopActionExecutor:
         self._wm = wm
         self._event_logger = event_logger
         self._validator = ActionValidator(wm)
-        self._action_log: List[ActionRecord] = []
-        self._pending_plans: Dict[str, EnvironmentPlan] = {}
-        self._focus_mode_state: Optional[Dict] = None  # saved layout for restore
+        self._action_log: list[ActionRecord] = []
+        self._pending_plans: dict[str, EnvironmentPlan] = {}
+        self._focus_mode_state: dict | None = None  # saved layout for restore
 
     # ── Plan Management ──
 
     def create_plan(
-        self, intent: str, description: str, steps: List[Dict[str, Any]]
+        self, intent: str, description: str, steps: list[dict[str, Any]]
     ) -> EnvironmentPlan:
         """Create an environment action plan (requires approval)."""
         plan = EnvironmentPlan(
@@ -243,7 +242,7 @@ class DesktopActionExecutor:
             return True
         return False
 
-    def execute_plan(self, plan_id: str) -> List[ActionRecord]:
+    def execute_plan(self, plan_id: str) -> list[ActionRecord]:
         """Execute an approved plan. Returns list of action records."""
         plan = self._pending_plans.get(plan_id)
         if not plan:
@@ -275,13 +274,13 @@ class DesktopActionExecutor:
         })
         return results
 
-    def get_pending_plan(self, plan_id: str) -> Optional[EnvironmentPlan]:
+    def get_pending_plan(self, plan_id: str) -> EnvironmentPlan | None:
         return self._pending_plans.get(plan_id)
 
     # ── Single Action Execution ──
 
     def execute_safe_action(
-        self, action_type: str, params: Dict[str, Any], plan_id: str = ""
+        self, action_type: str, params: dict[str, Any], plan_id: str = ""
     ) -> ActionRecord:
         """Execute a single validated, logged action."""
         record = ActionRecord(
@@ -304,12 +303,31 @@ class DesktopActionExecutor:
         # 2. Capture rollback state
         record.rollback_data = self._capture_rollback(action_type, params)
 
-        # 3. Execute
+        # 3. Execute — routed through the unified guardrail so desktop
+        #    mutations are governed + audited like every other action.
         start = time.time()
         try:
-            success = self._dispatch_action(action_type, params)
+            try:
+                from anion_guardrail import Action as GAction
+                from anion_guardrail import get_guardrail
+            except Exception:
+                GAction = None
+            if GAction is not None:
+                gr = get_guardrail().enforce(
+                    GAction(kind=f"desktop:{getattr(action_type, 'value', action_type)}",
+                            actor="desktop", route="local", provider="local_ollama",
+                            intent="desktop_action", payload={"params": dict(params)}),
+                    lambda _a: self._dispatch_action(action_type, params),
+                )
+                if gr.allowed:
+                    success = bool(gr.result)
+                else:
+                    success = False
+                    record.error = f"blocked by guardrail [{gr.stage}]: {gr.reason}"
+            else:
+                success = self._dispatch_action(action_type, params)
             record.success = success
-            if not success:
+            if not success and not record.error:
                 record.error = "Action execution returned failure"
         except Exception as e:
             record.success = False
@@ -328,7 +346,7 @@ class DesktopActionExecutor:
 
         return record
 
-    def _dispatch_action(self, action_type: str, params: Dict) -> bool:
+    def _dispatch_action(self, action_type: str, params: dict) -> bool:
         """Dispatch to the appropriate WM method."""
         if not self._wm:
             return False
@@ -354,7 +372,7 @@ class DesktopActionExecutor:
 
     # ── Focus Mode ──
 
-    def _enter_focus_mode(self, params: Dict) -> bool:
+    def _enter_focus_mode(self, params: dict) -> bool:
         """Enter focus mode: save layout, move distractions away."""
         if not self._wm:
             return False
@@ -412,7 +430,7 @@ class DesktopActionExecutor:
 
     # ── Rollback ──
 
-    def _capture_rollback(self, action_type: str, params: Dict) -> Dict:
+    def _capture_rollback(self, action_type: str, params: dict) -> dict:
         """Capture state needed to reverse an action."""
         if not self._wm:
             return {}
@@ -461,7 +479,7 @@ class DesktopActionExecutor:
         )
         self._log_event("environment_action", record.to_dict())
 
-    def _log_event(self, event_type: str, data: Dict) -> None:
+    def _log_event(self, event_type: str, data: dict) -> None:
         if self._event_logger:
             try:
                 self._event_logger.log_event("system", f"desktop.{event_type}", data)
@@ -469,13 +487,13 @@ class DesktopActionExecutor:
                 pass
 
     @property
-    def action_history(self) -> List[ActionRecord]:
+    def action_history(self) -> list[ActionRecord]:
         return list(self._action_log)
 
 
 # ── Plan Builder Helpers ─────────────────────────────────────────────────────
 
-def build_focus_plan(wm, app_name: str = "") -> Optional[EnvironmentPlan]:
+def build_focus_plan(wm, app_name: str = "") -> EnvironmentPlan | None:
     """Build a plan to focus a specific window."""
     if not wm:
         return None
@@ -497,7 +515,7 @@ def build_focus_plan(wm, app_name: str = "") -> Optional[EnvironmentPlan]:
     return None
 
 
-def build_move_plan(wm, app_name: str, target_workspace: str) -> Optional[EnvironmentPlan]:
+def build_move_plan(wm, app_name: str, target_workspace: str) -> EnvironmentPlan | None:
     """Build a plan to move a window to another workspace."""
     if not wm:
         return None
@@ -524,7 +542,7 @@ def build_move_plan(wm, app_name: str, target_workspace: str) -> Optional[Enviro
     )
 
 
-def build_focus_mode_plan(wm) -> Optional[EnvironmentPlan]:
+def build_focus_mode_plan(wm) -> EnvironmentPlan | None:
     """Build a focus mode plan."""
     if not wm:
         return None

@@ -12,8 +12,7 @@ Integrates semantic threads and the semantic filesystem into product flows:
 """
 
 import os
-import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 
 class SemanticActivationLayer:
@@ -36,7 +35,7 @@ class SemanticActivationLayer:
 
     # ── Continue / Resume ─────────────────────────────────────────────────
 
-    def build_resume_context(self, context: Dict[str, Any] = None) -> Dict[str, Any]:
+    def build_resume_context(self, context: dict[str, Any] = None) -> dict[str, Any]:
         """Build a semantic resume context for 'continue' / 'resume work'.
 
         Returns:
@@ -84,8 +83,8 @@ class SemanticActivationLayer:
     # ── What Changed ──────────────────────────────────────────────────────
 
     def build_change_summary(
-        self, time_window: str = "today", context: Dict = None
-    ) -> Dict[str, Any]:
+        self, time_window: str = "today", context: dict = None
+    ) -> dict[str, Any]:
         """Build a semantic change summary for a time window.
 
         Groups changes by thread instead of just listing files.
@@ -106,7 +105,7 @@ class SemanticActivationLayer:
         result["total_files"] = len(files)
 
         # Group by thread
-        thread_map: Dict[str, List[Dict]] = {}
+        thread_map: dict[str, list[dict]] = {}
         ungrouped = []
 
         for f in files:
@@ -140,9 +139,9 @@ class SemanticActivationLayer:
     # ── Suggestions ───────────────────────────────────────────────────────
 
     def get_semantic_suggestions(
-        self, context: Dict[str, Any] = None, memory: Dict = None,
+        self, context: dict[str, Any] = None, memory: dict = None,
         limit: int = 5,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Generate thread-based suggestions instead of raw file suggestions.
 
         Suggestion types:
@@ -199,7 +198,7 @@ class SemanticActivationLayer:
 
     # ── Launcher / Search ─────────────────────────────────────────────────
 
-    def resolve_thread_query(self, query: str) -> Optional[Dict]:
+    def resolve_thread_query(self, query: str) -> dict | None:
         """Resolve a natural language query to a semantic thread.
 
         Returns thread result card or None.
@@ -229,7 +228,7 @@ class SemanticActivationLayer:
 
         return None
 
-    def _build_thread_card(self, thread: Dict) -> Dict:
+    def _build_thread_card(self, thread: dict) -> dict:
         """Build a thread result card for launcher/search."""
         return {
             "type": "thread_result",
@@ -245,7 +244,7 @@ class SemanticActivationLayer:
 
     # ── Workspace Integration ─────────────────────────────────────────────
 
-    def get_workspace_threads(self, workspace_id: str = "") -> List[Dict]:
+    def get_workspace_threads(self, workspace_id: str = "") -> list[dict]:
         """Get threads associated with a workspace."""
         if not self._threads:
             return []
@@ -256,7 +255,7 @@ class SemanticActivationLayer:
             if t.get("dominant_workspace", "") == workspace_id or not workspace_id
         ]
 
-    def detect_workspace_thread_drift(self, context: Dict) -> Optional[Dict]:
+    def detect_workspace_thread_drift(self, context: dict) -> dict | None:
         """Detect if current activity doesn't match workspace theme."""
         if not self._threads:
             return None
@@ -279,7 +278,7 @@ class SemanticActivationLayer:
 
     # ── Goal Integration ──────────────────────────────────────────────────
 
-    def map_goal_to_threads(self, goal_text: str) -> List[Dict]:
+    def map_goal_to_threads(self, goal_text: str) -> list[dict]:
         """Find threads that match a goal description."""
         if not self._threads or not goal_text:
             return []
@@ -310,7 +309,7 @@ class SemanticActivationLayer:
         matches.sort(key=lambda x: -x["goal_match_score"])
         return matches[:5]
 
-    def get_goal_progress_from_threads(self, goal_text: str) -> Dict:
+    def get_goal_progress_from_threads(self, goal_text: str) -> dict:
         """Get progress evidence for a goal from semantic threads."""
         matched = self.map_goal_to_threads(goal_text)
         if not matched:

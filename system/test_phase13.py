@@ -15,8 +15,8 @@ Covers:
 """
 from __future__ import annotations
 
-import sys
 import os
+import sys
 import time
 
 # Ensure system dir is on path for imports
@@ -24,14 +24,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import pytest
 from anion_presence import (
+    VISUAL_TOKENS,
     PresenceEngine,
     PresenceEvent,
     PresenceState,
     PresenceVisualToken,
-    VISUAL_TOKENS,
     _DebounceLock,
 )
-
 
 # ── Fixtures ──
 

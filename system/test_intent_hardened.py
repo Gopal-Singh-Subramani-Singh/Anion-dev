@@ -1,10 +1,12 @@
-import sqlite3
 import json
 import os
-import time
+import sqlite3
 import sys
+import time
+
 import pytest
 from pydbus import SessionBus
+
 
 def test_persistence_and_steps():
     bus = SessionBus()
@@ -12,12 +14,12 @@ def test_persistence_and_steps():
         intent_srv = bus.get("org.anion.v1.Intent")
     except Exception:
         pytest.skip("org.anion.v1.Intent service is not running.")
-    
+
     print("Testing CreatePlan (Persistence)...")
     res = intent_srv.CreatePlan("create a folder called test_persist")
     plan = json.loads(res)
     plan_id = plan["id"]
-    
+
     # Check SQLite directly
     db_path = os.path.expanduser("~/.anion_intents.db")
     conn = sqlite3.connect(db_path)
@@ -30,7 +32,7 @@ def test_persistence_and_steps():
     print("Testing Approve and Execute (Step Tracking)...")
     intent_srv.ApprovePlan(plan_id)
     intent_srv.ExecutePlan(plan_id)
-    
+
     # Poll for step updates
     for _ in range(10):
         status = json.loads(intent_srv.GetPlanStatus(plan_id))
@@ -48,18 +50,18 @@ def test_command_safety():
         intent_srv = bus.get("org.anion.v1.Intent")
     except Exception:
         pytest.skip("org.anion.v1.Intent service is not running.")
-    
+
     print("Testing Command Safety (Allowlist/Shlex)...")
-    # This query will trigger a deterministic fallback in my logic for testing if needed, 
+    # This query will trigger a deterministic fallback in my logic for testing if needed,
     # but I'll manually create a plan with a dangerous command to test the executor.
-    
+
     # Actually, execute_plan uses the plan passed to it.
     # I'll try to execute a plan with 'rm -rf' via DBus if I could, but CreatePlan is the entry.
     # Let's test the ExecutionEngine directly in a script.
-    
+
     from system.anion_exec import ExecutionEngine
     engine = ExecutionEngine(bus=bus)
-    
+
     print("  - Testing blocked command 'rm'...")
     try:
         engine._run_tool("system.run_safe_command", {"command": "rm -rf /"})

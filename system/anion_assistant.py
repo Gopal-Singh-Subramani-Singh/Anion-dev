@@ -22,26 +22,25 @@ import sys
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # Phase A imports
-from assistant.personality import ANION_SYSTEM_PROMPT
-from assistant.prompt_builder import build_enriched_prompt
 from assistant.cache import AssistantCache
-from assistant.greeting import build_session_greeting, build_greeting_with_llm
-from assistant.plan_formatter import format_plan_conversational
-from assistant.retrieval import MemoryRetrieval
-from assistant.streaming import StreamingSession, StreamEvent
-
-# Phase F imports
-from assistant.request_router import RequestRouter, classify_request, RequestClass
+from assistant.greeting import build_greeting_with_llm
 from assistant.grounded_handlers import GroundedHandlers
-from assistant.response_composer import compose_grounded_response
 from assistant.insights import InsightEngine
 from assistant.interruption import InterruptionTimer
 from assistant.meta_explain import MetaExplainer
+from assistant.personality import ANION_SYSTEM_PROMPT
+from assistant.plan_formatter import format_plan_conversational
+from assistant.prompt_builder import build_enriched_prompt
+
+# Phase F imports
+from assistant.request_router import RequestRouter
+from assistant.retrieval import MemoryRetrieval
+from assistant.streaming import StreamEvent, StreamingSession
 
 QUERY_COMMAND = "command"
 QUERY_QUERY = "query"
@@ -72,51 +71,51 @@ def sanitize_user_message(msg: str) -> str:
 
 def classify_message(msg: str) -> str:
     lq = msg.lower()
-    
+
     # 1. Semantic + Action Hybrid
     if any(kw in lq for kw in ("related", "similar", "belong", "what", "find")) and any(kw in lq for kw in ("open", "run", "launch", "execute")):
         return QUERY_HYBRID
-        
+
     # 2. Hybrid general
     if "and" in lq and ("open" in lq or "run" in lq or "create" in lq) and ("what" in lq or "how" in lq or "why" in lq):
         return QUERY_HYBRID
-        
+
     # 3. Pure Semantic Queries
     if any(kw in lq for kw in ("show related files", "similar to this", "related to this", "what belongs to")):
         return "semantic_query"
-        
+
     # 4. Command
     if any(kw in lq for kw in ("create", "open", "run", "delete", "move", "start", "stop", "launch")):
         return QUERY_COMMAND
-        
+
     # 5. General Query
     return QUERY_QUERY
 
 def build_grounded_response(msg: str, ctx: dict, session: AssistantSessionMemory) -> str:
     if not ctx:
         return "I don't have enough context."
-    
+
     out = ["Current context:"]
-    
+
     metrics = ctx.get("system_metrics")
     if metrics:
         out.append("System Metrics:")
         out.append(f"- CPU: {metrics.get('cpu', 'Unknown')}")
         out.append(f"- RAM: {metrics.get('ram', 'Unknown')}")
         out.append(f"- Battery: {metrics.get('battery', 'Unknown')}")
-        
+
     events = ctx.get("events", [])
     if events:
         out.append("Recent activity:")
         for e in events:
             out.append(f"- {e.get('event')}")
-            
+
     files = ctx.get("files", [])
     if files:
         out.append("Related files:")
         for f in files:
             out.append(f"- {f.get('path')}")
-            
+
     return "\n".join(out)
 
 class AssistantSuggestion:
@@ -126,7 +125,7 @@ class AssistantSuggestion:
         self.confidence = confidence
         self.suggestion_type = suggestion_type
 
-def build_assistant_suggestions(query_type: str, ctx: dict, plan: dict = None) -> List[AssistantSuggestion]:
+def build_assistant_suggestions(query_type: str, ctx: dict, plan: dict = None) -> list[AssistantSuggestion]:
     suggestions = []
     if (query_type == QUERY_HYBRID or plan) and plan and plan.get("intent"):
         intent_desc = plan.get("intent", "Execute action")
@@ -135,16 +134,16 @@ def build_assistant_suggestions(query_type: str, ctx: dict, plan: dict = None) -
         suggestions.append(AssistantSuggestion(f"Execute: {intent_desc}", "You requested an action.", 0.9, "action"))
     elif query_type == QUERY_HYBRID or plan:
         suggestions.append(AssistantSuggestion("Run plan", "You requested an action.", 0.9, "action"))
-        
+
     if ctx.get("files"):
         suggestions.append(AssistantSuggestion("Show related files details", "There are related files in the context.", 0.8, "info"))
     return suggestions
 
 
 import gi
+
 gi.require_version('GLib', '2.0')
 from gi.repository import GLib
-
 from pydbus import SessionBus
 from pydbus.generic import signal
 
@@ -192,9 +191,9 @@ class AnionAssistantService:
 
     def __init__(self, bus):
         self.bus = bus
-        self.history: List[Dict[str, str]] = []  # Session-level memory
+        self.history: list[dict[str, str]] = []  # Session-level memory
         self.lock = threading.RLock()
-        
+
         try:
             from anion_ct import EventLogger
             self.event_logger = EventLogger()
@@ -214,7 +213,7 @@ class AnionAssistantService:
         self._retrieval = MemoryRetrieval(gateway=self.gateway)
 
         # Phase A: Active streaming session
-        self._streaming_session: Optional[StreamingSession] = None
+        self._streaming_session: StreamingSession | None = None
 
         # Phase F: Initialize intelligence loop components
         self._insight_engine = InsightEngine(event_logger=self.event_logger)
@@ -246,7 +245,7 @@ class AnionAssistantService:
     def _fetch_grounding_context(self, query: str) -> str:
         """Fetch data from Memory, Context, Workspace, and Search."""
         context_parts = []
-        
+
         # 1. Recent Context
         try:
             ctx_srv = self.bus.get("org.anion.v1.Context")
@@ -255,7 +254,7 @@ class AnionAssistantService:
                 context_parts.append("RECENT ACTIVITY:\n" + ctx_str)
         except Exception:
             pass
-            
+
         # 2. Workspace State
         try:
             ws_srv = self.bus.get("org.anion.v1.Workspace")
@@ -264,7 +263,7 @@ class AnionAssistantService:
                 context_parts.append("ACTIVE WORKSPACE:\n" + ws_json)
         except Exception:
             pass
-            
+
         # 3. Memory Facts
         try:
             mem_srv = self.bus.get("org.anion.v1.Memory")
@@ -273,7 +272,7 @@ class AnionAssistantService:
                 context_parts.append("USER HABITS & MEMORY:\n" + facts_json)
         except Exception:
             pass
-            
+
         # 4. Search / Semantic
         try:
             search_srv = self.bus.get("org.anion.v1.Search")
@@ -282,7 +281,7 @@ class AnionAssistantService:
                 context_parts.append("SEARCH RESULTS:\n" + search_text)
         except Exception:
             pass
-            
+
         # 5. Coordinator State
         try:
             coord_srv = self.bus.get("org.anion.v1.Coordinator")
@@ -312,7 +311,7 @@ Respond with ONLY the category name (command, query, or hybrid)."""
                 if "command" in ans: return "command"
                 if "hybrid" in ans: return "hybrid"
                 return "query"
-        
+
         # Fallback heuristic
         lq = message.lower()
         if any(kw in lq for kw in ("create", "open", "run", "delete", "move", "start", "stop")):
@@ -496,7 +495,7 @@ Respond with ONLY the category name (command, query, or hybrid)."""
         GLib.idle_add(self.MessageReceived, result_str)
         return result_str
 
-    def _finalize_response(self, payload: Dict, msg_id: str, start_time: float) -> None:
+    def _finalize_response(self, payload: dict, msg_id: str, start_time: float) -> None:
         """Phase F: Common response finalization — history, logging, timing."""
         latency_ms = int((time.time() - start_time) * 1000)
         with self.lock:
@@ -511,7 +510,7 @@ Respond with ONLY the category name (command, query, or hybrid)."""
             })
         self._interruption_timer.on_assistant_interaction()
 
-    def _build_continuity_context(self) -> Optional[Dict[str, Any]]:
+    def _build_continuity_context(self) -> dict[str, Any] | None:
         """Phase F: Build continuity context from D-Bus or local continuity engine."""
         try:
             mem_srv = self.bus.get("org.anion.v1.Memory")
@@ -604,10 +603,10 @@ Respond with ONLY the category name (command, query, or hybrid)."""
 
     # Phase A: Helper methods for building context/memory dicts
 
-    def _build_context_dict(self) -> Dict[str, Any]:
+    def _build_context_dict(self) -> dict[str, Any]:
         """Build context dict from D-Bus services and local Desktop State."""
-        ctx: Dict[str, Any] = {}
-        
+        ctx: dict[str, Any] = {}
+
         # Phase G: Inject real-time desktop state
         if hasattr(self, '_wm'):
             ctx["desktop"] = self._wm.get_context_dict()
@@ -631,9 +630,9 @@ Respond with ONLY the category name (command, query, or hybrid)."""
             pass
         return ctx
 
-    def _build_memory_dict(self, message: str) -> Dict[str, Any]:
+    def _build_memory_dict(self, message: str) -> dict[str, Any]:
         """Build memory dict from D-Bus services."""
-        mem: Dict[str, Any] = {}
+        mem: dict[str, Any] = {}
         try:
             mem_srv = self.bus.get("org.anion.v1.Memory")
             facts_json = mem_srv.GetRelevantFacts(message, 5)
@@ -668,7 +667,7 @@ def main():
     service = AnionAssistantService(bus)
     bus.publish("org.anion.v1.Assistant", service)
     logger.info("D-Bus service org.anion.v1.Assistant started.")
-    
+
     # Emit observability event
     try:
         from anion_ct import EventLogger
@@ -676,7 +675,7 @@ def main():
         el.log_event("system", "assistant.chat_opened", {})
     except Exception:
         pass
-    
+
     loop = GLib.MainLoop()
     try:
         loop.run()

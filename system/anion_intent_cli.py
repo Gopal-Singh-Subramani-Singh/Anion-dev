@@ -2,8 +2,9 @@
 import json
 import sys
 import time
+
 from pydbus import SessionBus
-from gi.repository import GLib
+
 
 def main():
     if len(sys.argv) < 2:
@@ -12,7 +13,7 @@ def main():
 
     query = " ".join(sys.argv[1:])
     bus = SessionBus()
-    
+
     try:
         intent_srv = bus.get("org.anion.v1.Intent")
     except Exception as e:
@@ -49,7 +50,7 @@ def main():
         if json.loads(status_json).get("status") != "APPROVED":
             print("Failed to approve plan.")
             sys.exit(1)
-        
+
     print("🚀 Executing...")
     if not intent_srv.ExecutePlan(plan_id):
         # Might already be executing?
@@ -80,7 +81,7 @@ def main():
         elif status == "CANCELLED":
             print("\n⚠️ Execution cancelled.")
             break
-        
+
         time.sleep(0.5)
 
 def tool_summary(step):

@@ -10,8 +10,6 @@ Generates high-signal triage suggestions for the assistant:
 """
 
 import logging
-import os
-from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("anion-triage-suggestions")
 
@@ -22,7 +20,7 @@ class TriageSuggestionEngine:
     def __init__(self, event_logger=None):
         self._event_logger = event_logger
 
-    def generate_triage_suggestions(self, context: Dict, memory: Dict) -> List[Dict]:
+    def generate_triage_suggestions(self, context: dict, memory: dict) -> list[dict]:
         """Generate Phase K triage suggestions based on context."""
         suggestions = []
 
@@ -65,7 +63,7 @@ class TriageSuggestionEngine:
 
         return suggestions
 
-    def get_ambient_triage_status(self, context: Dict) -> Optional[str]:
+    def get_ambient_triage_status(self, context: dict) -> str | None:
         """Get a compact status for the ambient bar."""
         triage_data = context.get("triage", {})
         total = (

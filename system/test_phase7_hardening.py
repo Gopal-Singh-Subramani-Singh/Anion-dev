@@ -9,7 +9,6 @@ Tests: ~60 assertions covering all subsystems.
 
 import datetime as dt
 import json
-import math
 import os
 import sqlite3
 import sys
@@ -19,29 +18,21 @@ import time
 # Ensure local imports work
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from anion_ct import EventLogger
 from anion_behavior import (
+    ADAPTATION_MIN_FREQUENCY,
+    FOCUS_STATES,
+    MAX_PATTERNS,
+    MAX_RELEASE_PER_CYCLE,
+    MAX_SUPPRESSED_QUEUE,
+    STALE_ITEM_TIMEOUT_SEC,
     BehaviorEngine,
     FocusDetector,
     FocusSignals,
     InterruptionController,
     ProceduralAdapter,
     UserModelEngine,
-    FOCUS_STATES,
-    THRESHOLDS,
-    PRIORITY_CRITICAL,
-    PRIORITY_HIGH,
-    PRIORITY_MEDIUM,
-    PRIORITY_LOW,
-    INTERRUPTION_POLICY,
-    SUGGESTION_PRIORITY,
-    MAX_SUPPRESSED_QUEUE,
-    MAX_RELEASE_PER_CYCLE,
-    STALE_ITEM_TIMEOUT_SEC,
-    ADAPTATION_MIN_FREQUENCY,
-    ADAPTATION_MIN_CONFIDENCE,
-    MAX_PATTERNS,
 )
+from anion_ct import EventLogger
 
 # ── Test infrastructure ──
 

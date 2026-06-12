@@ -10,7 +10,7 @@ Provides time-travel capabilities to the assistant:
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-recovery")
 
@@ -21,7 +21,7 @@ class RecoveryAssistant:
     def __init__(self, time_travel_engine=None):
         self._time_travel = time_travel_engine
 
-    def handle_snapshot_query(self, context: Dict, memory: Dict) -> Dict[str, Any]:
+    def handle_snapshot_query(self, context: dict, memory: dict) -> dict[str, Any]:
         """Handle 'what snapshots do I have' style queries."""
         if not self._time_travel:
             return {
@@ -67,7 +67,7 @@ class RecoveryAssistant:
         }
 
     def build_snapshot_plan(self, scope_type: str, scope_id: str,
-                            label: str = "") -> Dict[str, Any]:
+                            label: str = "") -> dict[str, Any]:
         """Build a snapshot plan for user approval."""
         return {
             "intent": f"Create {scope_type} snapshot",
@@ -88,7 +88,7 @@ class RecoveryAssistant:
             "reversible": True,
         }
 
-    def build_restore_plan(self, snapshot_id: str) -> Optional[Dict[str, Any]]:
+    def build_restore_plan(self, snapshot_id: str) -> dict[str, Any] | None:
         """Build a restore plan with diff preview."""
         if not self._time_travel:
             return None
@@ -130,7 +130,7 @@ class RecoveryAssistant:
             "reversible": True,
         }
 
-    def get_ambient_snapshot_status(self) -> Optional[str]:
+    def get_ambient_snapshot_status(self) -> str | None:
         """Get compact snapshot status for ambient bar."""
         if not self._time_travel:
             return None

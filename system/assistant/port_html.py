@@ -1,9 +1,9 @@
-import re
-import os
 import json
+import os
+import re
 
 html_path = "/home/aniondev/Downloads/Animated Neon Brain Canvas.html"
-with open(html_path, "r") as f:
+with open(html_path) as f:
     content = f.read()
 
 style_match = re.search(r'<style>(.*?)</style>', content, re.DOTALL)

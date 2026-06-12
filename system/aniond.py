@@ -8,12 +8,16 @@ import socket
 import sys
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any
+
 import anion_fs as fs
+
 # Import your context engine
 from anion_ct import EventLogger
+
 # Import planner layer (Phase 3)
-from anion_planner import intent_v1_plan, decompose_goal, plan_to_dict
+from anion_planner import decompose_goal, intent_v1_plan, plan_to_dict
+
 try:
     # file feed (watchdog-based)
     from anion_ct import start_file_watcher
@@ -42,13 +46,11 @@ except ImportError:
 try:
     from anion_continuity import ContinuityEngine
     from assistant.retrieval import MemoryRetrieval
-    from assistant.gateway import LocalGateway
     HAS_CONTINUITY = True
 except ImportError:
     HAS_CONTINUITY = False
     ContinuityEngine = None
     MemoryRetrieval = None
-    LocalGateway = None
 
 
 DEFAULT_SOCKET = os.path.expanduser("~/.anion/aniond.sock")
@@ -210,7 +212,7 @@ def load_policy_config(path: str = DEFAULT_POLICY_PATH) -> dict:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if not os.path.exists(path):
             return defaults
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             cfg = json.load(f)
         if not isinstance(cfg, dict):
             return defaults
@@ -221,7 +223,7 @@ def load_policy_config(path: str = DEFAULT_POLICY_PATH) -> dict:
     except Exception:
         return defaults
 
-def policy_check_cmd(cmd: str) -> Dict[str, Any]:
+def policy_check_cmd(cmd: str) -> dict[str, Any]:
     """
     Central policy function. Always returns:
       {allow, deny_reason, risk, confirm_required, reasons}
@@ -255,7 +257,7 @@ def policy_check_cmd(cmd: str) -> Dict[str, Any]:
         confirm_required = True
         reasons.append(reason)
 
-    def set_danger(reason: str, deny: Optional[str] = None, force_deny: bool = False):
+    def set_danger(reason: str, deny: str | None = None, force_deny: bool = False):
         nonlocal allow, deny_reason, risk, confirm_required
         risk = "DANGEROUS"
         confirm_required = True
@@ -422,7 +424,7 @@ def _context_pack_text(blocks: dict) -> str:
 
     return "\n".join(parts).strip()
 
-def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
+def handle_request(req: dict[str, Any], logger: EventLogger) -> dict[str, Any]:
     """
     Minimal RPC router.
     """
@@ -541,7 +543,7 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
 
             return {"ok": True, "data": {"text": text, "blocks": blocks}}
 
-        
+
         elif op == "log_event":
             # Option A:
             # - source must stay in {'app','terminal','ai','system'}
@@ -585,7 +587,7 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
                 if (r.get("summary") or "").strip()
             )
             return {"ok": True, "data": {"items": items, "summary": stitched}}
-            
+
         elif op == "events_tail":
             # payload: {n, source?, contains?, include_telemetry?}
             n = int(payload.get("n", 20) or 20)
@@ -819,7 +821,7 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             path = payload.get("path")
             if not path:
                 return {"ok": False, "error": "files_snapshot requests require 'path'"}
-            
+
             try:
                 res = create_snapshot(path)
                 return res
@@ -833,10 +835,10 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             op_path = payload.get("old_path")
             np_path = payload.get("new_path")
             model = payload.get("model") or "llama3.2:3b"
-            
+
             if not op_path or not np_path:
                 return {"ok": False, "error": "files_diff requests require 'old_path' and 'new_path'"}
-                
+
             try:
                 res = semantic_diff(old_path=op_path, new_path=np_path, model=model)
                 return res
@@ -848,7 +850,7 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             # payload: {"model": "...", "max_files": N}
             model = payload.get("model") or "llama3.2:3b"
             max_files = int(payload.get("max_files") or 50)
-            
+
             try:
                 updated = logger.backfill_file_summaries(model=model, max_files=max_files)
                 return {"ok": True, "data": {"updated": updated}}
@@ -860,13 +862,13 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             if not _continuity_engine:
                 return {"ok": False, "error": "ContinuityEngine not available"}
             return {"ok": True, "data": _continuity_engine.get_memory_summary()}
-            
+
         elif op == "continuity_list":
             if not _continuity_engine:
                 return {"ok": False, "error": "ContinuityEngine not available"}
             limit = int(payload.get("limit", 50))
             return {"ok": True, "data": {"items": _continuity_engine.list_memory_items(limit)}}
-            
+
         elif op == "continuity_delete":
             if not _continuity_engine:
                 return {"ok": False, "error": "ContinuityEngine not available"}
@@ -875,7 +877,7 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
                 return {"ok": False, "error": "Missing item_id"}
             deleted = _continuity_engine.delete_memory_item(item_id)
             return {"ok": True, "data": {"deleted": deleted}}
-            
+
         elif op == "continuity_reset":
             if not _continuity_engine:
                 return {"ok": False, "error": "ContinuityEngine not available"}
@@ -887,7 +889,7 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
             # payload: {"last_n": int, "model": str}
             last_n = payload.get("last_n", 50)
             model = payload.get("model", "qwen2.5-coder:3b")
-            
+
             try:
                 summary = logger.run_summarizer(last_n=last_n, model=model)
                 return {"ok": True, "data": {"summary": summary}}
@@ -940,7 +942,7 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
         elif op == "time_travel_snapshot":
             if _time_travel_engine is None:
                 return {"ok": False, "error": "Time travel engine not available"}
-            
+
             # Extract scope fields from payload
             scope_type = payload.get("scope_type", "workspace")
             paths = payload.get("paths", [])
@@ -959,7 +961,7 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
         elif op == "time_travel_list":
             if _time_travel_engine is None:
                 return {"ok": False, "error": "Time travel engine not available"}
-            
+
             # The UI asks for limits and filters but list_snapshots takes a scope dict
             snaps = _time_travel_engine.list_snapshots(scope=None)
             limit = int(payload.get("limit") or 0)
@@ -970,11 +972,11 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
         elif op == "time_travel_restore":
             if _time_travel_engine is None:
                 return {"ok": False, "error": "Time travel engine not available"}
-            
+
             snap_id = payload.get("snapshot_id")
             if not snap_id:
                 return {"ok": False, "error": "snapshot_id required"}
-            
+
             res = _time_travel_engine.restore_snapshot(snap_id)
             return {"ok": res.get("ok", False), "data": res}
 
@@ -1050,10 +1052,10 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
                         meta = json.loads(r["metadata"]) if r["metadata"] else {}
                     except Exception:
                         pass
-                    
+
                     type_str = meta.get("type") or meta.get("kind") or r["event"]
                     msg_str = meta.get("message") or meta.get("title") or r["event"]
-                    
+
                     rows.append({
                         "type": type_str,
                         "message": msg_str,
@@ -1299,28 +1301,28 @@ def handle_request(req: Dict[str, Any], logger: EventLogger) -> Dict[str, Any]:
                     except Exception:
                         pass
                     intent_data = meta.get("intent") or {}
-                    
+
                     steps = intent_data.get("steps") or []
                     # If an intent has no steps, it's usually just a conversational fallback, not a pending OS plan
                     if not steps:
                         continue
-                    
+
                     plan_event_id = str(r["id"])
-                    
+
                     # Check if this plan was already approved/rejected
                     cur.execute(
-                        "SELECT event FROM events WHERE source='ai' AND event IN ('plan_approved', 'plan_rejected') AND metadata LIKE ?", 
+                        "SELECT event FROM events WHERE source='ai' AND event IN ('plan_approved', 'plan_rejected') AND metadata LIKE ?",
                         (f'%"{plan_event_id}"%',)
                     )
                     action_row = cur.fetchone()
-                    
+
                     if action_row:
                         status = "APPROVED" if action_row["event"] == "plan_approved" else "REJECTED"
                         approved = (action_row["event"] == "plan_approved")
                     else:
                         status = str(intent_data.get("status") or "CREATED")
                         approved = bool(intent_data.get("approved"))
-                    
+
                     rows.append({
                         "id": plan_event_id,
                         "plan_id": plan_event_id,
@@ -1417,7 +1419,7 @@ class UnixSocketServer:
             while True:
                 try:
                     chunk = conn.recv(65536)
-                except socket.timeout:
+                except TimeoutError:
                     break
                 if not chunk:
                     break
@@ -1480,13 +1482,12 @@ def main() -> None:
     global _continuity_engine
     if HAS_CONTINUITY:
         try:
-            gateway = LocalGateway()
-            retrieval = MemoryRetrieval(gateway=gateway)
+            retrieval = MemoryRetrieval()
             _continuity_engine = ContinuityEngine(
                 event_logger=logger,
                 retrieval=retrieval,
                 awareness=None, # will be set if awareness exists
-                gateway=gateway,
+                gateway=None,
             )
             logger.log_event("system", "continuity_engine_init", {"status": "ok"})
         except Exception as e:
@@ -1500,15 +1501,15 @@ def main() -> None:
             def _on_session_reset(reason: str):
                 if _continuity_engine:
                     _continuity_engine.on_session_end(reason)
-            
+
             _awareness_engine = AwarenessEngine(
                 event_logger=logger,
                 on_session_reset=_on_session_reset
             )
-            
+
             if _continuity_engine:
                 _continuity_engine._awareness = _awareness_engine
-                
+
             _awareness_engine.start()
             logger.log_event("system", "awareness_engine_init", {"status": "ok"})
         except Exception as e:
@@ -1518,9 +1519,9 @@ def main() -> None:
     # Phase K: Initialize Triage engines
     global _triage_engine, _dedup_engine, _trash_mgr, _resource_monitor, _time_travel_engine
     try:
-        from anion_triage import TriageEngine, DeduplicationEngine, TrashManager
         from anion_resource_control import ResourceMonitor
         from anion_time_travel import TimeTravelEngine
+        from anion_triage import DeduplicationEngine, TrashManager, TriageEngine
         _triage_engine = TriageEngine(logger)
         _trash_mgr = TrashManager(logger)
         _dedup_engine = DeduplicationEngine(logger)
@@ -1534,6 +1535,25 @@ def main() -> None:
         _trash_mgr = None
         _resource_monitor = None
         _time_travel_engine = None
+
+    # Phase: Job Runner
+    try:
+        from anion_job_runner import get_job_runner
+        runner = get_job_runner()
+        
+        # Register a simple test automation
+        def test_automation():
+            logger.log_event("system", "job_runner", {"info": "Scheduled test automation ran successfully"})
+            
+        runner.register("test_automation_func", test_automation)
+        # Schedule it to run every 60 seconds (only if not already created)
+        if not any(j.id == "test-job-001" for j in runner.list_jobs()):
+            runner.schedule("test-job-001", "test_automation_func", interval_s=60, enabled=True)
+            
+        runner.start(tick=1.0)
+        logger.log_event("system", "job_runner_init", {"status": "ok"})
+    except Exception as e:
+        logger.log_event("system", "job_runner_init", {"status": "failed", "error": str(e)})
 
     # Optional: enable file feed (watchdog) so CT indexes files continuously
     if os.environ.get("ANION_FILE_FEED", "0") == "1":

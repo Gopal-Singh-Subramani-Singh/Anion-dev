@@ -5,16 +5,19 @@ Anion OS – Tkinter UI (no extra deps)
 - Talks to your existing EventLogger in anion_ct.py
 - Non-blocking: long calls run in threads; UI updates via .after()
 """
-import os, sys, json, threading, queue, time, traceback, re
+import json
+import os
+import queue
+import re
+import sys
+import threading
 import tkinter as tk
-import os, sys, json, threading, queue, time, traceback
-import tkinter as tk
-from tkinter import ttk, messagebox
+import traceback
+from tkinter import messagebox, ttk
+
 OLLAMA_EMBED_ENDPOINT = "http://127.0.0.1:11434/api/embeddings"
 DEFAULT_SUMM_MODEL = "qwen2.5-coder:3b" # Or keep "llama3.2:3b"
-DEFAULT_EMBED_MODEL = "nomic-embed-text" 
-import os
-import sys
+DEFAULT_EMBED_MODEL = "nomic-embed-text"
 import site
 
 # Define the script's directory first
@@ -31,7 +34,7 @@ if script_dir not in sys.path:
 if sys.prefix == sys.base_prefix:
     # We are NOT in a venv. We need to find and activate it.
     venv_dir = os.path.join(script_dir, '.venv')
-    
+
     # Build the path to site-packages
     py_version = f"python{sys.version_info.major}.{sys.version_info.minor}"
     site_packages = os.path.join(venv_dir, 'lib', py_version, 'site-packages')
@@ -86,7 +89,7 @@ def _run_ollama_pull(model_name: str):
     """Run 'ollama pull' in a non-blocking thread."""
     def _puller():
         if not shutil.which("ollama"):
-            print(f"Cannot auto-pull: 'ollama' command not found.")
+            print("Cannot auto-pull: 'ollama' command not found.")
             return
         try:
             print(f"[UI] Auto-pulling model: ollama pull {model_name}")
@@ -99,7 +102,7 @@ def _run_ollama_pull(model_name: str):
             print(f"[UI] Auto-pull complete: {model_name}")
         except Exception as e:
             print(f"[UI] Auto-pull failed for {model_name}: {e}")
-            
+
     # Run this in a daemon thread so it doesn't block the app
     threading.Thread(target=_puller, daemon=True).start()
 
@@ -121,17 +124,17 @@ class AnionUI(ttk.Frame):
         """Displays a custom, scrollable popup window with smart formatting."""
         popup = tk.Toplevel(self.master)
         popup.title(title)
-        
+
         # Make modal
         popup.transient(self.master)
         popup.grab_set()
-        
+
         # --- Content ---
         txt_frame = ttk.Frame(popup)
         txt = tk.Text(txt_frame, wrap="word", height=20, width=70, relief="flat", font=("TkDefaultFont", 10))
         vsb = ttk.Scrollbar(txt_frame, orient="vertical", command=txt.yview)
         txt.configure(yscrollcommand=vsb.set)
-        
+
         txt.pack(side="left", fill="both", expand=True, padx=(5,0), pady=5)
         vsb.pack(side="right", fill="y", padx=(0,5), pady=5)
         txt_frame.pack(fill="both", expand=True)
@@ -143,16 +146,16 @@ class AnionUI(ttk.Frame):
             content_str += f"Action ID: {content.get('id')}\n"
             content_str += f"Command:   {content.get('command')}\n"
             content_str += f"CWD:       {content.get('cwd')}\n\n"
-            
+
             if content.get('dry_run') == True:
                 content_str += "Status: Dry Run (command not executed)."
             elif 'exit_code' in content:
-                content_str += f"Status: Executed\n"
+                content_str += "Status: Executed\n"
                 content_str += f"Exit Code: {content.get('exit_code')}\n\n"
-                
+
                 stdout = (content.get('stdout') or "").strip()
                 stderr = (content.get('stderr') or "").strip()
-                
+
                 if stdout:
                     content_str += "--- Output (stdout) ---\n"
                     content_str += stdout + "\n"
@@ -162,7 +165,7 @@ class AnionUI(ttk.Frame):
             else:
                 # Fallback for an unknown dictionary format
                 content_str = json.dumps(content, indent=2)
-                
+
         elif isinstance(content, dict) or isinstance(content, list):
             # Fallback for any other dictionaries
             content_str = json.dumps(content, indent=2)
@@ -170,14 +173,14 @@ class AnionUI(ttk.Frame):
             # This handles Summary, which is just a string
             content_str = str(content)
         # --- End Formatting ---
-            
+
         txt.insert("1.0", content_str)
-        
+
         # --- NEW: Special Formatting for Recent Context ---
         if title == "Recent Context":
             txt.configure(state="normal") # Unlock to apply tags
             txt.delete("1.0", "end") # Clear the raw text
-            
+
             # Define tags for colors
             txt.tag_configure("ts", foreground="#888888")
             txt.tag_configure("ai", foreground="#0088ff", font=("TkDefaultFont", 10, "bold"))
@@ -189,18 +192,18 @@ class AnionUI(ttk.Frame):
             for line in str(content).splitlines():
                 if not line.strip():
                     continue
-                
+
                 # Parse the log line: [timestamp] source: event (metadata)
                 ts_match = re.match(r"^(\[.*?\])\s+(\w+):(.*)", line)
                 if not ts_match:
                     txt.insert("end", line + "\n")
                     continue
-                
+
                 ts, source, rest = ts_match.groups()
-                
+
                 txt.insert("end", f"{ts} ", "ts")
                 txt.insert("end", f"{source: <9}", source) # Apply tag based on source
-                
+
                 # Event and Metadata
                 meta_parts = rest.split("(", 1)
                 if len(meta_parts) == 2 and meta_parts[1].endswith(")"):
@@ -210,7 +213,7 @@ class AnionUI(ttk.Frame):
                     txt.insert("end", f"    {meta}\n", "meta")
                 else:
                     txt.insert("end", f" {rest.strip()}\n")
-            
+
         # --- END NEW LOGIC ---
 
         txt.configure(state="disabled") # Make read-only
@@ -232,7 +235,7 @@ class AnionUI(ttk.Frame):
         x = master_x + (master_w - popup_w) // 2
         y = master_y + (master_h - popup_h) // 2
         popup.geometry(f"+{x}+{y}")
-        
+
         btn_close.focus_set()
         popup.wait_window()
     # ---- UI layout ----
@@ -684,7 +687,8 @@ class AnionUI(ttk.Frame):
         # only probe when we’re intending to use Ollama (not sentence-transformers)
         if model_name.startswith("st:"):
             return True
-        import urllib.request, json
+        import json
+        import urllib.request
         req = urllib.request.Request(OLLAMA_EMBED_ENDPOINT, method="POST",
                                      headers={"Content-Type": "application/json"},
                                      data=json.dumps({"model": model_name, "prompt": "ping"}).encode("utf-8"))

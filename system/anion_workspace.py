@@ -13,14 +13,13 @@ import os
 import sqlite3
 import subprocess
 import sys
-import time
 import threading
-from typing import Dict, List, Optional
+import time
 
 import gi
+
 gi.require_version('GLib', '2.0')
 from gi.repository import GLib
-
 from pydbus import SessionBus
 from pydbus.generic import signal
 
@@ -54,7 +53,7 @@ class WorkspaceEngine:
         self.graph = graph
         self._detect_cache_ts: float = 0
         self._detect_cache_ttl: float = 30.0  # seconds
-        
+
         # Config behavior
         self.switch_threshold = 2.0
         self.switch_cooldown_seconds = 300  # 5 minutes
@@ -99,8 +98,8 @@ class WorkspaceEngine:
 
     # ── CRUD ──
 
-    def create_workspace(self, name: str, seed_entities: List[Dict[str, str]] = None,
-                         origin: str = 'user') -> Dict:
+    def create_workspace(self, name: str, seed_entities: list[dict[str, str]] = None,
+                         origin: str = 'user') -> dict:
         now = _iso_now()
         origin = origin if origin in ('user', 'auto') else 'user'
         with self.logger._lock:
@@ -134,13 +133,13 @@ class WorkspaceEngine:
         })
         return {"id": ws_id, "name": name, "created_at": now, "origin": origin, "entities": seed_entities or []}
 
-    def list_workspaces(self) -> List[Dict]:
+    def list_workspaces(self) -> list[dict]:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT * FROM workspaces WHERE status='active' ORDER BY last_active_ts DESC")
             return [dict(r) for r in cur.fetchall()]
 
-    def get_workspace(self, ws_id: int) -> Dict:
+    def get_workspace(self, ws_id: int) -> dict:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT * FROM workspaces WHERE id=?", (ws_id,))
@@ -152,7 +151,7 @@ class WorkspaceEngine:
             ws["entities"] = [dict(r) for r in cur.fetchall()]
             return ws
 
-    def get_active_workspace(self) -> Dict:
+    def get_active_workspace(self) -> dict:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT * FROM workspaces WHERE is_active=1 LIMIT 1")
@@ -225,16 +224,16 @@ class WorkspaceEngine:
             self.logger._conn.commit()
         return ok
 
-    def merge_workspaces(self, ws1: int, ws2: int) -> Dict:
+    def merge_workspaces(self, ws1: int, ws2: int) -> dict:
         """Merge ws2 into ws1."""
         now = _iso_now()
         with self.logger._lock:
             cur = self.logger._conn.cursor()
-            
+
             # Transfer all entities from ws2 -> ws1
             cur.execute("SELECT entity_id, entity_type, score, last_seen_ts FROM workspace_entities WHERE workspace_id=?", (ws2,))
             entities = cur.fetchall()
-            
+
             for row in entities:
                 eid, etype, score, ts = row
                 cur.execute(
@@ -244,16 +243,16 @@ class WorkspaceEngine:
                        score=score+?, last_seen_ts=?""",
                     (ws1, eid, etype, now, score, 'support_file', ts, score, ts)
                 )
-                
+
             # Transfer activity history
             cur.execute("UPDATE workspace_activity SET workspace_id=? WHERE workspace_id=?", (ws1, ws2))
-            
+
             # Archive ws2
             cur.execute("UPDATE workspaces SET status='archived', is_active=0, updated_at=? WHERE id=?", (now, ws2))
-            
+
             self._update_roles(cur, ws1)
             self.logger._conn.commit()
-        
+
         self.logger.log_event("system", "workspace.merged", {"target_id": ws1, "source_id": ws2})
         return self.get_workspace(ws1)
 
@@ -265,7 +264,7 @@ class WorkspaceEngine:
                         (ws_id, event_type, entity_id, now))
             self.logger._conn.commit()
 
-    def get_workspace_history(self, ws_id: int, limit: int = 50) -> List[Dict]:
+    def get_workspace_history(self, ws_id: int, limit: int = 50) -> list[dict]:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT event_type, entity_id, ts FROM workspace_activity WHERE workspace_id=? ORDER BY ts DESC LIMIT ?", (ws_id, limit))
@@ -286,7 +285,7 @@ class WorkspaceEngine:
         now = _iso_now()
         with self.logger._lock:
             cur = self.logger._conn.cursor()
-            
+
             # Check pinned state
             cur.execute("SELECT id FROM workspaces WHERE is_pinned=1 AND is_active=1")
             pinned = cur.fetchone()
@@ -311,12 +310,12 @@ class WorkspaceEngine:
                        (now, now, ws_id))
             ok = cur.rowcount > 0
             self.logger._conn.commit()
-            
+
         if ok:
             self.logger.log_event("system", "workspace.activated", {"workspace_id": ws_id})
         return ok
 
-    def get_workspace_files(self, ws_id: int) -> List[str]:
+    def get_workspace_files(self, ws_id: int) -> list[str]:
         """Get file paths belonging to a workspace ordered by score."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -328,14 +327,14 @@ class WorkspaceEngine:
 
     # ── Resume ──
 
-    def preview_workspace(self, ws_id: int, max_files: int = 10) -> Dict:
+    def preview_workspace(self, ws_id: int, max_files: int = 10) -> dict:
         """Dry-run of resume."""
         files = self.get_workspace_files(ws_id)
         existing = [f for f in files if os.path.isfile(f)][:max_files]
         summary = f"Ready to open {len(existing)} primary files."
         return {"workspace_id": ws_id, "files": existing, "summary": summary}
 
-    def resume_workspace(self, ws_id: int, max_files: int = 10) -> Dict:
+    def resume_workspace(self, ws_id: int, max_files: int = 10) -> dict:
         """Resume a workspace by opening its top files."""
         self.activate_workspace(ws_id, force=True)
 
@@ -364,10 +363,10 @@ class WorkspaceEngine:
     # ── Auto-naming ──
 
     @staticmethod
-    def auto_name(entity_ids: List[str]) -> str:
+    def auto_name(entity_ids: list[str]) -> str:
         """Generate a workspace name from entity ids (primarily file paths)."""
-        name_counts: Dict[str, int] = collections.Counter()
-        ext_counts: Dict[str, int] = collections.Counter()
+        name_counts: dict[str, int] = collections.Counter()
+        ext_counts: dict[str, int] = collections.Counter()
 
         for eid in entity_ids:
             if "/" in eid or "." in eid:
@@ -405,7 +404,7 @@ class WorkspaceEngine:
 
     # ── Workspace Detection & Scoring (Clustering) ──
 
-    def detect_workspaces(self, hours: int = 24, min_weight: float = 1.0, min_cluster_size: int = 2) -> List[Dict]:
+    def detect_workspaces(self, hours: int = 24, min_weight: float = 1.0, min_cluster_size: int = 2) -> list[dict]:
         """Detect workspace clusters, score active status, prune inactive workspaces.
         
         Phase 1 Hardening:
@@ -547,21 +546,21 @@ class WorkspaceEngine:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT id, active_score FROM workspaces WHERE status='active' AND is_pinned=0 ORDER BY active_score DESC LIMIT 1")
             top = cur.fetchone()
-            
+
             cur.execute("SELECT id, active_score FROM workspaces WHERE is_active=1")
             curr = cur.fetchone()
-            
+
             if top:
                 top_ws_id, top_score = top
                 curr_score = curr[1] if curr else 0.0
                 curr_id = curr[0] if curr else 0
-                
+
                 if top_ws_id != curr_id:
                     if top_score > curr_score + self.switch_threshold:
                         # Attempt to activate via logic wrapper (which checks cooldown)
                         self.activate_workspace(top_ws_id, force=False)
 
-    def _get_overlapping_workspace(self, seed_entities: List[Dict], threshold: float = 0.5) -> int:
+    def _get_overlapping_workspace(self, seed_entities: list[dict], threshold: float = 0.5) -> int:
         if not seed_entities:
             return 0
         new_ids = {e["entity_id"] for e in seed_entities}
@@ -578,7 +577,7 @@ class WorkspaceEngine:
 
     # ── Phase 1 Hardening: Undo Safety ──
 
-    def revert_auto_workspace(self, ws_id: int) -> Dict:
+    def revert_auto_workspace(self, ws_id: int) -> dict:
         """
         Revert (fully delete) an auto-created workspace.
         Only works on workspaces with origin='auto'.
@@ -629,7 +628,7 @@ class WorkspaceEngine:
 
     # ── Phase 9: Enhanced Remote Workspace Methods ──
 
-    def list_remote_workspaces(self) -> List[Dict]:
+    def list_remote_workspaces(self) -> list[dict]:
         """List workspaces from trusted remote devices via sync_state.
         Includes device metadata: role, last_seen, last_active_ts.
         """
@@ -674,7 +673,7 @@ class WorkspaceEngine:
                     continue
             return results
 
-    def get_remote_workspace(self, device_id: str, workspace_id: int) -> Dict:
+    def get_remote_workspace(self, device_id: str, workspace_id: int) -> dict:
         """Get specific remote workspace info with device metadata."""
         remotes = self.list_remote_workspaces()
         for ws in remotes:
@@ -682,7 +681,7 @@ class WorkspaceEngine:
                 return ws
         return {}
 
-    def resume_remote_workspace(self, device_id: str, workspace_id: int, max_files: int = 10) -> Dict:
+    def resume_remote_workspace(self, device_id: str, workspace_id: int, max_files: int = 10) -> dict:
         """Resume a remote workspace with structured summary.
         Returns: files_available, files_missing, total_files, unresolved reasons.
         """
@@ -767,7 +766,7 @@ class WorkspaceEngine:
 
     # ── Phase 9: Workspace Identity Stability ──
 
-    def workspace_exists_locally(self, name: str, entity_ids: List[str] = None) -> int:
+    def workspace_exists_locally(self, name: str, entity_ids: list[str] = None) -> int:
         """Check if a workspace with the same name or overlapping entities already exists.
         Returns workspace ID if found, 0 otherwise.
         """
@@ -901,7 +900,7 @@ class AnionWorkspaceService:
         result = self.engine.resume_workspace(workspace_id)
         GLib.idle_add(self.WorkspaceActivated, workspace_id)
         return json.dumps(result)
-        
+
     def PinWorkspace(self, workspace_id: int) -> bool:
         ok = self.engine.pin_workspace(workspace_id)
         if ok:
@@ -918,7 +917,7 @@ class AnionWorkspaceService:
 
     def PreviewWorkspace(self, workspace_id: int) -> str:
         return json.dumps(self.engine.preview_workspace(workspace_id))
-        
+
     def GetWorkspaceHistory(self, workspace_id: int, limit: int) -> str:
         return json.dumps(self.engine.get_workspace_history(workspace_id, limit))
 
@@ -983,7 +982,7 @@ def _detect_tick(engine: WorkspaceEngine) -> bool:
     t.start()
     t.join(timeout=engine.DETECTION_TIMEOUT_SEC + 2)  # Allow extra margin
     if t.is_alive():
-        print(f"[anion-workspace] Detection thread exceeded timeout, will be cleaned up.")
+        print("[anion-workspace] Detection thread exceeded timeout, will be cleaned up.")
     return True
 
 

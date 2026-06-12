@@ -7,11 +7,10 @@ Re-uses the TTLLRUCache already in anion_ollama.py for consistency.
 """
 
 import hashlib
-import json
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Dict, Optional
+from typing import Any
 
 
 class AssistantCache:
@@ -41,7 +40,7 @@ class AssistantCache:
         self._hits = 0
         self._misses = 0
 
-    def get(self, user_input: str, mode: str, context_fingerprint: str = "") -> Optional[str]:
+    def get(self, user_input: str, mode: str, context_fingerprint: str = "") -> str | None:
         """Get cached response or None if missing/expired/uncacheable."""
         if mode in self.UNCACHEABLE_MODES:
             return None
@@ -89,7 +88,7 @@ class AssistantCache:
         with self._lock:
             self._cache.clear()
 
-    def stats(self) -> Dict[str, Any]:
+    def stats(self) -> dict[str, Any]:
         """Return cache statistics."""
         return {
             "size": len(self._cache),
@@ -118,4 +117,4 @@ class AssistantCache:
         if recent_files:
             parts.extend(sorted(recent_files[:5]))
         raw = "|".join(parts)
-        return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
+        return hashlib.md5(raw.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]

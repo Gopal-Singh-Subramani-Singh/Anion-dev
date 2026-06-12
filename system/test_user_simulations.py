@@ -19,17 +19,16 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from assistant.session_metrics import SessionMetrics, FIRST_IMPRESSION_WINDOW_SEC
-from assistant.wow_engine import WowEngine, WowMoment
-from assistant.trust_guard import TrustGuard, TrustVerdict
-from assistant.suggestions_v2 import SuggestionEngineV2, BANNED_LABELS
-from assistant.policy import BehaviorPolicyEngine
+from assistant.anticipation import AnticipationEngine
 from assistant.feedback import FeedbackEngine
 from assistant.first_experience import FirstExperienceEngine
-from assistant.anticipation import AnticipationEngine
 from assistant.insights import InsightEngine
 from assistant.nudges import NudgeEngine
-
+from assistant.policy import BehaviorPolicyEngine
+from assistant.session_metrics import SessionMetrics
+from assistant.suggestions_v2 import BANNED_LABELS, SuggestionEngineV2
+from assistant.trust_guard import TrustGuard
+from assistant.wow_engine import WowEngine
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Persona 1: The Hacker / Power Dev

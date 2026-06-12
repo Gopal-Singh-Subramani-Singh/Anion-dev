@@ -14,15 +14,14 @@ No speculation beyond evidence. No robotic data dumps.
 """
 
 import logging
-from typing import Optional
 
 logger = logging.getLogger("anion-response-composer")
 
 
 def compose_grounded_response(
     observation: str,
-    interpretation: Optional[str] = None,
-    offer: Optional[str] = None,
+    interpretation: str | None = None,
+    offer: str | None = None,
 ) -> str:
     """Compose a grounded response in Anion's voice.
 
@@ -105,7 +104,7 @@ def compose_fallback_response(topic: str) -> str:
 def compose_insight_text(
     pattern: str,
     evidence: str,
-    suggestion: Optional[str] = None,
+    suggestion: str | None = None,
 ) -> str:
     """Compose an insight message from synthesized signals.
 

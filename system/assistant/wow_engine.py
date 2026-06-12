@@ -25,7 +25,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-wow-engine")
 
@@ -37,7 +37,7 @@ class WowMoment:
     text: str               # user-facing text
     confidence: float       # 0.0-1.0
     surprise_factor: float  # 0.0-1.0, how unexpected this would feel to the user
-    signals: List[str] = field(default_factory=list)  # contributing signals
+    signals: list[str] = field(default_factory=list)  # contributing signals
     grounding: str = ""     # evidence summary
     timestamp: float = 0.0
 
@@ -46,7 +46,7 @@ class WowMoment:
         """Combined score: confidence × surprise weight."""
         return self.confidence * 0.5 + self.surprise_factor * 0.5
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "kind": self.kind,
             "text": self.text,
@@ -87,8 +87,8 @@ class WowEngine:
     def __init__(self):
         self._session_start: float = 0.0
         self._wow_delivered: bool = False
-        self._wow_moment: Optional[WowMoment] = None
-        self._candidates: List[WowMoment] = []
+        self._wow_moment: WowMoment | None = None
+        self._candidates: list[WowMoment] = []
         self._forced: bool = False
 
     def on_session_start(self):
@@ -104,17 +104,17 @@ class WowEngine:
         return self._wow_delivered
 
     @property
-    def moment(self) -> Optional[WowMoment]:
+    def moment(self) -> WowMoment | None:
         return self._wow_moment
 
     def evaluate(
         self,
-        context: Dict[str, Any],
-        memory: Dict[str, Any],
-        continuity: Optional[Dict[str, Any]] = None,
-        anticipation: Optional[Dict[str, Any]] = None,
+        context: dict[str, Any],
+        memory: dict[str, Any],
+        continuity: dict[str, Any] | None = None,
+        anticipation: dict[str, Any] | None = None,
         insight: Any = None,
-    ) -> Optional[WowMoment]:
+    ) -> WowMoment | None:
         """Evaluate for wow moment opportunities.
 
         Called periodically. Returns a WowMoment if one should be surfaced.
@@ -152,7 +152,7 @@ class WowEngine:
 
         return None
 
-    def force_best_available(self) -> Optional[WowMoment]:
+    def force_best_available(self) -> WowMoment | None:
         """Force the best available wow moment regardless of timing."""
         if self._wow_delivered:
             return None
@@ -178,10 +178,10 @@ class WowEngine:
 
     def _from_anticipation(
         self,
-        context: Dict,
-        memory: Dict,
-        anticipation: Optional[Dict],
-    ) -> List[WowMoment]:
+        context: dict,
+        memory: dict,
+        anticipation: dict | None,
+    ) -> list[WowMoment]:
         """Perfect prediction: anticipation engine predicted correctly."""
         if not anticipation:
             return []
@@ -209,10 +209,10 @@ class WowEngine:
 
     def _from_memory_continuity(
         self,
-        context: Dict,
-        memory: Dict,
-        continuity: Optional[Dict],
-    ) -> List[WowMoment]:
+        context: dict,
+        memory: dict,
+        continuity: dict | None,
+    ) -> list[WowMoment]:
         """Cross-session memory: remembering specific details from past sessions."""
         results = []
         cont = continuity or {}
@@ -267,10 +267,10 @@ class WowEngine:
 
     def _from_environmental(
         self,
-        context: Dict,
-        memory: Dict,
-        continuity: Optional[Dict],
-    ) -> List[WowMoment]:
+        context: dict,
+        memory: dict,
+        continuity: dict | None,
+    ) -> list[WowMoment]:
         """Environmental awareness: detecting system-level patterns."""
         results = []
 
@@ -286,7 +286,7 @@ class WowEngine:
             # Derive counts if needed
             if not file_counts:
                 recent = context.get("recent_files", [])
-                counts: Dict[str, int] = {}
+                counts: dict[str, int] = {}
                 for f in recent:
                     path = f.get("path", f) if isinstance(f, dict) else str(f)
                     if path:
@@ -324,10 +324,10 @@ class WowEngine:
 
     def _from_pattern_recognition(
         self,
-        context: Dict,
-        memory: Dict,
-        continuity: Optional[Dict],
-    ) -> List[WowMoment]:
+        context: dict,
+        memory: dict,
+        continuity: dict | None,
+    ) -> list[WowMoment]:
         """Cross-session pattern: detecting behavioral sequences."""
         results = []
 

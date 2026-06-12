@@ -1,7 +1,6 @@
+import os
 import subprocess
 import time
-import os
-import signal
 
 SERVICES = [
     "anion_intent.py",
@@ -28,14 +27,14 @@ def main():
     try:
         print("Services starting, waiting 5 seconds...")
         time.sleep(5)
-        
+
         print("--- Running UI Logic Tests ---")
         # Run the hardening tests we wrote
         subprocess.run([".venv/bin/pytest", "test_phase12_2_hardening.py"])
-        
+
         print("\n--- Triggering Suggestions for UI ---")
         subprocess.run([".venv/bin/python", "trigger_test_suggestions.py"])
-        
+
         print("\n--- Done. Services are running. You can now launch the UI. ---")
         # Keep services running for a bit or until interrupted
         time.sleep(10)

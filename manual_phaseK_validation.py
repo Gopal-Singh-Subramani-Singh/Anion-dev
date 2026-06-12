@@ -15,7 +15,6 @@ import os
 import shutil
 import sys
 import tempfile
-import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "system"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "system", "assistant"))
@@ -62,15 +61,17 @@ def section(title):
 
 section("Module Imports")
 try:
-    from anion_deep_context import DeepContextEngine, compress_deep_context
+    from anion_deep_context import DeepContextEngine
     check("anion_deep_context imports", True)
 except Exception as e:
     check("anion_deep_context imports", False, str(e))
 
 try:
     from anion_resource_control import (
-        ResourceMonitor, ResourcePolicyEngine, CgroupController,
-        ActivePolicyTracker, _is_protected
+        ActivePolicyTracker,
+        CgroupController,
+        ResourceMonitor,
+        _is_protected,
     )
     check("anion_resource_control imports", True)
 except Exception as e:
@@ -83,16 +84,13 @@ except Exception as e:
     check("anion_time_travel imports", False, str(e))
 
 try:
-    from assistant.triage_suggestions import TriageSuggestionEngine
-    from assistant.context_visibility import ContextVisibilityEngine
-    from assistant.resource_policy import ResourcePolicyAssistant
     from assistant.recovery_assistant import RecoveryAssistant
     check("assistant modules import", True)
 except Exception as e:
     check("assistant modules import", False, str(e))
 
 try:
-    from assistant.request_router import classify_request, RequestRouter, RequestClass
+    from assistant.request_router import RequestClass, RequestRouter, classify_request
     check("request_router Phase K classes", True)
     check("TRIAGE_INTENT class exists", hasattr(RequestClass, "TRIAGE_INTENT"))
     check("DEEP_CONTEXT_QUERY class exists", hasattr(RequestClass, "DEEP_CONTEXT_QUERY"))
@@ -231,7 +229,7 @@ try:
     check("Restore succeeded", restore.get("ok", False))
     check("Safety backup created", restore.get("backup_id") is not None)
 
-    with open(test_file, "r") as f:
+    with open(test_file) as f:
         content = f.read()
     check("Content restored correctly", content == "Phase K validation content")
 

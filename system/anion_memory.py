@@ -16,12 +16,11 @@ import json
 import os
 import sys
 from collections import Counter
-from typing import Dict, List, Optional
 
 import gi
+
 gi.require_version('GLib', '2.0')
 from gi.repository import GLib
-
 from pydbus import SessionBus
 from pydbus.generic import signal
 
@@ -60,7 +59,7 @@ class MemoryEngine:
     def __init__(self, logger: EventLogger):
         self.logger = logger
 
-    def list_facts(self, fact_type: Optional[str] = None, limit: int = 50) -> List[Dict]:
+    def list_facts(self, fact_type: str | None = None, limit: int = 50) -> list[dict]:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             if fact_type:
@@ -75,7 +74,7 @@ class MemoryEngine:
                 )
             return [dict(r) for r in cur.fetchall()]
 
-    def get_fact(self, fact_id: int) -> Dict:
+    def get_fact(self, fact_id: int) -> dict:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT * FROM memory_facts WHERE id=?", (fact_id,))
@@ -83,7 +82,7 @@ class MemoryEngine:
             return dict(row) if row else {}
 
     def create_fact(self, fact_type: str, key: str, value_json: str,
-                    confidence: float = 0.5, source: str = "system") -> Dict:
+                    confidence: float = 0.5, source: str = "system") -> dict:
         """Create or upsert a fact by key."""
         now = _iso_now()
         with self.logger._lock:
@@ -119,7 +118,7 @@ class MemoryEngine:
 
         return self.get_fact(fact_id)
 
-    def update_fact(self, fact_id: int, value_json: str, confidence: Optional[float] = None) -> bool:
+    def update_fact(self, fact_id: int, value_json: str, confidence: float | None = None) -> bool:
         now = _iso_now()
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -268,7 +267,7 @@ class MemoryEngine:
 
     # ── Relevance Search ──
 
-    def get_relevant_facts(self, context: str, limit: int = 10) -> List[Dict]:
+    def get_relevant_facts(self, context: str, limit: int = 10) -> list[dict]:
         """Find facts relevant to the given context keywords."""
         if not context or not context.strip():
             return self.list_facts(limit=limit)
@@ -303,7 +302,7 @@ class MemoryEngine:
 
     # ── Fact Derivation ──
 
-    def derive_facts(self) -> List[Dict]:
+    def derive_facts(self) -> list[dict]:
         """Derive structured facts from workspace history, intent logs, events.
         Returns list of newly created/updated facts."""
         derived = []
@@ -316,7 +315,7 @@ class MemoryEngine:
         derived.extend(self._derive_suggestion_response_patterns())
         return derived
 
-    def _derive_common_workspace_files(self) -> List[Dict]:
+    def _derive_common_workspace_files(self) -> list[dict]:
         results = []
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -344,7 +343,7 @@ class MemoryEngine:
                 results.append(fact)
         return results
 
-    def _derive_intent_patterns(self) -> List[Dict]:
+    def _derive_intent_patterns(self) -> list[dict]:
         results = []
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -389,7 +388,7 @@ class MemoryEngine:
 
         return results
 
-    def _derive_resume_behavior(self) -> List[Dict]:
+    def _derive_resume_behavior(self) -> list[dict]:
         results = []
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -416,7 +415,7 @@ class MemoryEngine:
 
     # ── Phase 8C: New Derivation Rules ──
 
-    def _derive_preferred_workspace_patterns(self) -> List[Dict]:
+    def _derive_preferred_workspace_patterns(self) -> list[dict]:
         """Derive workspace usage time patterns (e.g., user resumes in morning)."""
         results = []
         with self.logger._lock:
@@ -458,7 +457,7 @@ class MemoryEngine:
 
         return results
 
-    def _derive_frequent_file_groups(self) -> List[Dict]:
+    def _derive_frequent_file_groups(self) -> list[dict]:
         """Derive groups of files that appear together in workspaces."""
         results = []
         with self.logger._lock:
@@ -502,7 +501,7 @@ class MemoryEngine:
 
         return results
 
-    def _derive_suggestion_response_patterns(self) -> List[Dict]:
+    def _derive_suggestion_response_patterns(self) -> list[dict]:
         """Derive patterns from user suggestion accept/dismiss behavior."""
         results = []
         with self.logger._lock:
@@ -515,7 +514,7 @@ class MemoryEngine:
             rows = cur.fetchall()
 
         if rows:
-            type_stats: Dict[str, Dict[str, int]] = {}
+            type_stats: dict[str, dict[str, int]] = {}
             for r in rows:
                 stype = r["suggestion_type"]
                 action = r["action"]
@@ -555,7 +554,7 @@ class MemoryEngine:
 
     def merge_remote_fact(self, key: str, fact_type: str, remote_value_json: str,
                           remote_confidence: float, remote_usage_count: int,
-                          source: str = "sync") -> Dict:
+                          source: str = "sync") -> dict:
         """Merge a remotely-synced fact with local state.
         - If fact exists: max(usage_count), max(confidence), merge value_json keys
         - If fact doesn't exist: insert as new

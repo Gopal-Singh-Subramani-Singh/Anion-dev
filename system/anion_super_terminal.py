@@ -10,14 +10,14 @@ This module provides the intelligence layer that transforms the existing
 terminal into a Super Terminal without breaking shell capability.
 """
 
+import json
 import os
 import re
 import sys
-import json
-import time
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+import time
 from datetime import datetime
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -197,7 +197,7 @@ INTENT_PATTERNS = [
 ]
 
 
-def classify_intent(text: str) -> Tuple[str, Dict[str, str]]:
+def classify_intent(text: str) -> tuple[str, dict[str, str]]:
     """Classify user input into an intent type.
     Returns (intent_type, extracted_params).
     """
@@ -243,7 +243,7 @@ class TerminalContext:
                 pass
         return self._daemon_client
 
-    def get_active_thread(self) -> Optional[Dict]:
+    def get_active_thread(self) -> dict | None:
         """Get the currently active semantic thread."""
         try:
             from aniond_client import call
@@ -259,7 +259,7 @@ class TerminalContext:
             pass
         return None
 
-    def get_deep_context(self) -> Optional[Dict]:
+    def get_deep_context(self) -> dict | None:
         """Get deep context (AT-SPI / OCR visible content)."""
         try:
             from anion_deep_context import DeepContextEngine
@@ -275,7 +275,7 @@ class TerminalContext:
         """Get current workspace path."""
         return os.getcwd()
 
-    def get_recent_files(self, limit: int = 5) -> List[str]:
+    def get_recent_files(self, limit: int = 5) -> list[str]:
         """Get recently modified files in workspace."""
         ws = self.get_workspace()
         files = []
@@ -296,7 +296,7 @@ class TerminalContext:
         files.sort(reverse=True)
         return [f[1] for f in files[:limit]]
 
-    def get_last_error(self) -> Optional[str]:
+    def get_last_error(self) -> str | None:
         """Get the last command error from history."""
         try:
             from aniond_client import call
@@ -318,7 +318,7 @@ class TerminalContext:
             pass
         return None
 
-    def get_cross_device_state(self) -> Optional[Dict]:
+    def get_cross_device_state(self) -> dict | None:
         """Check if same thread is active on another device."""
         try:
             from aniond_client import call
@@ -329,7 +329,7 @@ class TerminalContext:
             pass
         return None
 
-    def build_full_context(self) -> Dict[str, Any]:
+    def build_full_context(self) -> dict[str, Any]:
         """Build full context snapshot for intent routing."""
         now = time.time()
         with self._lock:
@@ -409,7 +409,7 @@ class PredictiveSuggestions:
         self._suppressed = False
 
     def generate(self, last_cmd: str = "", last_rc: int = 0,
-                 last_stderr: str = "") -> List[Dict[str, str]]:
+                 last_stderr: str = "") -> list[dict[str, str]]:
         """Generate up to 2 high-confidence suggestions."""
         if self._suppressed:
             return []
@@ -515,7 +515,7 @@ class SuperTerminalHandlers:
     def __init__(self, context: TerminalContext):
         self.context = context
 
-    def handle_continue(self, params: Dict) -> Dict[str, Any]:
+    def handle_continue(self, params: dict) -> dict[str, Any]:
         """Handle 'continue' / 'resume' intent."""
         target = params.get("target", "")
         ctx = self.context.build_full_context()
@@ -548,7 +548,7 @@ class SuperTerminalHandlers:
 
         return result
 
-    def handle_fix_error(self, params: Dict) -> Dict[str, Any]:
+    def handle_fix_error(self, params: dict) -> dict[str, Any]:
         """Handle 'fix this error' intent using deep context."""
         result = {"intent": "fix_error", "ok": True}
 
@@ -579,7 +579,7 @@ class SuperTerminalHandlers:
 
         return result
 
-    def handle_snapshot(self, params: Dict) -> Dict[str, Any]:
+    def handle_snapshot(self, params: dict) -> dict[str, Any]:
         """Handle 'snapshot this' intent."""
         result = {"intent": "snapshot", "ok": False}
         try:
@@ -601,7 +601,7 @@ class SuperTerminalHandlers:
             result["message"] = f"Snapshot unavailable: {e}"
         return result
 
-    def handle_restore(self, params: Dict) -> Dict[str, Any]:
+    def handle_restore(self, params: dict) -> dict[str, Any]:
         """Handle 'restore' / 'undo changes' intent."""
         result = {"intent": "restore", "ok": False}
         try:
@@ -631,7 +631,7 @@ class SuperTerminalHandlers:
             result["message"] = f"Restore unavailable: {e}"
         return result
 
-    def handle_resource(self, params: Dict) -> Dict[str, Any]:
+    def handle_resource(self, params: dict) -> dict[str, Any]:
         """Handle resource control intents."""
         result = {"intent": "resource", "ok": False}
         try:
@@ -675,7 +675,7 @@ class SuperTerminalHandlers:
             result["message"] = f"Resource info unavailable: {e}"
         return result
 
-    def handle_clean(self, params: Dict) -> Dict[str, Any]:
+    def handle_clean(self, params: dict) -> dict[str, Any]:
         """Handle triage/cleanup intents."""
         result = {"intent": "clean", "ok": False}
         try:
@@ -724,7 +724,7 @@ class SuperTerminalHandlers:
             result["message"] = f"Cleanup unavailable: {e}"
         return result
 
-    def handle_open_task(self, params: Dict) -> Dict[str, Any]:
+    def handle_open_task(self, params: dict) -> dict[str, Any]:
         """Handle 'open <task>' semantic navigation."""
         target = params.get("target", "") or params.get("query", "")
         result = {"intent": "open_task", "ok": False}
@@ -775,7 +775,7 @@ class SuperTerminalHandlers:
             result["message"] = f"Search unavailable: {e}"
         return result
 
-    def handle_run_tests(self, params: Dict) -> Dict[str, Any]:
+    def handle_run_tests(self, params: dict) -> dict[str, Any]:
         """Smart-resolve 'run tests' using thread context."""
         result = {"intent": "run_tests", "ok": True}
         target = params.get("target", "")
@@ -813,7 +813,7 @@ class SuperTerminalHandlers:
         result["auto_execute"] = True  # safe read-only action
         return result
 
-    def handle_what_changed(self, params: Dict) -> Dict[str, Any]:
+    def handle_what_changed(self, params: dict) -> dict[str, Any]:
         """Show recently changed files using git + daemon events."""
         result = {"intent": "what_changed", "ok": True}
         ws = self.context.get_workspace()
@@ -843,7 +843,7 @@ class SuperTerminalHandlers:
                 if isinstance(rows, dict):
                     rows = rows.get("rows", [])
                 if rows:
-                    lines.append(f"\nRecent filesystem events:")
+                    lines.append("\nRecent filesystem events:")
                     for ev in rows[:5]:
                         meta = ev.get("metadata", {})
                         if isinstance(meta, str):
@@ -860,7 +860,7 @@ class SuperTerminalHandlers:
             result["message"] = "No recent changes detected."
         return result
 
-    def handle_show_related(self, params: Dict) -> Dict[str, Any]:
+    def handle_show_related(self, params: dict) -> dict[str, Any]:
         """Show files related to current thread."""
         result = {"intent": "show_related", "ok": False}
         thread = self.context.get_active_thread()
@@ -895,7 +895,7 @@ class SuperTerminalHandlers:
             result["message"] = "No related files found."
         return result
 
-    def handle_explain(self, params: Dict) -> Dict[str, Any]:
+    def handle_explain(self, params: dict) -> dict[str, Any]:
         """Explain the last command/error — delegates to LLM with context."""
         result = {"intent": "explain", "ok": True, "use_llm": True}
         # Gather what to explain (prioritize fast-path memory)
@@ -925,7 +925,7 @@ class SuperTerminalHandlers:
             result["ok"] = False
         return result
 
-    def handle_status(self, params: Dict) -> Dict[str, Any]:
+    def handle_status(self, params: dict) -> dict[str, Any]:
         """Show current system/project status."""
         result = {"intent": "status", "ok": True}
         lines = []
@@ -996,11 +996,11 @@ class SuperTerminal:
         self._last_stderr = ""
         self._last_stdout = ""
 
-    def classify(self, user_input: str) -> Tuple[str, Dict[str, str]]:
+    def classify(self, user_input: str) -> tuple[str, dict[str, str]]:
         """Classify user input into intent + params."""
         return classify_intent(user_input)
 
-    def handle(self, intent: str, params: Dict) -> Dict[str, Any]:
+    def handle(self, intent: str, params: dict) -> dict[str, Any]:
         """Route intent to the appropriate handler."""
         handler_map = {
             IntentType.CONTINUE: self.handlers.handle_continue,
@@ -1032,7 +1032,7 @@ class SuperTerminal:
         return {"intent": intent, "ok": False,
                 "message": "Unhandled intent", "fallback": True}
 
-    def get_suggestions(self) -> List[Dict]:
+    def get_suggestions(self) -> list[dict]:
         """Get predictive suggestions for display."""
         return self.suggestions.generate(
             self._last_cmd, self._last_rc, self._last_stderr)
@@ -1057,7 +1057,7 @@ class SuperTerminal:
         """Get context string for LLM prompt injection."""
         return self.context.build_prompt_context()
 
-    def format_plan_output(self, result: Dict) -> str:
+    def format_plan_output(self, result: dict) -> str:
         """Format a plan result for terminal display."""
         lines = []
 

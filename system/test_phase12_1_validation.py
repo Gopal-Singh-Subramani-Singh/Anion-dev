@@ -6,14 +6,12 @@ import os
 import sys
 import unittest
 from unittest.mock import MagicMock
-import json
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
-from PySide6.QtCore import QCoreApplication
-
 from anion_assistant import QUERY_COMMAND, QUERY_HYBRID, QUERY_QUERY, classify_message
-from anion_ui_qt.backend import AnionBackend, AssistantChatModel, AssistantChatRow
+from anion_ui_qt.backend import AnionBackend, AssistantChatModel
+from PySide6.QtCore import QCoreApplication
 
 app = QCoreApplication.instance()
 if app is None:
@@ -40,7 +38,7 @@ class _FakeBridge:
     def execute_plan(self, _plan_id):
         self.executed = True
         return True
-        
+
     def rollback_plan_step(self, _plan_id, _step_id):
         self.reverted = True
         return True
@@ -69,35 +67,35 @@ class TestPhase12_1_Validation(unittest.TestCase):
 
     def test_command_flow(self):
         self.backend.sendAssistantMessage("open browser")
-        
+
         # Check classification
         self.assertEqual(classify_message("open browser"), QUERY_COMMAND)
-        
+
         # Check observability events
         events = [e[0] for e in self.logged_events]
         self.assertIn("assistant.command_validated", events)
-        
+
         # Check plan generation (no automatic execution)
         self.assertEqual(self.backend.assistantPendingPlanId, "plan-123")
         self.assertFalse(self.bridge.executed)
-        
+
         # Check execute and approval
         self.backend.approveAssistantPendingPlan()
         self.assertTrue(self.bridge.approved)
-        
+
         self.backend.executeAssistantPendingPlan()
         self.assertTrue(self.bridge.executed)
-        
+
     def test_query_flow(self):
         self.backend.sendAssistantMessage("what am I doing?")
-        
+
         # Check classification
         self.assertEqual(classify_message("what am I doing?"), QUERY_QUERY)
-        
+
         # Check observability
         events = [e[0] for e in self.logged_events]
         self.assertIn("assistant.query_validated", events)
-        
+
         # Check UI model has grounded text
         model = self.backend.assistantChatModel
         found = False
@@ -111,15 +109,15 @@ class TestPhase12_1_Validation(unittest.TestCase):
 
     def test_hybrid_flow(self):
         self.backend.sendAssistantMessage("what files belong to this project and open the main one")
-        
+
         # Check classification
         self.assertEqual(classify_message("what files belong to this project and open the main one"), QUERY_HYBRID)
-        
+
         # Check events
         events = [e[0] for e in self.logged_events]
         self.assertIn("assistant.command_validated", events)
         self.assertIn("assistant.query_validated", events)
-        
+
         # Check plan + explanation
         self.assertEqual(self.backend.assistantPendingPlanId, "plan-123")
         self.assertFalse(self.bridge.executed)

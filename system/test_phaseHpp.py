@@ -12,22 +12,21 @@ Tests all 4 new subsystems:
 
 import os
 import sys
-import json
-import time
 import tempfile
-import pytest
-from unittest.mock import MagicMock, patch
-from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from assistant.first_experience import FirstExperienceEngine, FirstExperienceResult
-from assistant.suggestions_v2 import SuggestionEngineV2, SuggestionV2, BANNED_LABELS, MIN_SCORE
-from assistant.policy import BehaviorPolicyEngine, PolicyDecision, LEVEL_NAMES
-from assistant.feedback import FeedbackEngine, FeedbackEvent, TypeStats
 from assistant.anticipation import AnticipationEngine
+from assistant.feedback import FeedbackEngine
+from assistant.first_experience import FirstExperienceEngine, FirstExperienceResult
 from assistant.insights import Insight
-
+from assistant.policy import LEVEL_NAMES, BehaviorPolicyEngine
+from assistant.suggestions_v2 import (
+    BANNED_LABELS,
+    MIN_SCORE,
+    SuggestionEngineV2,
+    SuggestionV2,
+)
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 1. FIRST EXPERIENCE ENGINE TESTS

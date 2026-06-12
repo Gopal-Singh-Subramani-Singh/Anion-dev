@@ -1,5 +1,6 @@
-from aniond_client import call
 import time
+
+from aniond_client import call
 
 start = time.time()
 r1 = call("time_travel_snapshot", {

@@ -12,14 +12,12 @@ import datetime as dt
 import json
 import os
 import sys
-import time
 from pathlib import Path
-from typing import Dict, List, Optional, Set
 
 import gi
+
 gi.require_version('GLib', '2.0')
 from gi.repository import GLib
-
 from pydbus import SessionBus
 from pydbus.generic import signal
 
@@ -48,17 +46,17 @@ DEFAULT_CONFIG = {
     "cgroup_base": "/sys/fs/cgroup/anion.slice",
 }
 
-PROTECTED_PIDS: Set[int] = {0, 1}  # init/systemd
+PROTECTED_PIDS: set[int] = {0, 1}  # init/systemd
 MIN_PID = 100  # never touch PIDs below this
 
 
-def load_qos_config() -> Dict:
+def load_qos_config() -> dict:
     """Load QoS config from ~/.anion/policy.json, key 'qos'."""
     policy_path = os.path.expanduser("~/.anion/policy.json")
     config = DEFAULT_CONFIG.copy()
     try:
         if os.path.exists(policy_path):
-            with open(policy_path, "r") as f:
+            with open(policy_path) as f:
                 cfg = json.load(f)
             if isinstance(cfg, dict) and "qos" in cfg:
                 qos_cfg = cfg["qos"]
@@ -81,7 +79,7 @@ class QoSEngine:
         self.enabled = self.config.get("enabled", True)
         self.cgroup_base = self.config.get("cgroup_base", DEFAULT_CONFIG["cgroup_base"])
         self._cgroup_available = self._check_cgroup_support()
-        self._active_adjustments: Dict[int, Dict] = {}  # pid -> {weight, reason}
+        self._active_adjustments: dict[int, dict] = {}  # pid -> {weight, reason}
 
         if not self._cgroup_available:
             print("[anion-qos] WARNING: cgroups v2 not available or no write access. Monitor-only mode.")
@@ -104,7 +102,7 @@ class QoSEngine:
 
     # ── System Stats ──
 
-    def get_system_stats(self) -> Dict:
+    def get_system_stats(self) -> dict:
         """Read system CPU and memory stats."""
         stats = {"cpu_percent": 0.0, "memory_percent": 0.0, "memory_total_mb": 0, "memory_used_mb": 0}
 
@@ -121,11 +119,11 @@ class QoSEngine:
 
         # /proc fallback
         try:
-            with open("/proc/loadavg", "r") as f:
+            with open("/proc/loadavg") as f:
                 load1 = float(f.read().split()[0])
                 cpu_count = os.cpu_count() or 1
                 stats["cpu_percent"] = round(min(100.0, (load1 / cpu_count) * 100.0), 1)
-            with open("/proc/meminfo", "r") as f:
+            with open("/proc/meminfo") as f:
                 lines = f.readlines()
                 for line in lines:
                     if line.startswith("MemTotal:"):
@@ -143,9 +141,9 @@ class QoSEngine:
 
     # ── Foreground Detection ──
 
-    def get_foreground_pids(self) -> Set[int]:
+    def get_foreground_pids(self) -> set[int]:
         """Identify PIDs that should be boosted (foreground/active workspace)."""
-        fg_pids: Set[int] = set()
+        fg_pids: set[int] = set()
 
         # Method 1: Active window PID (X11)
         try:
@@ -189,7 +187,7 @@ class QoSEngine:
 
     # ── cgroups v2 Integration ──
 
-    def apply_adjustments(self) -> List[Dict]:
+    def apply_adjustments(self) -> list[dict]:
         """Apply CPU weight adjustments based on foreground detection."""
         if not self.enabled:
             return []
@@ -277,7 +275,7 @@ class QoSEngine:
 
     # ── Status ──
 
-    def get_status(self) -> Dict:
+    def get_status(self) -> dict:
         """Return current QoS status."""
         return {
             "enabled": self.enabled,

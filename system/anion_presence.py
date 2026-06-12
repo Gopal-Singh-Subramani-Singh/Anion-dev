@@ -15,10 +15,9 @@ Phase 13.1 additions:
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional
-
 
 # ── Presence States ──
 
@@ -31,7 +30,7 @@ class PresenceState(str, Enum):
     NEEDS_ATTENTION = "needs_attention"
 
     @classmethod
-    def from_str(cls, s: str) -> "PresenceState":
+    def from_str(cls, s: str) -> PresenceState:
         """Normalize a string to a valid PresenceState, defaulting to IDLE."""
         s = (s or "").strip().lower()
         for member in cls:
@@ -53,7 +52,7 @@ class PresenceVisualToken:
 
 
 # Deterministic visual token map — same state always produces same visuals
-VISUAL_TOKENS: Dict[PresenceState, PresenceVisualToken] = {
+VISUAL_TOKENS: dict[PresenceState, PresenceVisualToken] = {
     PresenceState.IDLE: PresenceVisualToken(
         accent_color="#4a8cff",
         glow_intensity=0.15,
@@ -149,14 +148,14 @@ class PresenceEngine:
         self,
         debounce_sec: float = DEFAULT_DEBOUNCE_SEC,
         attention_ttl_sec: float = ATTENTION_TTL_SEC,
-        event_callback: Optional[Callable[[PresenceEvent], None]] = None,
+        event_callback: Callable[[PresenceEvent], None] | None = None,
     ):
         self._state = PresenceState.IDLE
         self._debounce = _DebounceLock(debounce_sec)
         self._attention_ttl = attention_ttl_sec
         self._attention_set_at: float = 0.0
         self._event_callback = event_callback
-        self._event_log: List[PresenceEvent] = []
+        self._event_log: list[PresenceEvent] = []
         self._focused = False           # behavior engine focus suppression
         self._last_trigger = ""
         self._degraded = False          # backend failure flag
@@ -189,7 +188,7 @@ class PresenceEngine:
         return self._focused
 
     @property
-    def events(self) -> List[PresenceEvent]:
+    def events(self) -> list[PresenceEvent]:
         return list(self._event_log)
 
     def transition(self, new_state: PresenceState, trigger: str = "") -> bool:

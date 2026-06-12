@@ -21,9 +21,8 @@ import datetime as dt
 import json
 import os
 import sys
-import time
 import threading
-from typing import Dict, Optional, Tuple
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from anion_ct import EventLogger
@@ -63,13 +62,13 @@ PRIORITY_MEDIUM = 2
 PRIORITY_LOW = 1
 
 
-def load_resource_config() -> Dict:
+def load_resource_config() -> dict:
     """Load resource monitor config from ~/.anion/policy.json, key 'resource_monitor'."""
     policy_path = os.path.expanduser("~/.anion/policy.json")
     config = DEFAULT_THRESHOLDS.copy()
     try:
         if os.path.exists(policy_path):
-            with open(policy_path, "r") as f:
+            with open(policy_path) as f:
                 cfg = json.load(f)
             if isinstance(cfg, dict) and "resource_monitor" in cfg:
                 rm_cfg = cfg["resource_monitor"]
@@ -89,14 +88,14 @@ class ResourceMonitor:
         self.logger = logger
         self.config = load_resource_config()
         self._last_level: str = LOAD_NOMINAL
-        self._last_sample: Dict = {}
+        self._last_sample: dict = {}
         self._last_sample_ts: float = 0.0
         self._sample_ttl: float = 5.0  # Cache samples for 5 seconds
         self._lock = threading.Lock()
 
     # ── Sampling ──
 
-    def sample(self) -> Dict:
+    def sample(self) -> dict:
         """Sample current system resource usage.
 
         Returns:
@@ -139,10 +138,10 @@ class ResourceMonitor:
 
         return stats
 
-    def _read_proc_stats(self, stats: Dict):
+    def _read_proc_stats(self, stats: dict):
         """Fallback: read from /proc."""
         try:
-            with open("/proc/loadavg", "r") as f:
+            with open("/proc/loadavg") as f:
                 load1 = float(f.read().split()[0])
                 cpu_count = os.cpu_count() or 1
                 stats["cpu_percent"] = round(min(100.0, (load1 / cpu_count) * 100.0), 1)
@@ -150,7 +149,7 @@ class ResourceMonitor:
             pass
 
         try:
-            with open("/proc/meminfo", "r") as f:
+            with open("/proc/meminfo") as f:
                 lines = f.readlines()
                 for line in lines:
                     if line.startswith("MemTotal:"):
@@ -238,7 +237,7 @@ class ResourceMonitor:
 
         return should
 
-    def get_backpressure_config(self) -> Dict:
+    def get_backpressure_config(self) -> dict:
         """Return current throttle factors for queues based on load level.
 
         Returns:
@@ -270,7 +269,7 @@ class ResourceMonitor:
 
     # ── Status ──
 
-    def get_status(self) -> Dict:
+    def get_status(self) -> dict:
         """Return full resource monitor status."""
         stats = self.sample()
         return {

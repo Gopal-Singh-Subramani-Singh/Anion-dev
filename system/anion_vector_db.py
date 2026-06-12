@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 import json
 import math
-import time
 import os
-from typing import List, Dict, Any
+import time
+from typing import Any
 
 from anion_ct import EventLogger, _cosine
+
 
 class VectorDBLayer:
     def __init__(self, logger: EventLogger):
         self.logger = logger
-        
-    def search(self, query_vector: list[float], query_text: str = "", limit: int = 10) -> List[Dict[str, Any]]:
+
+    def search(self, query_vector: list[float], query_text: str = "", limit: int = 10) -> list[dict[str, Any]]:
         # Pin time for deterministic scoring during this query
         now = time.time()
-        
+
         # This is a brute-force approach. For production, FAISS or HNSW is recommended.
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -40,28 +41,28 @@ class VectorDBLayer:
                 vector_score = 0.0
                 if q_norm > 0:
                     vector_score = _cosine(query_vector, vec, a_norm=q_norm)
-                
+
                 keyword_score = 0.0
                 snippet_lower = r["snippet"].lower()
                 query_lower = query_text.lower()
-                
+
                 # Boost for exact verbatim query match
                 if query_lower and query_lower in snippet_lower:
                     keyword_score += 2.0
-                    
+
                 for term in query_terms:
                     if len(term) > 2 and term in snippet_lower:
                         keyword_score += 1.0  # Increased boost per term
-                
+
                 # Recency boost (mtime-based scaling)
                 # boost up to 1.5x for very recent files, decaying over 30 days
                 mtime = r["mtime"]
                 age_days = (now - mtime) / 86400
                 recency_factor = 1.0 + (0.5 * math.exp(-age_days / 30))
-                
+
                 # Hybrid score
                 total_score = (vector_score + keyword_score) * recency_factor
-                
+
                 fid = r["file_id"]
                 if fid not in file_scores or total_score > file_scores[fid]["score"]:
                     file_scores[fid] = {
@@ -74,7 +75,7 @@ class VectorDBLayer:
                         "mtime": mtime,
                         "snippet": r["snippet"]
                     }
-            except Exception as e:
+            except Exception:
                 # print(f"DEBUG: Search row error: {e}")
                 continue
 
@@ -83,7 +84,7 @@ class VectorDBLayer:
         hit_list.sort(key=lambda x: (-x["score"], -x["mtime"], x["path"]))
         return hit_list[:limit]
 
-    def similar(self, file_path: str, limit: int = 10) -> List[Dict[str, Any]]:
+    def similar(self, file_path: str, limit: int = 10) -> list[dict[str, Any]]:
         file_path = ord_path = os.path.realpath(os.path.expanduser(file_path))
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -95,9 +96,9 @@ class VectorDBLayer:
                 WHERE f.path = ? LIMIT 1
             """, (file_path,))
             row = cur.fetchone()
-        
+
         if not row:
             return []
-            
+
         vector = json.loads(row["vector"])
         return self.search(vector, limit=limit)

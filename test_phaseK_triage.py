@@ -17,32 +17,32 @@ class TestTriageIntentClassification(unittest.TestCase):
     """Test triage intent classification in request router."""
 
     def test_classify_find_duplicates(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, method = classify_request("find duplicates in my downloads")
         self.assertEqual(cls, RequestClass.TRIAGE_INTENT)
         self.assertEqual(sub, "find_duplicates")
         self.assertEqual(method, "keyword")
 
     def test_classify_clean_downloads(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, method = classify_request("clean up downloads folder")
         self.assertEqual(cls, RequestClass.TRIAGE_INTENT)
         self.assertEqual(sub, "clean_downloads")
 
     def test_classify_organize_files(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, method = classify_request("organize my files")
         self.assertEqual(cls, RequestClass.TRIAGE_INTENT)
         self.assertEqual(sub, "organize_files")
 
     def test_classify_cleanup_plan(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, method = classify_request("what can i delete to free up space")
         self.assertEqual(cls, RequestClass.TRIAGE_INTENT)
         self.assertEqual(sub, "cleanup_plan")
 
     def test_classify_review_trash(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, method = classify_request("review trash")
         self.assertEqual(cls, RequestClass.TRIAGE_INTENT)
         self.assertEqual(sub, "review_trash")

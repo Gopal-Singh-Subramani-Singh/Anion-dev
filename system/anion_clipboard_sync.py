@@ -17,12 +17,11 @@ import json
 import os
 import subprocess
 import sys
-from typing import Dict, List, Optional
 
 import gi
+
 gi.require_version('GLib', '2.0')
 from gi.repository import GLib
-
 from pydbus import SessionBus
 from pydbus.generic import signal
 
@@ -50,7 +49,7 @@ CLIPBOARD_CONFIG_PATH = os.path.expanduser("~/.anion/clipboard_config.json")
 DEFAULT_EXCLUDED_APPS = ["keepassxc", "1password", "bitwarden", "gnome-keyring"]
 
 
-def load_clipboard_config() -> Dict:
+def load_clipboard_config() -> dict:
     defaults = {
         "enabled": False,
         "excluded_apps": DEFAULT_EXCLUDED_APPS,
@@ -59,7 +58,7 @@ def load_clipboard_config() -> Dict:
     }
     if os.path.isfile(CLIPBOARD_CONFIG_PATH):
         try:
-            with open(CLIPBOARD_CONFIG_PATH, "r") as f:
+            with open(CLIPBOARD_CONFIG_PATH) as f:
                 stored = json.load(f)
                 defaults.update(stored)
         except Exception:
@@ -67,7 +66,7 @@ def load_clipboard_config() -> Dict:
     return defaults
 
 
-def save_clipboard_config(config: Dict):
+def save_clipboard_config(config: dict):
     os.makedirs(os.path.dirname(CLIPBOARD_CONFIG_PATH), exist_ok=True)
     with open(CLIPBOARD_CONFIG_PATH, "w") as f:
         json.dump(config, f, indent=2)
@@ -99,7 +98,7 @@ class ClipboardSyncEngine:
         self.config["enabled"] = val
         save_clipboard_config(self.config)
 
-    def get_current_clipboard(self) -> Dict:
+    def get_current_clipboard(self) -> dict:
         """Read current clipboard content from X11/Wayland."""
         content = ""
         content_type = "text"
@@ -141,7 +140,7 @@ class ClipboardSyncEngine:
         return False
 
     def store_clipboard_state(self, device_id: str, content: str,
-                              content_type: str = "text", metadata: str = "{}") -> Dict:
+                              content_type: str = "text", metadata: str = "{}") -> dict:
         """Store a clipboard entry from a device with dedup and history limit."""
         max_size = self.config.get("max_size", MAX_CLIPBOARD_SIZE)
 
@@ -219,7 +218,7 @@ class ClipboardSyncEngine:
                 cur.execute(f"DELETE FROM clipboard_state WHERE id IN ({placeholders})", old_ids)
                 self.logger._conn.commit()
 
-    def get_latest_remote_clipboard(self, exclude_device_id: str = "") -> Dict:
+    def get_latest_remote_clipboard(self, exclude_device_id: str = "") -> dict:
         """Get the most recent clipboard entry from a remote device."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -237,7 +236,7 @@ class ClipboardSyncEngine:
 
     # ── Phase 9: Clipboard History ──
 
-    def get_clipboard_history(self, device_id: str, limit: int = 20) -> List[Dict]:
+    def get_clipboard_history(self, device_id: str, limit: int = 20) -> list[dict]:
         """Get clipboard history for a specific device."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -251,7 +250,7 @@ class ClipboardSyncEngine:
             )
             return [dict(r) for r in cur.fetchall()]
 
-    def get_all_clipboard_history(self, limit: int = 50) -> List[Dict]:
+    def get_all_clipboard_history(self, limit: int = 50) -> list[dict]:
         """Get clipboard history across all devices."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -275,7 +274,7 @@ class ClipboardSyncEngine:
         save_clipboard_config(self.config)
         return True
 
-    def sync_clipboard(self, local_device_id: str) -> Dict:
+    def sync_clipboard(self, local_device_id: str) -> dict:
         """Capture current clipboard and store as sync entry."""
         if not self.enabled:
             return {"ok": False, "error": "Clipboard sync is disabled"}
@@ -291,7 +290,7 @@ class ClipboardSyncEngine:
         )
 
     def receive_clipboard(self, device_id: str, content: str,
-                          content_type: str = "text") -> Dict:
+                          content_type: str = "text") -> dict:
         """Receive clipboard content from a remote device and optionally set locally."""
         if not self.enabled:
             return {"ok": False, "error": "Clipboard sync is disabled"}

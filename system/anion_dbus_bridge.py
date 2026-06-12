@@ -18,9 +18,9 @@ Services:
 """
 
 import json
-import time
 import threading
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any
 
 try:
     from pydbus import SessionBus
@@ -57,9 +57,9 @@ class DBusBridge:
 
     def __init__(self):
         self._bus = None
-        self._proxies: Dict[str, Any] = {}
+        self._proxies: dict[str, Any] = {}
         self._lock = threading.Lock()
-        self._last_connect_attempt: Dict[str, float] = {}
+        self._last_connect_attempt: dict[str, float] = {}
         self._reconnect_cooldown = 5.0  # seconds
 
     def _get_bus(self):
@@ -118,7 +118,7 @@ class DBusBridge:
 
     # ─── Search ───
 
-    def search(self, query: str, limit: int = 10) -> List[Dict]:
+    def search(self, query: str, limit: int = 10) -> list[dict]:
         proxy = self._get_proxy("search")
         if not proxy:
             return []
@@ -130,7 +130,7 @@ class DBusBridge:
             self._invalidate("search")
             return []
 
-    def similar(self, file_path: str, limit: int = 5) -> List[Dict]:
+    def similar(self, file_path: str, limit: int = 5) -> list[dict]:
         proxy = self._get_proxy("search")
         if not proxy:
             return []
@@ -144,7 +144,7 @@ class DBusBridge:
 
     # ─── Context ───
 
-    def get_recent_contexts(self, limit: int = 10, since_ts: str = "") -> List[Dict]:
+    def get_recent_contexts(self, limit: int = 10, since_ts: str = "") -> list[dict]:
         proxy = self._get_proxy("context")
         if not proxy:
             return []
@@ -156,7 +156,7 @@ class DBusBridge:
             self._invalidate("context")
             return []
 
-    def get_context_by_id(self, snapshot_id: int) -> Dict:
+    def get_context_by_id(self, snapshot_id: int) -> dict:
         proxy = self._get_proxy("context")
         if not proxy:
             return {}
@@ -167,7 +167,7 @@ class DBusBridge:
             self._invalidate("context")
             return {}
 
-    def search_contextual(self, query: str, limit: int = 10) -> List[Dict]:
+    def search_contextual(self, query: str, limit: int = 10) -> list[dict]:
         proxy = self._get_proxy("context")
         if not proxy:
             return []
@@ -181,7 +181,7 @@ class DBusBridge:
 
     # ─── Intent ───
 
-    def create_plan(self, query: str) -> Dict:
+    def create_plan(self, query: str) -> dict:
         proxy = self._get_proxy("intent")
         if not proxy:
             return {"error": "Intent service unavailable"}
@@ -222,7 +222,7 @@ class DBusBridge:
             self._invalidate("intent")
             return False
 
-    def get_plan_status(self, plan_id: str) -> Dict:
+    def get_plan_status(self, plan_id: str) -> dict:
         proxy = self._get_proxy("intent")
         if not proxy:
             return {}
@@ -235,7 +235,7 @@ class DBusBridge:
 
     # ─── Assistant ───
 
-    def ask_assistant(self, message: str) -> Dict:
+    def ask_assistant(self, message: str) -> dict:
         proxy = self._get_proxy("assistant")
         if not proxy:
             return {"error": "Assistant service unavailable"}
@@ -248,7 +248,7 @@ class DBusBridge:
 
     # ─── Workspace ───
 
-    def list_workspaces(self) -> List[Dict]:
+    def list_workspaces(self) -> list[dict]:
         proxy = self._get_proxy("workspace")
         if not proxy:
             return []
@@ -260,7 +260,7 @@ class DBusBridge:
             self._invalidate("workspace")
             return []
 
-    def get_workspace(self, ws_id: int) -> Dict:
+    def get_workspace(self, ws_id: int) -> dict:
         proxy = self._get_proxy("workspace")
         if not proxy:
             return {}
@@ -271,7 +271,7 @@ class DBusBridge:
             self._invalidate("workspace")
             return {}
 
-    def get_active_workspace(self) -> Dict:
+    def get_active_workspace(self) -> dict:
         proxy = self._get_proxy("workspace")
         if not proxy:
             return {}
@@ -282,7 +282,7 @@ class DBusBridge:
             self._invalidate("workspace")
             return {}
 
-    def resume_workspace(self, ws_id: int) -> Dict:
+    def resume_workspace(self, ws_id: int) -> dict:
         proxy = self._get_proxy("workspace")
         if not proxy:
             return {"error": "Workspace service unavailable"}
@@ -293,7 +293,7 @@ class DBusBridge:
             self._invalidate("workspace")
             return {"error": str(e)}
 
-    def preview_workspace(self, ws_id: int) -> Dict:
+    def preview_workspace(self, ws_id: int) -> dict:
         proxy = self._get_proxy("workspace")
         if not proxy:
             return {}
@@ -324,7 +324,7 @@ class DBusBridge:
             self._invalidate("workspace")
             return False
 
-    def get_workspace_history(self, ws_id: int, limit: int = 20) -> List[Dict]:
+    def get_workspace_history(self, ws_id: int, limit: int = 20) -> list[dict]:
         proxy = self._get_proxy("workspace")
         if not proxy:
             return []
@@ -336,7 +336,7 @@ class DBusBridge:
             self._invalidate("workspace")
             return []
 
-    def detect_workspaces(self) -> List[Dict]:
+    def detect_workspaces(self) -> list[dict]:
         proxy = self._get_proxy("workspace")
         if not proxy:
             return []
@@ -350,7 +350,7 @@ class DBusBridge:
 
     # ─── Coordinator ───
 
-    def get_system_state(self) -> Dict:
+    def get_system_state(self) -> dict:
         proxy = self._get_proxy("coordinator")
         if not proxy:
             return {}
@@ -361,7 +361,7 @@ class DBusBridge:
             self._invalidate("coordinator")
             return {}
 
-    def get_system_health(self) -> Dict:
+    def get_system_health(self) -> dict:
         proxy = self._get_proxy("coordinator")
         if not proxy:
             return {}
@@ -372,7 +372,7 @@ class DBusBridge:
             self._invalidate("coordinator")
             return {}
 
-    def get_perf_report(self) -> Dict:
+    def get_perf_report(self) -> dict:
         proxy = self._get_proxy("coordinator")
         if not proxy:
             return {}
@@ -383,7 +383,7 @@ class DBusBridge:
             self._invalidate("coordinator")
             return {}
 
-    def get_behavior_state(self) -> Dict:
+    def get_behavior_state(self) -> dict:
         proxy = self._get_proxy("coordinator")
         if not proxy:
             return {}
@@ -394,7 +394,7 @@ class DBusBridge:
             self._invalidate("coordinator")
             return {}
 
-    def get_suggestions(self, limit: int = 10) -> List[Dict]:
+    def get_suggestions(self, limit: int = 10) -> list[dict]:
         proxy = self._get_proxy("coordinator")
         if not proxy:
             return []
@@ -406,7 +406,7 @@ class DBusBridge:
             self._invalidate("coordinator")
             return []
 
-    def coordinator_tick(self) -> Dict:
+    def coordinator_tick(self) -> dict:
         proxy = self._get_proxy("coordinator")
         if not proxy:
             return {}
@@ -419,7 +419,7 @@ class DBusBridge:
 
     # ─── Devices ───
 
-    def list_devices(self) -> List[Dict]:
+    def list_devices(self) -> list[dict]:
         proxy = self._get_proxy("devices")
         if not proxy:
             return []
@@ -433,7 +433,7 @@ class DBusBridge:
 
     # ─── Sync ───
 
-    def get_sync_status(self) -> Dict:
+    def get_sync_status(self) -> dict:
         proxy = self._get_proxy("sync")
         if not proxy:
             return {}
@@ -446,7 +446,7 @@ class DBusBridge:
 
     # ─── Memory ───
 
-    def get_relevant_facts(self, query: str, limit: int = 5) -> List[Dict]:
+    def get_relevant_facts(self, query: str, limit: int = 5) -> list[dict]:
         proxy = self._get_proxy("memory")
         if not proxy:
             return []
@@ -458,7 +458,7 @@ class DBusBridge:
             self._invalidate("memory")
             return []
 
-    def list_facts(self, fact_type: str = "", limit: int = 20) -> List[Dict]:
+    def list_facts(self, fact_type: str = "", limit: int = 20) -> list[dict]:
         proxy = self._get_proxy("memory")
         if not proxy:
             return []
@@ -470,7 +470,7 @@ class DBusBridge:
             self._invalidate("memory")
             return []
 
-    def derive_facts(self) -> List[Dict]:
+    def derive_facts(self) -> list[dict]:
         proxy = self._get_proxy("memory")
         if not proxy:
             return []
@@ -504,7 +504,7 @@ class DBusBridge:
 
     # ─── Coordinator (Phase 8B) ───
 
-    def get_scored_suggestions(self, limit: int = 10) -> List[Dict]:
+    def get_scored_suggestions(self, limit: int = 10) -> list[dict]:
         proxy = self._get_proxy("coordinator")
         if not proxy:
             return []
@@ -542,13 +542,13 @@ class DBusBridge:
         """Check if a specific service is reachable."""
         return self._get_proxy(key) is not None
 
-    def available_services(self) -> List[str]:
+    def available_services(self) -> list[str]:
         """Return a list of service keys that are currently reachable."""
         return [k for k in SERVICES if self.is_available(k)]
 
     # ─── Phase 9: Sync Debug & Observability ───
 
-    def get_sync_debug(self) -> Dict:
+    def get_sync_debug(self) -> dict:
         proxy = self._get_proxy("sync")
         if not proxy:
             return {}
@@ -559,7 +559,7 @@ class DBusBridge:
             self._invalidate("sync")
             return {}
 
-    def get_conflict_log(self, limit: int = 20) -> List[Dict]:
+    def get_conflict_log(self, limit: int = 20) -> list[dict]:
         proxy = self._get_proxy("sync")
         if not proxy:
             return []
@@ -571,7 +571,7 @@ class DBusBridge:
             self._invalidate("sync")
             return []
 
-    def get_sync_cursor(self, device_id: str) -> Dict:
+    def get_sync_cursor(self, device_id: str) -> dict:
         proxy = self._get_proxy("sync")
         if not proxy:
             return {}
@@ -582,7 +582,7 @@ class DBusBridge:
             self._invalidate("sync")
             return {}
 
-    def force_resync(self, device_id: str, category: str) -> Dict:
+    def force_resync(self, device_id: str, category: str) -> dict:
         proxy = self._get_proxy("sync")
         if not proxy:
             return {"error": "Sync service unavailable"}
@@ -595,7 +595,7 @@ class DBusBridge:
 
     # ─── Phase 9: Clipboard History ───
 
-    def get_clipboard_history(self, device_id: str, limit: int = 20) -> List[Dict]:
+    def get_clipboard_history(self, device_id: str, limit: int = 20) -> list[dict]:
         proxy = self._get_proxy("clipboard_sync")
         if not proxy:
             return []
@@ -607,7 +607,7 @@ class DBusBridge:
             self._invalidate("clipboard_sync")
             return []
 
-    def get_all_clipboard_history(self, limit: int = 50) -> List[Dict]:
+    def get_all_clipboard_history(self, limit: int = 50) -> list[dict]:
         proxy = self._get_proxy("clipboard_sync")
         if not proxy:
             return []
@@ -651,7 +651,7 @@ class DBusBridge:
             self._invalidate("devices")
             return False
 
-    def get_device_sync_categories(self, device_id: str) -> Dict:
+    def get_device_sync_categories(self, device_id: str) -> dict:
         proxy = self._get_proxy("devices")
         if not proxy:
             return {}
@@ -674,7 +674,7 @@ class DBusBridge:
 
     # ─── Phase 10: Triage & Maintenance ───
 
-    def start_triage_scan(self, paths: List[str] = None) -> List[Dict]:
+    def start_triage_scan(self, paths: list[str] = None) -> list[dict]:
         proxy = self._get_proxy("triage")
         if not proxy:
             return []
@@ -686,7 +686,7 @@ class DBusBridge:
             self._invalidate("triage")
             return []
 
-    def get_duplicates(self, paths: List[str] = None) -> Dict:
+    def get_duplicates(self, paths: list[str] = None) -> dict:
         proxy = self._get_proxy("triage")
         if not proxy:
             return {}
@@ -697,7 +697,7 @@ class DBusBridge:
             self._invalidate("triage")
             return {}
 
-    def get_near_duplicates(self, paths: List[str] = None) -> List:
+    def get_near_duplicates(self, paths: list[str] = None) -> list:
         proxy = self._get_proxy("triage")
         if not proxy:
             return []
@@ -709,7 +709,7 @@ class DBusBridge:
             self._invalidate("triage")
             return []
 
-    def get_cleanup_suggestions(self, paths: List[str] = None) -> List[Dict]:
+    def get_cleanup_suggestions(self, paths: list[str] = None) -> list[dict]:
         proxy = self._get_proxy("triage")
         if not proxy:
             return []
@@ -721,7 +721,7 @@ class DBusBridge:
             self._invalidate("triage")
             return []
 
-    def resolve_duplicates(self, group: List[str], strategy: str = "keep_newest") -> Dict:
+    def resolve_duplicates(self, group: list[str], strategy: str = "keep_newest") -> dict:
         proxy = self._get_proxy("triage")
         if not proxy:
             return {"error": "Triage service unavailable"}
@@ -732,7 +732,7 @@ class DBusBridge:
             self._invalidate("triage")
             return {"error": str(e)}
 
-    def list_trash(self, days: int = 30) -> List[Dict]:
+    def list_trash(self, days: int = 30) -> list[dict]:
         proxy = self._get_proxy("triage")
         if not proxy:
             return []
@@ -744,7 +744,7 @@ class DBusBridge:
             self._invalidate("triage")
             return []
 
-    def restore_from_trash(self, action_id: int) -> Dict:
+    def restore_from_trash(self, action_id: int) -> dict:
         proxy = self._get_proxy("triage")
         if not proxy:
             return {"error": "Triage service unavailable"}
@@ -755,7 +755,7 @@ class DBusBridge:
             self._invalidate("triage")
             return {"error": str(e)}
 
-    def undo_triage_action(self, action_id: int) -> Dict:
+    def undo_triage_action(self, action_id: int) -> dict:
         proxy = self._get_proxy("triage")
         if not proxy:
             return {"error": "Triage service unavailable"}
@@ -766,7 +766,7 @@ class DBusBridge:
             self._invalidate("triage")
             return {"error": str(e)}
 
-    def list_triage_actions(self, limit: int = 50, status: str = "") -> List[Dict]:
+    def list_triage_actions(self, limit: int = 50, status: str = "") -> list[dict]:
         proxy = self._get_proxy("triage")
         if not proxy:
             return []
@@ -778,7 +778,7 @@ class DBusBridge:
             self._invalidate("triage")
             return []
 
-    def get_triage_config(self) -> Dict:
+    def get_triage_config(self) -> dict:
         proxy = self._get_proxy("triage")
         if not proxy:
             return {}
@@ -789,7 +789,7 @@ class DBusBridge:
             self._invalidate("triage")
             return {}
 
-    def set_triage_config(self, config: Dict) -> bool:
+    def set_triage_config(self, config: dict) -> bool:
         proxy = self._get_proxy("triage")
         if not proxy:
             return False

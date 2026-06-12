@@ -12,7 +12,6 @@ Comprehensive test suite validating:
   - Security: sensitive paths, local-only, sanitization
 """
 
-import hashlib
 import json
 import math
 import os
@@ -25,27 +24,24 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from anion_memory_engine import (
-    SemanticMemory,
-    ProceduralMemory,
-    WorkingMemory,
-    RetrievalEngine,
-    MemoryCache,
+    FALLBACK_VECTOR_DIM,
+    MAX_TEXT_LENGTH,
+    PATTERN_DECAY_FACTOR,
+    RETRIEVAL_MAX_K,
+    W_PATTERN,
+    W_RECENCY,
+    W_SEMANTIC,
     HardenedMemorySystem,
-    sanitize_text,
+    MemoryCache,
+    ProceduralMemory,
+    RetrievalEngine,
+    SemanticMemory,
+    WorkingMemory,
+    _cosine_sim,
     compute_content_hash,
     deterministic_fallback_embed,
     is_sensitive_path,
-    _cosine_sim,
-    MAX_TEXT_LENGTH,
-    FALLBACK_VECTOR_DIM,
-    PATTERN_MIN_OCCURRENCES,
-    PATTERN_DECAY_FACTOR,
-    PATTERN_EXPIRY_CONFIDENCE,
-    W_SEMANTIC,
-    W_RECENCY,
-    W_PATTERN,
-    RETRIEVAL_MAX_K,
-    WORKING_MEMORY_MAX_ITEMS,
+    sanitize_text,
 )
 
 

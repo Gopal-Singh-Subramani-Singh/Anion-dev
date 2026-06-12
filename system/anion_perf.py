@@ -24,9 +24,9 @@ import json
 import math
 import os
 import sys
-import time
 import threading
-from typing import Any, Callable, Dict, List, Optional
+import time
+from collections.abc import Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from anion_ct import EventLogger
@@ -59,7 +59,7 @@ class RingBuffer:
         with self._lock:
             self._buffer.append(value)
 
-    def get_all(self) -> List[float]:
+    def get_all(self) -> list[float]:
         """Get all samples (oldest first)."""
         with self._lock:
             return list(self._buffer)
@@ -74,7 +74,7 @@ class RingBuffer:
             self._buffer.clear()
 
 
-def _percentile(sorted_data: List[float], p: float) -> float:
+def _percentile(sorted_data: list[float], p: float) -> float:
     """Compute percentile from sorted data."""
     if not sorted_data:
         return 0.0
@@ -98,9 +98,9 @@ class PerfTracer:
       3. record(name, latency_ms) — manual recording
     """
 
-    def __init__(self, logger: Optional[EventLogger] = None):
+    def __init__(self, logger: EventLogger | None = None):
         self.logger = logger
-        self._traces: Dict[str, RingBuffer] = {}
+        self._traces: dict[str, RingBuffer] = {}
         self._traces_lock = threading.Lock()
         self._last_flush: float = time.time()
         self._flush_lock = threading.Lock()
@@ -114,7 +114,7 @@ class PerfTracer:
 
     # ── Recording ──
 
-    def record(self, name: str, latency_ms: float, metadata: Optional[Dict] = None):
+    def record(self, name: str, latency_ms: float, metadata: dict | None = None):
         """Record a latency measurement.
 
         Args:
@@ -183,7 +183,7 @@ class PerfTracer:
 
     # ── Histograms ──
 
-    def get_histogram(self, name: str) -> Dict:
+    def get_histogram(self, name: str) -> dict:
         """Compute histogram for a specific trace name.
 
         Returns:
@@ -218,7 +218,7 @@ class PerfTracer:
             "avg": round(sum(sorted_samples) / n, 3),
         }
 
-    def get_all_histograms(self) -> Dict[str, Dict]:
+    def get_all_histograms(self) -> dict[str, dict]:
         """Compute histograms for all traced paths.
 
         Returns:
@@ -230,7 +230,7 @@ class PerfTracer:
 
     # ── Bottleneck Detection ──
 
-    def detect_bottlenecks(self, threshold_ms: float = BOTTLENECK_THRESHOLD_MS) -> List[Dict]:
+    def detect_bottlenecks(self, threshold_ms: float = BOTTLENECK_THRESHOLD_MS) -> list[dict]:
         """Identify traced paths with p95 latency exceeding threshold.
 
         Args:
@@ -328,7 +328,7 @@ class PerfTracer:
 
     # ── Report ──
 
-    def get_perf_report(self) -> Dict:
+    def get_perf_report(self) -> dict:
         """Generate a full performance report.
 
         Returns:
@@ -362,11 +362,11 @@ class PerfTracer:
 
 # ── Global Tracer ──
 
-_global_tracer: Optional[PerfTracer] = None
+_global_tracer: PerfTracer | None = None
 _global_lock = threading.Lock()
 
 
-def get_tracer(logger: Optional[EventLogger] = None) -> PerfTracer:
+def get_tracer(logger: EventLogger | None = None) -> PerfTracer:
     """Get or create the global PerfTracer instance."""
     global _global_tracer
     with _global_lock:

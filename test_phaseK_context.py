@@ -107,19 +107,19 @@ class TestDeepContextIntentClassification(unittest.TestCase):
     """Test deep context intent classification."""
 
     def test_classify_screen_summary(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("what do you see on my screen")
         self.assertEqual(cls, RequestClass.DEEP_CONTEXT_QUERY)
         self.assertEqual(sub, "screen_summary")
 
     def test_classify_selected_text(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("what text is highlighted")
         self.assertEqual(cls, RequestClass.DEEP_CONTEXT_QUERY)
         self.assertEqual(sub, "selected_text")
 
     def test_classify_visible_error(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("what is this error")
         self.assertEqual(cls, RequestClass.DEEP_CONTEXT_QUERY)
         self.assertEqual(sub, "visible_error")

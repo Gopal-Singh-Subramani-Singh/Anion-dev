@@ -17,19 +17,19 @@ import os
 import sys
 import time
 import uuid
-from dataclasses import dataclass, field, asdict
-from typing import Dict, List, Optional, Tuple
+from dataclasses import asdict, dataclass, field
 
 import gi
+
 gi.require_version('GLib', '2.0')
 from gi.repository import GLib
-
 from pydbus import SessionBus
 from pydbus.generic import signal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from anion_ct import EventLogger, LocalSummarizer
 import threading
+
+from anion_ct import EventLogger, LocalSummarizer
 
 try:
     import psutil
@@ -102,9 +102,9 @@ class Suggestion:
     confidence_score: float = 0.0
     source_rule: str = ""
     created_at: str = ""
-    metadata: Dict = field(default_factory=dict)
+    metadata: dict = field(default_factory=dict)
 
-    def to_dict(self) -> Dict:
+    def to_dict(self) -> dict:
         d = asdict(self)
         # Flatten common metadata fields for UI compatibility
         d["workspace_id"] = self.metadata.get("workspace_id", 0)
@@ -136,8 +136,8 @@ class SuggestionScorer:
         self.logger = logger
         self.bus = bus
 
-    def score(self, suggestion_type: str, raw_context: Dict,
-              state: Dict, memory_facts: List[Dict]) -> float:
+    def score(self, suggestion_type: str, raw_context: dict,
+              state: dict, memory_facts: list[dict]) -> float:
         """Compute final score for a suggestion type given current context."""
         cr = self._context_relevance(suggestion_type, raw_context)
         wr = self._workspace_relevance(suggestion_type, state)
@@ -149,7 +149,7 @@ class SuggestionScorer:
         total = cr + wr + rc + fr - dp + pb
         return max(0.0, min(1.0, total))
 
-    def _context_relevance(self, stype: str, ctx: Dict) -> float:
+    def _context_relevance(self, stype: str, ctx: dict) -> float:
         """Score based on how well the suggestion matches recent context."""
         activity = ctx.get("recent_activity_level", 0)
         cpu = ctx.get("cpu_load", 50.0)
@@ -175,7 +175,7 @@ class SuggestionScorer:
         # Default moderate relevance for other types
         return self.W_CONTEXT * 0.5
 
-    def _workspace_relevance(self, stype: str, state: Dict) -> float:
+    def _workspace_relevance(self, stype: str, state: dict) -> float:
         """Score based on active workspace match."""
         has_active = bool(state.get("active_workspace_id"))
         if stype in ("resume_workspace", "idle_workspace_resume"):
@@ -186,7 +186,7 @@ class SuggestionScorer:
             return self.W_WORKSPACE if has_active else self.W_WORKSPACE * 0.3
         return self.W_WORKSPACE * 0.3
 
-    def _recency(self, ctx: Dict) -> float:
+    def _recency(self, ctx: dict) -> float:
         """Recent actions weighted higher."""
         activity = ctx.get("recent_activity_level", 0)
         if activity > 20:
@@ -234,7 +234,7 @@ class SuggestionScorer:
         # Each dismissal adds 0.06 penalty, capped at W_DISMISSAL
         return min(self.W_DISMISSAL, count * 0.06)
 
-    def _personalization_boost(self, stype: str, memory_facts: List[Dict]) -> float:
+    def _personalization_boost(self, stype: str, memory_facts: list[dict]) -> float:
         """Boost from matching memory_facts."""
         if not memory_facts:
             return 0.0
@@ -287,20 +287,20 @@ class CoordinatorEngine:
     def __init__(self, logger: EventLogger, bus, max_visible: int = 8):
         self.logger = logger
         self.bus = bus
-        self._last_state: Dict = {}
-        self._suggestion_cooldowns: Dict[str, float] = {}
+        self._last_state: dict = {}
+        self._suggestion_cooldowns: dict[str, float] = {}
         self._max_visible = max_visible
         self._scorer = SuggestionScorer(logger, bus)
-        self._active_suggestions: Dict[str, Suggestion] = {}  # id -> Suggestion
+        self._active_suggestions: dict[str, Suggestion] = {}  # id -> Suggestion
         self._llm = LocalSummarizer(model="qwen2.5-coder:3b")
-        self._ai_candidates: List[Suggestion] = []
+        self._ai_candidates: list[Suggestion] = []
         self._ai_lock = threading.Lock()
         self._ai_thread_running = True
         self._ai_thread = threading.Thread(target=self._ai_evaluation_loop, daemon=True)
         self._ai_thread.start()
 
         # Phase 7 Hardening: Behavior engine (fail-safe init)
-        self._behavior: Optional[Any] = None
+        self._behavior: Any | None = None
         if HAS_BEHAVIOR:
             try:
                 self._behavior = BehaviorEngine(logger)
@@ -316,7 +316,7 @@ class CoordinatorEngine:
                 self._resource_monitor = None
 
         # Phase 8 Hardening: Circuit breakers for key subsystems (fail-safe init)
-        self._guards: Dict[str, Any] = {}
+        self._guards: dict[str, Any] = {}
         if HAS_CIRCUIT_BREAKER:
             try:
                 for name in ("dbus_workspace", "dbus_context", "dbus_memory", "llm_suggestions"):
@@ -336,7 +336,7 @@ class CoordinatorEngine:
 
     # ── State Aggregation ──
 
-    def aggregate_state(self) -> Dict:
+    def aggregate_state(self) -> dict:
         """Collect current system state from all available sources."""
         state = {
             "ts": _iso_now(),
@@ -392,7 +392,7 @@ class CoordinatorEngine:
         self._last_state = state
         return state
 
-    def store_state(self, state: Dict):
+    def store_state(self, state: dict):
         """Persist a state snapshot to the coordinator_state table."""
         try:
             with self.logger._lock:
@@ -415,11 +415,11 @@ class CoordinatorEngine:
                      }))
                 )
                 self.logger._conn.commit()
-        except Exception as e:
+        except Exception:
             # Drop the transient error rather than crashing the tick
             pass
 
-    def get_latest_state(self) -> Dict:
+    def get_latest_state(self) -> dict:
         """Read the most recent state from DB."""
         try:
             with self.logger._lock:
@@ -434,7 +434,7 @@ class CoordinatorEngine:
 
     # ── Memory Facts Fetch ──
 
-    def _fetch_memory_facts(self) -> List[Dict]:
+    def _fetch_memory_facts(self) -> list[dict]:
         """Fetch relevant memory facts for personalization."""
         try:
             mem_srv = self.bus.get("org.anion.v1.Memory")
@@ -450,11 +450,11 @@ class CoordinatorEngine:
         """Background thread invoking the LocalSummarizer organically every 60s."""
         while self._ai_thread_running:
             time.sleep(60) # async polling interval to avoid system lag
-            
+
             try:
                 state = self.aggregate_state()
                 memory_facts = self._fetch_memory_facts()
-                
+
                 # Format prompt for the generic LLM
                 prompt = (
                     "You are the Anion OS suggestion engine. You run in the background and suggest actions to the user based on their context.\n"
@@ -462,19 +462,19 @@ class CoordinatorEngine:
                     f"Memory/Habits: {json.dumps(memory_facts)}\n"
                     "Provide a JSON list of strictly 0 to 3 suggestion objects. Each object MUST have these keys: 'type' (short string ID), 'message' (context-aware text), 'confidence' (float 0.1-0.9), 'action_id' (a unique string mapped to standard OS actions like resume_workspace or custom ones). Reply ONLY with the JSON array, nothing else."
                 )
-                
+
                 response_str = self._llm.generate(prompt)
-                
+
                 # Try to parse the strictly defined JSON output
                 # LLM wrappers may include markdown ticks
                 raw_json = response_str.strip()
                 if raw_json.startswith("```json"): raw_json = raw_json[7:]
                 if raw_json.startswith("```"): raw_json = raw_json[3:]
                 if raw_json.endswith("```"): raw_json = raw_json[:-3]
-                
+
                 data = json.loads(raw_json.strip())
                 new_candidates = []
-                
+
                 for item in data:
                     if not isinstance(item, dict): continue
                     stype = item.get("type", "generic_suggestion")
@@ -488,18 +488,18 @@ class CoordinatorEngine:
                         created_at=_iso_now(),
                         metadata={"action_id": item.get("action_id", stype)}
                     ))
-                
+
                 with self._ai_lock:
                     self._ai_candidates = new_candidates
-                    
+
             except Exception as e:
                 # Log the actual parsing or LLM error
                 print(f"[anion-coordinator] LLM background loop error: {e}")
                 pass
 
-    def evaluate_scored_suggestions(self, state: Dict) -> List[Suggestion]:
+    def evaluate_scored_suggestions(self, state: dict) -> list[Suggestion]:
         """Run AI + deterministic cross-device rules, score, filter, and return sorted."""
-        candidates: List[Suggestion] = []
+        candidates: list[Suggestion] = []
         memory_facts = self._fetch_memory_facts()
 
         with self._ai_lock:
@@ -548,7 +548,7 @@ class CoordinatorEngine:
 
         return result
 
-    def _generate_cross_device_suggestions(self, state: Dict) -> List[Suggestion]:
+    def _generate_cross_device_suggestions(self, state: dict) -> list[Suggestion]:
         """Phase 9: Deterministic cross-device suggestions.
         These always run alongside LLM to ensure critical sync events are surfaced.
         """
@@ -614,7 +614,7 @@ class CoordinatorEngine:
 
         return suggestions
 
-    def _check_recent_device_activity(self) -> Optional[Dict]:
+    def _check_recent_device_activity(self) -> dict | None:
         """Check if any trusted device was recently active (last 30 min)."""
         try:
             cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -634,7 +634,7 @@ class CoordinatorEngine:
             pass
         return None
 
-    def _generate_triage_suggestions(self, state: Dict) -> List[Suggestion]:
+    def _generate_triage_suggestions(self, state: dict) -> list[Suggestion]:
         """Phase 10: Generate triage-based suggestions by querying the Triage service."""
         suggestions = []
         try:
@@ -672,11 +672,11 @@ class CoordinatorEngine:
             pass
         return suggestions
 
-    def _filter_suggestions(self, candidates: List[Suggestion]) -> List[Suggestion]:
+    def _filter_suggestions(self, candidates: list[Suggestion]) -> list[Suggestion]:
         """Apply cooldown, dedup, and min-score filter."""
         now = time.time()
         result = []
-        seen_types: Dict[str, bool] = {}
+        seen_types: dict[str, bool] = {}
 
         for s in candidates:
             # Min score filter
@@ -703,7 +703,7 @@ class CoordinatorEngine:
 
     # ── Legacy evaluate_suggestions (for backward compat) ──
 
-    def evaluate_suggestions(self, state: Dict) -> List[Dict]:
+    def evaluate_suggestions(self, state: dict) -> list[dict]:
         """Backward-compatible: returns list of dicts."""
         scored = self.evaluate_scored_suggestions(state)
         return [s.to_dict() for s in scored]
@@ -762,7 +762,7 @@ class CoordinatorEngine:
 
     # ── Periodic Tick ──
 
-    def tick(self) -> Dict:
+    def tick(self) -> dict:
         """Single coordinator tick: aggregate → store → suggest → behavior filter → emit."""
         # Phase 8 Hardening: Instrument tick latency
         _tick_t0 = time.time()
@@ -835,7 +835,7 @@ class CoordinatorEngine:
             }
         return result
 
-    def get_recent_suggestions(self, limit: int = 10) -> List[Dict]:
+    def get_recent_suggestions(self, limit: int = 10) -> list[dict]:
         """Read recent suggestions from the events table."""
         try:
             with self.logger._lock:
@@ -853,7 +853,7 @@ class CoordinatorEngine:
         except Exception:
             return []
 
-    def get_scored_suggestions(self, limit: int = 10) -> List[Dict]:
+    def get_scored_suggestions(self, limit: int = 10) -> list[dict]:
         """Get current scored suggestions (fresh evaluation)."""
         state = self.aggregate_state()
         scored = self.evaluate_scored_suggestions(state)
@@ -870,11 +870,11 @@ class CoordinatorEngine:
             except Exception:
                 pass
         try:
-            with open("/proc/loadavg", "r") as f:
+            with open("/proc/loadavg") as f:
                 load1 = float(f.read().split()[0])
                 cpu_count = os.cpu_count() or 1
                 cpu_pct = min(100.0, (load1 / cpu_count) * 100.0)
-            with open("/proc/meminfo", "r") as f:
+            with open("/proc/meminfo") as f:
                 lines = f.readlines()
                 mem_total = mem_avail = 0
                 for line in lines:
@@ -939,7 +939,7 @@ class CoordinatorEngine:
         except Exception:
             return 0
 
-    def _check_remote_workspaces(self) -> Optional[Dict]:
+    def _check_remote_workspaces(self) -> dict | None:
         try:
             with self.logger._lock:
                 cur = self.logger._conn.cursor()
@@ -962,7 +962,7 @@ class CoordinatorEngine:
             pass
         return None
 
-    def _check_remote_clipboard(self) -> Optional[Dict]:
+    def _check_remote_clipboard(self) -> dict | None:
         try:
             with self.logger._lock:
                 cur = self.logger._conn.cursor()

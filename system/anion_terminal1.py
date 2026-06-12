@@ -1,35 +1,41 @@
 #!/usr/bin/env python3
 # ANION — AI Shell Wrapper (Local-Only, Smarter Install + Self-Heal)
 SUPPRESS_RAW_IF_FILE_TABLE = True   # hide raw lines when table is shown
-MAX_TABLE_ROWS = 200   
+MAX_TABLE_ROWS = 200
 BEGINNER_MODE_DEFAULT = True             # cap rows (for speed/clarity)
-import os, re, json, time, signal, getpass, subprocess
-from datetime import datetime
-from typing import Dict, Any, Optional, List
+import difflib
+import getpass
+import glob
+import importlib.util
+import json
+import mimetypes
+import multiprocessing as mp
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import traceback
+from datetime import datetime, timezone
+from datetime import datetime as _dt
+from pathlib import Path
+from typing import Any
+
+import psutil
 import requests
-import glob, pathlib, mimetypes, shutil, threading
+from aniond_client import AnionDLoggerAdapter, call
+from rich import box
+from rich.align import Align
+from rich.console import Console
+from rich.layout import Layout
 from rich.live import Live
 from rich.panel import Panel
-from rich.layout import Layout
-from rich.progress import Progress
-from rich.align import Align
 from rich.table import Table
-from rich import box
-import re
-import json
-import psutil
-import difflib
-import importlib.util, traceback, multiprocessing as mp, uuid, textwrap
-from pathlib import Path
-from rich.console import Console
-from rich.table import Table
-from rich import box
-from datetime import datetime as _dt
-import sys
-from aniond_client import AnionDLoggerAdapter
-from aniond_client import call
+
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-import mimetypes, pathlib, shutil
 try:
     from anion_ct import EventLogger
 except ImportError:
@@ -41,8 +47,8 @@ except Exception:
     AnionDLoggerAdapter = None
 # --- START VENV & PATH AUTO-ACTIVATION ---
 import os
-import sys
 import site
+import sys
 
 # Define the script's directory *first*, so we can always use it
 try:
@@ -58,7 +64,7 @@ if script_dir not in sys.path:
 if sys.prefix == sys.base_prefix:
     # We are NOT in a venv. We need to find and activate it.
     venv_dir = os.path.join(script_dir, '.venv')
-    
+
     # Build the path to site-packages
     py_version = f"python{sys.version_info.major}.{sys.version_info.minor}"
     site_packages = os.path.join(venv_dir, 'lib', py_version, 'site-packages')
@@ -75,6 +81,94 @@ PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
 PLUGINS_CONFIG = PLUGINS_DIR / "config.json"
 
 _console = Console()
+
+# ─── anion_term integration ─────────────────────────────────────────
+# Optional package that adds AI-layered control-plane behaviour to the
+# terminal: persisted file-search history, LLM-aware recovery
+# suggestions, risk-aware previews, and token streaming. Each
+# integration point falls back to the legacy in-file behaviour if the
+# package is missing or any call raises, so the terminal keeps
+# working even when something here is broken or absent.
+try:
+    from anion_term.continuity import (
+        build_continuity_prefix as _anion_build_continuity_prefix,
+    )
+    from anion_term.history import PersistedFileSearchHistory as _AnionFileHistory
+    from anion_term.preview import (
+        preview_shell_command as _anion_preview_shell_command,
+    )
+    from anion_term.recovery import (
+        ExecutionFailure as _AnionExecutionFailure,
+    )
+    from anion_term.recovery import (
+        suggest_recovery as _anion_suggest_recovery,
+    )
+    from anion_term.streaming import stream_chat as _anion_stream_chat
+    _ANION_TERM_AVAILABLE = True
+except Exception as _exc:
+    _AnionFileHistory = None  # type: ignore
+    _anion_suggest_recovery = None  # type: ignore
+    _AnionExecutionFailure = None  # type: ignore
+    _anion_preview_shell_command = None  # type: ignore
+    _anion_stream_chat = None  # type: ignore
+    _anion_build_continuity_prefix = None  # type: ignore
+    _ANION_TERM_AVAILABLE = False
+    # Non-fatal — the terminal works without these features.
+    try:
+        print(f"[anion_term] not available: {type(_exc).__name__}: {_exc}")
+    except Exception:
+        pass
+
+# Lazy singleton so importing this module is cheap and tests can
+# replace the instance.
+_anion_file_history = None
+
+
+def _get_file_history():
+    """Return the process-wide PersistedFileSearchHistory instance, or
+    None if the package is unavailable / DB couldn't be opened."""
+    global _anion_file_history
+    if not _ANION_TERM_AVAILABLE or _AnionFileHistory is None:
+        return None
+    if _anion_file_history is None:
+        try:
+            _anion_file_history = _AnionFileHistory()
+        except Exception:
+            _anion_file_history = False  # mark as broken, don't retry
+    return _anion_file_history if _anion_file_history else None
+
+
+# Module-level overrides for the continuity prefix injection. Tests
+# (and users with a non-default events.db location) can set these
+# without touching the function call sites. Defaults of None / 2
+# mean: read from anion_term.continuity.DEFAULT_DB_PATH and surface
+# the two newest clean summaries.
+_ANION_CONTINUITY_DB_PATH: str | None = None
+_ANION_CONTINUITY_LIMIT: int = 2
+
+
+def _anion_continuity_prefix() -> str:
+    """Return the continuity prefix text, or '' on any error.
+
+    Pulls recent session summaries from ~/.anion/context/events.db
+    and formats them as a markdown block suitable for prepending to
+    the system prompt of the chat path. Best-effort: silent when
+    anion_term.continuity is unavailable, the DB is missing/locked,
+    or anything raises. The terminal must keep working even when
+    continuity injection is broken.
+    """
+    if _anion_build_continuity_prefix is None:
+        return ""
+    try:
+        bundle = _anion_build_continuity_prefix(
+            db_path=_ANION_CONTINUITY_DB_PATH,
+            limit=_ANION_CONTINUITY_LIMIT,
+        )
+        return (bundle.prefix_text or "").strip()
+    except Exception:
+        return ""
+# ─── end anion_term integration ─────────────────────────────────────
+
 # ----------------------------
 # FS v1: last search cache
 # ----------------------------
@@ -86,14 +180,35 @@ def _cache_files_search_results(results: list[dict], k: int = 50) -> None:
     global LAST_FILE_RESULTS, LAST_FILE_INDEX
     LAST_FILE_RESULTS = list(results or [])[: max(1, min(int(k or 50), 200))]
     LAST_FILE_INDEX = {i + 1: r for i, r in enumerate(LAST_FILE_RESULTS)}
+    # Mirror to the persisted history DB so `open result N` survives
+    # restart. Failure here is non-fatal — in-memory cache above is
+    # the source of truth for the current process.
+    _hist = _get_file_history()
+    if _hist is not None:
+        try:
+            _hist.record_search("", LAST_FILE_RESULTS)
+        except Exception:
+            pass
 
 
 def _get_cached_result_path(idx: int) -> str:
     r = LAST_FILE_INDEX.get(int(idx))
-    if not isinstance(r, dict):
-        return ""
-    return (r.get("path") or "").strip()
-from datetime import datetime
+    if isinstance(r, dict):
+        path = (r.get("path") or "").strip()
+        if path:
+            return path
+    # In-memory miss (e.g. fresh terminal that hasn't searched yet
+    # this process): fall back to the persisted DB so cross-restart
+    # `open result N` works against the previous session's results.
+    _hist = _get_file_history()
+    if _hist is not None:
+        try:
+            persisted = _hist.get_path_by_index(idx)
+            if persisted:
+                return persisted
+        except Exception:
+            pass
+    return ""
 
 def _fmt_mtime(ts):
     try:
@@ -170,7 +285,6 @@ def _rewrite_open_result(text: str) -> str | None:
 
     return None
 
-from datetime import datetime
 
 def _fmt_time(ts):
     """
@@ -206,7 +320,7 @@ def _rewrite_open_path(text: str) -> str | None:
       - show lines A-B of <path>
     into files_open_snippet("path", start, n_lines)
     """
-    import re, os
+    import re
 
     t = (text or "").strip()
 
@@ -280,7 +394,7 @@ def show_files_table(paths: list[str]) -> None:
             table.add_row(str(idx), os.path.basename(p) or p, _shorten(p), "?", "?", "?")
 
     _console.print(table)
-def _run_tool_string_in_terminal(shell: "AnionShell", tool_call: str) -> Dict[str, Any]:
+def _run_tool_string_in_terminal(shell: "AnionShell", tool_call: str) -> dict[str, Any]:
     """
     Execute a TOOL call string like:
       files_open_snippet("path", 1, 120)
@@ -543,7 +657,7 @@ def _view_file_inline(path: str, max_bytes: int = 200_000):
     try:
         if os.path.getsize(path) > max_bytes:
             _console.print("[yellow]file too large to view inline[/yellow]"); return
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             content = f.read()
         _console.rule(f"[dim]{path}[/dim]")
         _console.print(content)
@@ -579,15 +693,15 @@ ANSI = {"reset":"\033[0m","dim":"\033[2m","red":"\033[31m","green":"\033[32m","y
 def printc(text, color="reset", end="\n"): print(f"{ANSI.get(color,'')}{text}{ANSI['reset']}", end=end)
 def now_iso(): return datetime.now().isoformat(timespec="seconds")
 
-def append_history(entry: Dict[str, Any]):
+def append_history(entry: dict[str, Any]):
     with open(HISTORY_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 def load_history(n: int = 15):
     if not os.path.exists(HISTORY_PATH): return []
     rows = []
-    with open(HISTORY_PATH, "r", encoding="utf-8") as f:
-        for line in f: 
+    with open(HISTORY_PATH, encoding="utf-8") as f:
+        for line in f:
             line=line.strip()
             if line: rows.append(json.loads(line))
     return rows[-n:]
@@ -722,10 +836,39 @@ def _risk_level(cmd: str) -> str:
     return "MODERATE"
 
 import sys
+
 try:
     sys.stdin.flush()
 except Exception:
     pass
+
+
+def _anion_print_preview(cmd: str) -> None:
+    """Print a one-line risk-aware preview before destructive commands.
+
+    Best-effort: silent when anion_term.preview is unavailable or
+    raises. Callers should invoke this just before _confirm_for_risk
+    on commands that have side effects, so the user sees the
+    rule-classified risk + a plain-English summary in addition to the
+    legacy yellow/red prompt.
+    """
+    if _anion_preview_shell_command is None:
+        return
+    try:
+        # use_llm_for_high_risk=False keeps this path instant — pure
+        # regex classification and rule summary. The terminal can flip
+        # to True later when a model handle is wired through.
+        p = _anion_preview_shell_command(
+            cmd or "", use_llm_for_high_risk=False
+        )
+        if p.risk == "low":
+            return
+        marker = "🟡" if p.risk == "medium" else "🔴"
+        print(f"{marker} preview ({p.risk}): {p.summary}")
+    except Exception:
+        # Preview is decorative; never block execution because it broke.
+        pass
+
 
 def _confirm_for_risk(risk: str) -> bool:
     import sys
@@ -821,7 +964,10 @@ def monitor_live(refresh=0.5, exit_key="q"):
     Live Rich dashboard. Exit by pressing 'q' (default).
     We temporarily ignore Ctrl-C (SIGINT) while in monitor so ANION isn't killed.
     """
-    import sys, select, termios, tty, signal
+    import select
+    import sys
+    import termios
+    import tty
 
     # set terminal to cbreak so we can read single chars without Enter
     fd = sys.stdin.fileno()
@@ -859,7 +1005,7 @@ def monitor_live(refresh=0.5, exit_key="q"):
             procs.sort(key=lambda t: t[0], reverse=True)
             for _, p in procs[:20]:
                 info = p.as_dict(attrs=["pid","name","cpu_percent","memory_percent"])
-                table.add_row(str(info["pid"]), info.get("name") or "?", 
+                table.add_row(str(info["pid"]), info.get("name") or "?",
                               f"{(info.get('cpu_percent') or 0):.1f}", f"{(info.get('memory_percent') or 0):.1f}")
             return table
 
@@ -1009,15 +1155,17 @@ def render_file_listing_or_stdout(stdout: str, stderr: str):
 
 def sh(
     command: str,
-    cwd: Optional[str] = None,
-    env: Optional[Dict[str, str]] = None,
-    timeout: Optional[float] = None,
-) -> Dict[str, Any]:
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float | None = None,
+) -> dict[str, Any]:
     t0 = time.time()
     try:
+        import shlex
         proc = subprocess.run(
-            command,
-            shell=True,
+            shlex.split(command),
+            shell=False,
+            check=False,
             cwd=cwd,
             env=env,
             text=True,
@@ -1048,7 +1196,7 @@ def have(cmd: str) -> bool:
 
 def distro() -> str:
     try:
-        data = open("/etc/os-release","r",encoding="utf-8").read().lower()
+        data = open("/etc/os-release",encoding="utf-8").read().lower()
         if "ubuntu" in data or "debian" in data or "mint" in data: return "debian"
         if "fedora" in data: return "fedora"
         if "centos" in data or "rhel" in data: return "rhel"
@@ -1069,7 +1217,7 @@ def ollama_generate(prompt: str, model: str, images: list = None) -> str:
     }
     if images:
         payload["images"] = images
-        
+
     try:
         resp = requests.post(GENERATE_ENDPOINT, json=payload, timeout=None)
         resp.raise_for_status()
@@ -1077,6 +1225,63 @@ def ollama_generate(prompt: str, model: str, images: list = None) -> str:
         return data.get("response", "").strip()
     except Exception as e:
         return f"__ERR_AI__: {e}"
+
+
+def ollama_generate_stream(
+    prompt: str,
+    model: str,
+    on_token=None,
+    *,
+    system: str = "",
+    options: dict | None = None,
+    deadline: float = 60.0,
+) -> str:
+    """Streaming sibling of ollama_generate, returning the assembled text.
+
+    Routes through ``anion_term.streaming.stream_chat`` when available
+    so callers get sub-second first-token latency and incremental
+    rendering via ``on_token(chunk)``. Falls back to the blocking
+    ``ollama_generate`` whenever the streaming module is missing or
+    streaming itself fails — the caller's UX is unchanged in that
+    case, just non-incremental.
+
+    Args:
+      prompt:    The user prompt, identical shape to ``ollama_generate``.
+      model:     Ollama model name. Used for the fallback path; the
+                 streaming module routes via ModelRouter.local_provider.
+      on_token:  Callable receiving each text fragment as it arrives.
+                 The terminal's typical wiring is
+                 ``lambda s: print(s, end='', flush=True)``.
+      system:    Optional system prompt prepended to the request.
+      options:   Provider options (temperature, num_ctx, num_predict, ...).
+      deadline:  Total wall-clock budget. Past this, the wrapper cuts
+                 the stream and returns whatever was assembled.
+
+    Returns:
+      The full response text, never raises.
+    """
+    if _anion_stream_chat is not None:
+        try:
+            result = _anion_stream_chat(
+                prompt,
+                system=system,
+                on_token=on_token,
+                options=options or {"temperature": 0.2, "num_ctx": 16384},
+                deadline=deadline,
+                fallback=lambda: ollama_generate(prompt, model),
+            )
+            return result.text or ""
+        except Exception:
+            # Fall through to the blocking generator.
+            pass
+    text = ollama_generate(prompt, model)
+    if on_token and text:
+        try:
+            on_token(text)
+        except Exception:
+            pass
+    return text
+
 
 def _dedupe_repeat_blocks(text: str) -> str:
     t = (text or "").strip()
@@ -1132,6 +1337,19 @@ THOUGHT: User is greeting me.
 ACTION: CHAT: Hello! How can I help?
 """
 
+    # Optionally prepend a "Recent session context" block to the
+    # system prompt so the model has continuity across restarts.
+    # _anion_continuity_prefix() never raises and returns '' when
+    # anion_term.continuity is unavailable, the DB is missing, or
+    # there are no clean summaries to surface — leaving `system`
+    # exactly as it was before this block.
+    try:
+        _continuity = _anion_continuity_prefix()
+        if _continuity:
+            system = f"{system}\n\n--- CONTINUITY ---\n{_continuity}"
+    except Exception:
+        pass
+
     # --- PROMPT ASSEMBLY ---
     prompt = f"""{system}
 
@@ -1162,6 +1380,27 @@ def explain_command(model: str, cmd: str) -> str:
         return f"(explain error: {e})"
 
 def suggest_fix(model: str, cmd: str, stderr: str) -> str:
+    # Try the anion_term.recovery rule layer first — it's instant
+    # (no model call) and produces high-confidence concrete fixes
+    # for the common failure patterns (ModuleNotFoundError, command
+    # not found, port in use, etc.). Only when no rule fires do we
+    # spend a model call on the legacy LLM-based suggestion.
+    if _anion_suggest_recovery is not None and _AnionExecutionFailure is not None:
+        try:
+            failure = _AnionExecutionFailure(
+                command=cmd or "",
+                exit_code=1,
+                stderr=stderr or "",
+                cwd=os.getcwd(),
+            )
+            # skip_llm=True keeps this path purely rule-based and fast.
+            # The legacy LLM fallback below handles ambiguous failures.
+            r = _anion_suggest_recovery(failure, skip_llm=True)
+            if r.suggested_command and r.source == "rule":
+                return r.suggested_command
+        except Exception:
+            pass
+
     try:
         reply = ollama_generate(
             "Given a shell command and its error output, propose ONE corrected command. "
@@ -1178,7 +1417,7 @@ class SmartPackageOps:
         self.distro = distro()
         self.pm_order = self.detect_pm_order()
 
-    def detect_pm_order(self) -> List[str]:
+    def detect_pm_order(self) -> list[str]:
         order = []
         if self.distro == "debian":
             if have("apt"): order.append("apt")
@@ -1203,7 +1442,7 @@ class SmartPackageOps:
         # quick check of cache age; here we simply ensure lists exist then update on 404 errors later
         return
 
-    def apt_search(self, query: str) -> List[str]:
+    def apt_search(self, query: str) -> list[str]:
         res = sh(f"apt-cache search -n '^{query}$' || true")
         names = []
         for line in res["stdout"].splitlines():
@@ -1220,7 +1459,7 @@ class SmartPackageOps:
                 names.append(pkg)
         return names[:5]
 
-    def apt_install(self, pkg: str) -> Dict[str, Any]:
+    def apt_install(self, pkg: str) -> dict[str, Any]:
         # Try without sudo first; if permission errors, retry with sudo
         cmds = [f"apt-get install -y {shlex_escape(pkg)}"]
         for c in cmds:
@@ -1237,7 +1476,7 @@ class SmartPackageOps:
                 return r2
         return r
 
-    def apt_remove(self, pkg: str) -> Dict[str, Any]:
+    def apt_remove(self, pkg: str) -> dict[str, Any]:
         r = sh(f"sudo apt-get remove -y {shlex_escape(pkg)}")
         if r["returncode"] != 0 and "Could not open lock file" in r["stderr"]:
             time.sleep(3)
@@ -1245,7 +1484,7 @@ class SmartPackageOps:
         return r
 
     # --- SNAP helpers ---
-    def snap_search(self, query: str) -> List[str]:
+    def snap_search(self, query: str) -> list[str]:
         r = sh(f"snap find {shlex_escape(query)} || true", timeout=120)
         names = []
         for line in r["stdout"].splitlines()[1:]:
@@ -1253,23 +1492,23 @@ class SmartPackageOps:
             if parts: names.append(parts[0])
         return names[:5]
 
-    def snap_install(self, pkg: str, classic: bool=False) -> Dict[str, Any]:
+    def snap_install(self, pkg: str, classic: bool=False) -> dict[str, Any]:
         flag = " --classic" if classic else ""
         return sh(f"sudo snap install {shlex_escape(pkg)}{flag}", timeout=600)
 
-    def snap_remove(self, pkg: str) -> Dict[str, Any]:
+    def snap_remove(self, pkg: str) -> dict[str, Any]:
         return sh(f"sudo snap remove {shlex_escape(pkg)}")
 
     # --- FLATPAK helpers ---
-    def flatpak_search(self, query: str) -> List[str]:
+    def flatpak_search(self, query: str) -> list[str]:
         r = sh(f"flatpak search --columns=application {shlex_escape(query)} || true")
         names = [ln.strip() for ln in r["stdout"].splitlines() if ln.strip()]
         return names[:5]
 
-    def flatpak_install(self, app_id: str) -> Dict[str, Any]:
+    def flatpak_install(self, app_id: str) -> dict[str, Any]:
         return sh(f"flatpak install -y flathub {shlex_escape(app_id)}", timeout=600)
 
-    def flatpak_remove(self, app_id: str) -> Dict[str, Any]:
+    def flatpak_remove(self, app_id: str) -> dict[str, Any]:
         return sh(f"flatpak uninstall -y {shlex_escape(app_id)}")
 
     # --- DNF/PACMAN/YAY minimal helpers (best-effort) ---
@@ -1281,7 +1520,7 @@ class SmartPackageOps:
     def yay_remove(self, pkg: str): return sh(f"yay -R --noconfirm {shlex_escape(pkg)}")
 
     # --- Public API ---
-    def smart_install(self, raw: str) -> Dict[str, Any]:
+    def smart_install(self, raw: str) -> dict[str, Any]:
         """
         Try to install by discovering the correct package across available managers.
         No static map; we probe locally (search) and choose a viable path.
@@ -1354,7 +1593,7 @@ class SmartPackageOps:
         # If we reach here, nothing succeeded
         return {"returncode": 2, "stdout":"", "stderr":"No viable package candidate found across available managers.", "duration":0.0}
 
-    def smart_remove(self, raw: str) -> Dict[str, Any]:
+    def smart_remove(self, raw: str) -> dict[str, Any]:
         q = raw.strip().lower()
         candidate_names = [q] + list(dict.fromkeys(re.split(r"[^a-z0-9+.-]+", q)))
         for pm in self.pm_order:
@@ -1396,6 +1635,187 @@ def _json_load(path: Path, default):
 def _json_save(path: Path, data):
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
+
+# ─── Plugin sandbox-lite ─────────────────────────────────────────────
+#
+# Hardening layered on top of the existing multiprocessing isolation
+# in PluginManager._worker. This is the "lite" tier — it adds
+# resource limits, a stricter default timeout, an audit log, and an
+# advisory capabilities declaration. It does NOT add filesystem or
+# network confinement; that's the "real sandbox" follow-up that
+# requires picking a threat model (bubblewrap / namespaces / seccomp)
+# the user wants to commit to.
+#
+# Threat model addressed by this tier:
+#   - Plugin allocates 16 GiB and OOM-kills the desktop. → RLIMIT_AS
+#   - Plugin runs forever in a tight loop. → RLIMIT_CPU + call timeout
+#   - Plugin opens 100k files and exhausts NOFILE. → RLIMIT_NOFILE
+#   - Plugin writes a 50 GiB file to disk. → RLIMIT_FSIZE
+#   - Operator can't tell what plugins did when something goes wrong.
+#       → audit log with one JSON line per invocation.
+#
+# Threat model NOT addressed:
+#   - Plugin reads ~/.ssh/id_rsa. (deferred — needs FS confinement)
+#   - Plugin makes outbound HTTP. (deferred — needs net namespace)
+#   - Plugin author lies about declared capabilities. (deferred —
+#     enforcement requires syscall filtering or wrapped APIs)
+
+PLUGIN_AUDIT_LOG = Path(os.path.expanduser("~/.anion/plugin_audit.log"))
+
+# Multiprocessing context for plugin workers. We prefer 'forkserver'
+# so worker startup is fast and consistent regardless of how much the
+# main process has loaded, AND so we never fork from a multi-threaded
+# parent (rich.Live spinners, aria timers, etc.) — fork-after-thread
+# is documented as undefined behaviour and CPython 3.12 emits a
+# DeprecationWarning. forkserver creates a small idle intermediary at
+# first use and forks workers from there. Falls back to the default
+# context if forkserver isn't available for any reason.
+try:
+    _PLUGIN_MP_CTX = mp.get_context("forkserver")
+except Exception:  # pragma: no cover — default ctx is the fallback
+    _PLUGIN_MP_CTX = mp
+
+# Hard ceilings — even a malicious META cannot exceed these. Soft
+# defaults are what kicks in when META omits the field.
+PLUGIN_SANDBOX_LIMITS = {
+    "default_timeout_s": 30,
+    "max_timeout_s": 300,
+    "default_memory_mb": 256,
+    "max_memory_mb": 1024,
+    "default_max_fds": 64,
+    "max_max_fds": 1024,
+    "default_max_fsize_mb": 10,
+    "max_max_fsize_mb": 256,
+}
+
+
+def _resolve_plugin_limits(meta: dict | None) -> dict:
+    """Pick the effective sandbox limits for a plugin given its META.
+
+    Plugins can override the defaults by declaring fields in their
+    META dict, but the values are clamped to the ceilings in
+    PLUGIN_SANDBOX_LIMITS. Bad/missing values silently fall back to
+    the default.
+
+    Returns a dict with: timeout_s, memory_mb, max_fds, max_fsize_mb,
+    capabilities (list[str], advisory only).
+    """
+    s = PLUGIN_SANDBOX_LIMITS
+    m = meta or {}
+
+    def _clamp(name: str, default_key: str, max_key: str, cast=int) -> int:
+        try:
+            v = cast(m.get(name, s[default_key]))
+        except Exception:
+            v = s[default_key]
+        return max(1, min(int(v), int(s[max_key])))
+
+    caps = m.get("capabilities") or []
+    if not isinstance(caps, list):
+        caps = []
+    # Advisory only — clean up to a list of short strings.
+    caps = [str(c)[:64] for c in caps if c is not None][:32]
+
+    return {
+        "timeout_s": _clamp("timeout_s", "default_timeout_s", "max_timeout_s"),
+        "memory_mb": _clamp(
+            "max_memory_mb", "default_memory_mb", "max_memory_mb"
+        ),
+        "max_fds": _clamp("max_fds", "default_max_fds", "max_max_fds"),
+        "max_fsize_mb": _clamp(
+            "max_fsize_mb", "default_max_fsize_mb", "max_max_fsize_mb"
+        ),
+        "capabilities": caps,
+    }
+
+
+def _apply_plugin_rlimits(limits: dict, *, set_func=None) -> list:
+    """Apply soft+hard rlimits derived from `limits`. Linux-only.
+
+    Best-effort — silently no-ops on non-Linux (where the resource
+    module's RLIMIT_* constants vary) and on individual setrlimit
+    failures. Returns a list of (name, applied_soft_value) pairs so
+    callers can audit what was actually applied.
+
+    Args:
+      limits: dict from _resolve_plugin_limits.
+      set_func: injection point for tests so we can verify the calls
+        without actually capping the test process. Defaults to
+        resource.setrlimit.
+    """
+    applied = []
+    try:
+        import resource as _resource
+    except Exception:
+        return applied
+
+    setter = set_func or _resource.setrlimit
+
+    # Memory (RLIMIT_AS) — virtual address space cap.
+    try:
+        b = int(limits.get("memory_mb", 256)) * 1024 * 1024
+        setter(_resource.RLIMIT_AS, (b, b))
+        applied.append(("RLIMIT_AS", b))
+    except Exception:
+        pass
+
+    # CPU seconds. Soft = timeout (so we kill the runaway), hard =
+    # timeout + 5s grace before SIGKILL.
+    try:
+        cpu_soft = int(limits.get("timeout_s", 30))
+        cpu_hard = cpu_soft + 5
+        setter(_resource.RLIMIT_CPU, (cpu_soft, cpu_hard))
+        applied.append(("RLIMIT_CPU", cpu_soft))
+    except Exception:
+        pass
+
+    # Open file descriptors.
+    try:
+        n = int(limits.get("max_fds", 64))
+        setter(_resource.RLIMIT_NOFILE, (n, n))
+        applied.append(("RLIMIT_NOFILE", n))
+    except Exception:
+        pass
+
+    # Max file size the plugin can create / extend (bytes).
+    try:
+        b = int(limits.get("max_fsize_mb", 10)) * 1024 * 1024
+        setter(_resource.RLIMIT_FSIZE, (b, b))
+        applied.append(("RLIMIT_FSIZE", b))
+    except Exception:
+        pass
+
+    return applied
+
+
+def _audit_plugin_call(record: dict, *, log_path: Path | None = None) -> bool:
+    """Append one JSON line to the plugin audit log.
+
+    Best-effort — never raises. Returns True iff the line was written.
+    Truncates payload preview to keep the log readable; full output
+    still flows to the caller.
+    """
+    path = log_path or PLUGIN_AUDIT_LOG
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Sanitize the record so we don't dump 4 MB of plugin output
+        # into a single log line.
+        rec = dict(record or {})
+        if "return_preview" in rec and isinstance(rec["return_preview"], str):
+            rec["return_preview"] = rec["return_preview"][:500]
+        if "args" in rec and isinstance(rec["args"], list):
+            rec["args"] = [str(a)[:80] for a in rec["args"][:16]]
+        rec.setdefault("ts", _dt.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return True
+    except Exception:
+        return False
+
+
+# ─── end Plugin sandbox-lite ─────────────────────────────────────────
+
+
 class PluginManager:
     """
     Loads plugins from ~/.anion_plugins/*.py
@@ -1415,37 +1835,36 @@ class PluginManager:
 
     # ---------- loading ----------
     def _load_file(self, path: Path):
-        name = path.stem
-        spec = importlib.util.spec_from_file_location(f"anion_plugin_{name}", str(path))
-        mod = importlib.util.module_from_spec(spec)
+        # SECURITY: discover plugins by PARSING, never executing. Running
+        # exec_module here would run untrusted plugin top-level code in the
+        # main (unsandboxed) process. Actual execution happens only in the
+        # rlimited subprocess worker. Returns a PluginRecord or None.
         try:
-            spec.loader.exec_module(mod)  # type: ignore
-        except Exception as e:
-            printc(f"[Plugin load error] {name}: {e}", "red")
-            traceback.print_exc()
+            from anion_sandbox import extract_plugin_info
+        except Exception:
             return None
-        return mod
+        return extract_plugin_info(path)
 
     def reload_all(self):
         self.reg.clear(); self.meta.clear()
         for f in PLUGINS_DIR.glob("*.py"):
-            mod = self._load_file(f)
-            if not mod or not hasattr(mod, "run"):
+            rec = self._load_file(f)
+            if not rec or not rec.has_run:
                 continue
             name = f.stem
-            self.reg[name] = mod
-            self.meta[name] = getattr(mod, "META", {"name": name, "version":"0.0.0", "description":""})
+            self.reg[name] = rec
+            self.meta[name] = rec.meta or {"name": name, "version": "0.0.0", "description": ""}
             self.enabled[name] = bool(self.cfg["enabled"].get(name, True))
 
     def reload_one(self, name: str):
         f = PLUGINS_DIR / f"{name}.py"
         if not f.exists():
             return f"no such plugin: {name}"
-        mod = self._load_file(f)
-        if not mod or not hasattr(mod, "run"):
+        rec = self._load_file(f)
+        if not rec or not rec.has_run:
             return f"failed to load plugin: {name}"
-        self.reg[name] = mod
-        self.meta[name] = getattr(mod, "META", {"name": name, "version":"0.0.0", "description":""})
+        self.reg[name] = rec
+        self.meta[name] = rec.meta or {"name": name, "version": "0.0.0", "description": ""}
         return f"reloaded {name}"
 
     # ---------- config / enable ----------
@@ -1469,10 +1888,15 @@ class PluginManager:
 
     # ---------- execution ----------
     def _make_ctx(self, name: str):
-        # safe helpers routed through ANION shell
-        def sh_cmd(cmd, timeout=500):
-            return sh(cmd, timeout=timeout)
-
+        # The ctx dict is sent to the worker via multiprocessing
+        # (forkserver / spawn / fork-pickled), so every value MUST be
+        # picklable. Lambdas captured here would break forkserver, so
+        # the previous `sh` and `ollama_generate` callables have been
+        # removed — plugins that need shell or LLM access should call
+        # `subprocess.run(...)` and the Ollama HTTP API directly. The
+        # keys are still present, set to None, so older plugins that
+        # only checked `"sh" in ctx` continue to load (they'll just
+        # get None back).
         return {
             "version": "1",
             "cwd": os.getcwd(),
@@ -1481,14 +1905,23 @@ class PluginManager:
             "dryrun": getattr(self.shell, "dryrun", False),
             "safe": getattr(self.shell, "safe", True),
             "config": self.get_plugin_cfg(name),
-            "sh": sh_cmd,
-            "ollama_generate": lambda prompt: ollama_generate(prompt, self.shell.model),
+            "sh": None,
+            "ollama_generate": None,
             "log_dir": str(LOG_DIR),
         }
 
     @staticmethod
-    def _worker(module_path: str, plugin_name: str, args: list, ctx: dict, q: mp.Queue):
+    def _worker(module_path: str, plugin_name: str, args: list, ctx: dict, q: mp.Queue, limits: dict | None = None):
         # run plugin in a sandboxed process
+        # Apply resource limits FIRST, before any plugin code runs.
+        # Best-effort — _apply_plugin_rlimits never raises and silently
+        # no-ops on non-Linux. Without limits the multiprocessing
+        # isolation alone is the floor.
+        try:
+            if limits:
+                _apply_plugin_rlimits(limits)
+        except Exception:
+            pass
         try:
             spec = importlib.util.spec_from_file_location("worker_mod", module_path)
             mod = importlib.util.module_from_spec(spec)
@@ -1498,33 +1931,32 @@ class PluginManager:
                 return
             out = mod.run(args, ctx) if mod.run.__code__.co_argcount >= 2 else mod.run(args)  # backward compat
             q.put(("[ok]", out if out is not None else ""))
-        except Exception as e:
+        except Exception:
             q.put(("[error]", f"{plugin_name} crashed:\n{traceback.format_exc()}"))
     def get_tools_prompt(self) -> str:
         """Generates a list of available plugins for the AI prompt."""
         if not self.reg:
             return ""
-        
+
         lines = ["Available Plugins (use with TOOL:):"]
         for name, meta in self.meta.items():
             if not self.enabled.get(name, True):
                 continue
-            # Try to get a simple signature
+            # Signature from the AST record (no import of plugin code).
             try:
-                run_func = self.reg[name].run
-                args = run_func.__code__.co_varnames[:run_func.__code__.co_argcount]
+                args = self.reg[name].arg_names
                 if len(args) > 1:
                     arg_str = ", ".join(args[1:]) # Skip 'ctx'
                 else:
                     arg_str = "" # No args other than ctx
             except Exception:
                 arg_str = "..."
-                
+
             desc = meta.get("description", "No description available.")
             lines.append(f"- `plugin_{name}({arg_str})`: {desc}")
-            
+
         return "\n".join(lines)
-    def call(self, name: str, args: list[str], timeout=500):
+    def call(self, name: str, args: list[str], timeout=None):
         if name not in self.reg:
             return False, f"no such plugin: {name}"
         if not self.enabled.get(name, True):
@@ -1534,19 +1966,97 @@ class PluginManager:
         module_path = mod.__file__
         ctx = self._make_ctx(name)
 
-        q: mp.Queue = mp.Queue()
-        p = mp.Process(target=PluginManager._worker, args=(module_path, name, args, ctx, q))
+        # Resolve sandbox limits from META; clamp to hard ceilings.
+        # If the caller passed an explicit timeout, override the
+        # META-derived one but keep the ceiling.
+        limits = _resolve_plugin_limits(self.meta.get(name) or {})
+        if timeout is not None:
+            try:
+                limits = dict(limits)
+                limits["timeout_s"] = max(
+                    1,
+                    min(int(timeout), PLUGIN_SANDBOX_LIMITS["max_timeout_s"]),
+                )
+            except Exception:
+                pass
+        effective_timeout = int(limits["timeout_s"])
+
+        q: mp.Queue = _PLUGIN_MP_CTX.Queue()
+        p = _PLUGIN_MP_CTX.Process(
+            target=PluginManager._worker,
+            args=(module_path, name, args, ctx, q, limits),
+        )
         p.daemon = True
+        started = time.monotonic()
         p.start()
-        p.join(timeout)
+        p.join(effective_timeout)
+        timed_out = False
         if p.is_alive():
+            timed_out = True
             p.terminate()
-            return False, f"{name}: timed out after {timeout}s"
+            try:
+                p.join(2)
+            except Exception:
+                pass
+            if p.is_alive():
+                # SIGTERM ignored — escalate to SIGKILL.
+                try:
+                    p.kill()
+                    p.join(1)
+                except Exception:
+                    pass
+
+        duration_ms = int((time.monotonic() - started) * 1000)
+        if timed_out:
+            try:
+                _audit_plugin_call({
+                    "name": name,
+                    "args": list(args or []),
+                    "status": "timeout",
+                    "duration_ms": duration_ms,
+                    "limits": {
+                        k: v for k, v in limits.items() if k != "capabilities"
+                    },
+                    "capabilities": limits.get("capabilities", []),
+                })
+            except Exception:
+                pass
+            return False, f"{name}: timed out after {effective_timeout}s"
+
         try:
             status, payload = q.get_nowait()
         except Exception:
+            try:
+                _audit_plugin_call({
+                    "name": name,
+                    "args": list(args or []),
+                    "status": "no_output",
+                    "duration_ms": duration_ms,
+                    "limits": {
+                        k: v for k, v in limits.items() if k != "capabilities"
+                    },
+                    "capabilities": limits.get("capabilities", []),
+                })
+            except Exception:
+                pass
             return False, f"{name}: no output"
-        return (status == "[ok]"), payload
+
+        ok = (status == "[ok]")
+        try:
+            _audit_plugin_call({
+                "name": name,
+                "args": list(args or []),
+                "status": "ok" if ok else "error",
+                "duration_ms": duration_ms,
+                "return_preview": str(payload) if payload is not None else "",
+                "limits": {
+                    k: v for k, v in limits.items() if k != "capabilities"
+                },
+                "capabilities": limits.get("capabilities", []),
+            })
+        except Exception:
+            pass
+        return ok, payload
 
 def git_table_status():
     r = sh("git status --porcelain=v1")
@@ -1610,7 +2120,6 @@ def shlex_escape(s: str) -> str:
         return "'" + s.replace("'", "'\"'\"'") + "'"
     return s
 
-import math
 import shlex
 
 TIME_RE = re.compile(
@@ -1629,7 +2138,7 @@ TIME_RE = re.compile(
     \s*$
     """
 )
-def deterministic_nl_files_search(nl: str) -> Optional[str]:
+def deterministic_nl_files_search(nl: str) -> str | None:
     """
     Deterministic NL -> TOOL for file search.
     Returns a TOOL call string like: files_search("q", 12, "keyword")
@@ -1652,7 +2161,7 @@ def deterministic_nl_files_search(nl: str) -> Optional[str]:
 
     return None
 
-def deterministic_nl_to_find(nl: str) -> Optional[str]:
+def deterministic_nl_to_find(nl: str) -> str | None:
     """
     Handles common 'find files modified ...' intents deterministically to avoid LLM mistakes.
     Returns a shell command string or None to fall back to the model.
@@ -1717,7 +2226,7 @@ class AnionShell:
         self.model = model
         self.safe = True
         self.dryrun = False
-        self.last_cmd: Optional[str] = None
+        self.last_cmd: str | None = None
         self.pkg = SmartPackageOps()
         self.beginner = BEGINNER_MODE_DEFAULT
         self.plugins = PluginManager(self)
@@ -1795,9 +2304,9 @@ class AnionShell:
 
             for e in entries:
                 table.add_row(
-                    e.get('time','?'), 
-                    e.get('nl',''), 
-                    e.get('command',''), 
+                    e.get('time','?'),
+                    e.get('nl',''),
+                    e.get('command',''),
                     str(e.get('returncode','?'))
                 )
             _console.print(table)
@@ -1821,7 +2330,7 @@ class AnionShell:
             path = parts[1]
             if os.path.exists(path) and os.path.isfile(path):
                 try:
-                    with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    with open(path, encoding="utf-8", errors="ignore") as f:
                         content = f.read(8000) # Limit to 8kb to save context
                     self.pinned_file = path
                     self.pinned_content = f'[PINNED_FILE path="{path}"]\n{content}\n[/PINNED_FILE]\n'
@@ -2037,7 +2546,7 @@ class AnionShell:
             return {"returncode": 0, "stdout": "(dry-run)", "stderr": "", "duration": 0.0}
         return self.run_shell(cmd)
 
-    def run_shell(self, command: str) -> Dict[str, Any]:
+    def run_shell(self, command: str) -> dict[str, Any]:
         result = sh(command)
         # Phase T: record execution for predictive suggestions
         if getattr(self, '_phaseT_enabled', False):
@@ -2049,7 +2558,7 @@ class AnionShell:
         return result
 
         # --------- Intelligent intent handlers ----------
-    def maybe_handle_install_intent(self, line: str) -> Optional[Dict[str, Any]]:
+    def maybe_handle_install_intent(self, line: str) -> dict[str, Any] | None:
         m = re.match(r"^(install|add|setup)\s+(.+)$", line.strip(), re.I)
         if not m:
             return None
@@ -2099,7 +2608,7 @@ class AnionShell:
         return self.pkg.smart_install(target)
 
 
-    def maybe_handle_remove_intent(self, line: str) -> Optional[Dict[str, Any]]:
+    def maybe_handle_remove_intent(self, line: str) -> dict[str, Any] | None:
         m = re.match(r"^(uninstall|remove|delete)\s+(.+)$", line.strip(), re.I)
         if not m:
             return None
@@ -2213,13 +2722,13 @@ class AnionShell:
                         "model": self.model
                     })
                     continue
-                if not line: 
+                if not line:
                     continue
                 ll = line.lower()
                 if ll in ("recent", "activity", "history"):
                     line = "show recent activity"
                 if line.startswith(":"):
-                    if self.handle_internal(line): 
+                    if self.handle_internal(line):
                         continue
               # -----------------------------
                 # FS v1: "open result N" / "show lines A-B of result N"
@@ -2272,7 +2781,7 @@ class AnionShell:
                                 stdout = exec_res.get("stdout", "")
                                 stderr = exec_res.get("stderr", "")
                                 render_file_listing_or_stdout(stdout, stderr)
-                                
+
                                 append_history({
                                     "time": now_iso(), "nl": line,
                                     "command": intent_result["execute"],
@@ -2290,7 +2799,7 @@ class AnionShell:
                                     "stderr": "",
                                     "model": self.model
                                 })
-                            
+
                             # If the intent orchestrated a custom prompt, fall through to the AI pipeline
                             if intent_result.get("use_llm") and intent_result.get("llm_prompt"):
                                 line = intent_result["llm_prompt"]
@@ -2305,7 +2814,7 @@ class AnionShell:
                     rc = smart_result.get("returncode", 1)
                     stdout = smart_result.get("stdout","")
                     stderr = smart_result.get("stderr","")
-                    if rc == 0: 
+                    if rc == 0:
                         printc("✓ smart operation succeeded", "green")
                     render_file_listing_or_stdout(stdout, stderr)
                     append_history({
@@ -2336,7 +2845,7 @@ class AnionShell:
                     continue
 
                 # --- AI AGENT LOGIC ---
-                
+
                 # Build Context
                 # Build Context (prefer daemon context_pack)
                 recent = load_history(6)
@@ -2376,7 +2885,7 @@ class AnionShell:
 
 
                 plugin_tools_prompt = self.plugins.get_tools_prompt()
-                
+
                 # Get AI Response
                 # Get AI Response
                 # Get AI Response (prefer daemon intent_v0; fallback to local model)
@@ -2433,7 +2942,7 @@ class AnionShell:
                     action_type = (intent_v1.get("action") or {}).get("type", "").strip().upper()
                     content = (intent_v1.get("action") or {}).get("content", "").strip()
                     # ---- Route is authoritative ----
-                    
+
                     # if self.beginner and route != "LOCAL_PLANNER":
                     #     if goal:
                     #         printc(f"Goal: {goal}", "dim")
@@ -2495,7 +3004,7 @@ class AnionShell:
                         continue
                 # --- REGEX PARSER (Robust) ---
                 import re
-                
+
                 # Extract Thought
                 thought_block = _extract_thought_block(intent_string)
                 goal, plan, evidence = _extract_goal_plan_evidence(thought_block)
@@ -2516,7 +3025,7 @@ class AnionShell:
                 if intent_v1 is not None:
                     route = (intent_v1.get("route") or "").strip()
 
-                
+
                 if intent_v1 is not None:
                     # Use v1 action, but DO NOT skip executor.
                     action_type = (intent_v1.get("action") or {}).get("type", "").strip().upper()
@@ -2533,7 +3042,7 @@ class AnionShell:
                     else:
                         action_type = "CHAT"
                         content = (intent_string or "").strip()
-                    
+
                 if action_type == "SHELL":
                     cmd = content
                     log_cmd = cmd
@@ -2719,7 +3228,7 @@ class AnionShell:
                         except Exception:
                             pass
 
-                 
+
                 elif action_type == "TOOL":
                     printc(f"↪ [Tool] {content}", "magenta")
 
@@ -3111,7 +3620,7 @@ class AnionShell:
                     printc(f"[AI] {fallback_msg}", "blue")
                     log_cmd = "(chat fallback)"
                     result = {"returncode":0, "stdout":fallback_msg, "stderr":"", "duration":0.0}
-                
+
                 # --- Finalize & Log ---
                 rc = result.get("returncode", 0)
                 stdout = result.get("stdout", "")
@@ -3128,10 +3637,10 @@ class AnionShell:
                     except Exception: pass
 
                 render_file_listing_or_stdout(stdout, stderr)
-                
+
                 append_history({
-                    "time": now_iso(), "nl": line, "command": log_cmd, 
-                    "returncode": rc, "stdout": str(stdout)[:4000], "stderr": str(stderr)[:4000], 
+                    "time": now_iso(), "nl": line, "command": log_cmd,
+                    "returncode": rc, "stdout": str(stdout)[:4000], "stderr": str(stderr)[:4000],
                     "model": self.model
                 })
 

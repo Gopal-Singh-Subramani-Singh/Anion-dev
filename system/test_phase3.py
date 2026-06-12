@@ -15,7 +15,6 @@ Tests:
 import json
 import os
 import sys
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -88,8 +87,8 @@ except Exception as e:
 # ── 4. Manual snapshot insertion + readback ──
 print("\n[4] Snapshot Insert & Readback")
 try:
-    import hashlib
     import datetime as dt
+    import hashlib
     ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     test_text = "Phase 3 test snapshot — the quick brown fox jumps over the lazy dog"
     text_hash = hashlib.sha256(test_text.encode()).hexdigest()

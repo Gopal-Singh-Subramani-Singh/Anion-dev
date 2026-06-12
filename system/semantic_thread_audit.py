@@ -9,15 +9,14 @@ remain meaningful, stable, and useful. Suppresses noise and boosts high-quality 
 
 import math
 import os
-import re
 import sqlite3
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 # Phase S imports
 try:
-    from semantic_threads import SemanticThreadEngine, _slugify, _generate_thread_id
+    from semantic_threads import SemanticThreadEngine, _generate_thread_id, _slugify
 except ImportError:
     pass
 
@@ -61,7 +60,7 @@ class SemanticThreadAudit:
 
     # ── Scoring Functions ──────────────────────────────────────────────────
 
-    def compute_coherence(self, thread_id: str, files: List[Dict]) -> float:
+    def compute_coherence(self, thread_id: str, files: list[dict]) -> float:
         """Measures whether files in thread actually belong together.
         Signals: directory overlap, file count, membership strength.
         """
@@ -77,7 +76,7 @@ class SemanticThreadAudit:
             if path:
                 dirs.add(os.path.dirname(path))
             total_strength += f.get("membership_strength", 0.0)
-        
+
         avg_strength = total_strength / len(files)
         dir_ratio = len(dirs) / len(files)  # Lower is better (more files in same dir)
 
@@ -96,48 +95,48 @@ class SemanticThreadAudit:
                 (thread_id,)
             )
             rows = cur.fetchall()
-        
+
         if not rows:
             return 0.0
-            
+
         times = [r[0] for r in rows if r[0] > 0]
         if not times:
             return 0.5
-            
+
         spread = max(times) - min(times)
         # If all files added around the same time, it's stable (low churn).
         # But if it's very new, it's less proven.
-        
+
         now = time.time()
         age = now - min(times)
-        
+
         # Less spread relative to age = more stable
         if age < 3600:
             return 0.6  # Give new threads a decent starting stability
-            
+
         churn_ratio = spread / age
         stability = 1.0 - min(1.0, churn_ratio)
         return min(1.0, max(0.0, stability))
 
-    def compute_naming_quality(self, thread: Dict) -> float:
+    def compute_naming_quality(self, thread: dict) -> float:
         """Measures how useful the name is."""
         name = thread.get("thread_name", "").lower()
         if not name or name == "unnamed thread":
             return 0.0
-            
+
         bad_names = ["files", "system", "misc", "untitled", "test", "src", "bin"]
         if name in bad_names:
             return 0.1
-            
+
         score = 0.5
         # Good names have specific characters like hyphens (generated slugs) or multiple words
         if "-" in name or " " in name:
             score += 0.3
-        
+
         # Penalize very short names
         if len(name) < 4:
             score -= 0.2
-            
+
         return min(1.0, max(0.0, score))
 
     def compute_usage(self, thread_id: str) -> float:
@@ -151,46 +150,46 @@ class SemanticThreadAudit:
                 (thread_id,)
             )
             count = cur.fetchone()[0]
-            
+
         # Logarithmic scaling for usage
         if count == 0:
             return 0.0
         return min(1.0, math.log10(count + 1) / 2.0)
 
-    def compute_freshness(self, thread: Dict) -> float:
+    def compute_freshness(self, thread: dict) -> float:
         """Measures whether thread is still relevant."""
         last_active = thread.get("last_active", 0)
         if last_active == 0:
             return 0.0
-            
+
         now = time.time()
         age_days = (now - last_active) / 86400.0
-        
+
         # Exponential decay: half-life of 3 days
         freshness = math.exp(-0.693 * age_days / 3.0)
         return min(1.0, max(0.0, freshness))
 
-    def compute_duplicate_risk(self, thread: Dict, files: List[Dict], all_threads: List[Dict], all_files: Dict[str, set]) -> float:
+    def compute_duplicate_risk(self, thread: dict, files: list[dict], all_threads: list[dict], all_files: dict[str, set]) -> float:
         """Detect near-identical threads."""
         tid = thread["thread_id"]
         file_ids = {f["file_id"] for f in files}
         if not file_ids:
             return 0.0
-            
+
         max_overlap = 0.0
         for other in all_threads:
             other_id = other["thread_id"]
             if tid == other_id:
                 continue
-                
+
             other_file_ids = all_files.get(other_id, set())
             if not other_file_ids:
                 continue
-                
+
             overlap = len(file_ids & other_file_ids) / max(len(file_ids), len(other_file_ids))
             if overlap > max_overlap:
                 max_overlap = overlap
-                
+
         return max_overlap
 
     # ── Audit Pipeline ─────────────────────────────────────────────────────
@@ -200,9 +199,9 @@ class SemanticThreadAudit:
         threads = self._threads.list_threads(limit=1000, status="active")
         if not threads:
             return
-            
+
         now = time.time()
-        
+
         # Pre-fetch all files for duplicate checking
         all_files = {}
         for t in threads:
@@ -212,19 +211,19 @@ class SemanticThreadAudit:
         for thread in threads:
             tid = thread["thread_id"]
             files = self._threads.get_thread_files(tid, limit=100)
-            
+
             coherence = self.compute_coherence(tid, files)
             stability = self.compute_stability(tid)
             naming = self.compute_naming_quality(thread)
             usage = self.compute_usage(tid)
             freshness = self.compute_freshness(thread)
             dup_risk = self.compute_duplicate_risk(thread, files, threads, all_files)
-            
+
             # Overall confidence is now influenced by quality
             base_confidence = thread.get("confidence", 0.5)
             # Adjust confidence based on coherence and freshness
             new_confidence = base_confidence * 0.4 + coherence * 0.4 + freshness * 0.2
-            
+
             with self._lock:
                 cur = self._conn.cursor()
                 cur.execute(
@@ -249,34 +248,34 @@ class SemanticThreadAudit:
 
     # ── Automated Fixes ────────────────────────────────────────────────────
 
-    def _resolve_duplicates(self, threads: List[Dict], all_files: Dict[str, set]):
+    def _resolve_duplicates(self, threads: list[dict], all_files: dict[str, set]):
         """Merge threads with duplicate_risk > 0.8."""
         merged_targets = set()
-        
+
         for i, t1 in enumerate(threads):
             tid1 = t1["thread_id"]
             if tid1 in merged_targets or t1.get("duplicate_risk", 0.0) < 0.8:
                 continue
-                
+
             files1 = all_files.get(tid1, set())
             if not files1:
                 continue
-                
+
             for t2 in threads[i+1:]:
                 tid2 = t2["thread_id"]
                 if tid2 in merged_targets:
                     continue
-                    
+
                 files2 = all_files.get(tid2, set())
                 if not files2:
                     continue
-                    
+
                 overlap = len(files1 & files2) / max(len(files1), len(files2))
                 if overlap > 0.8:
                     # Merge t2 into t1 (keep the better named / more coherent one)
                     t1_score = t1.get("naming_score", 0.0) + t1.get("coherence_score", 0.0)
                     t2_score = t2.get("naming_score", 0.0) + t2.get("coherence_score", 0.0)
-                    
+
                     if t1_score >= t2_score:
                         self._threads._merge_threads(tid1, tid2)
                         merged_targets.add(tid2)
@@ -285,14 +284,14 @@ class SemanticThreadAudit:
                         merged_targets.add(tid1)
                         break  # t1 is merged, stop checking it
 
-    def _fix_naming(self, threads: List[Dict]):
+    def _fix_naming(self, threads: list[dict]):
         """Regenerate names for threads with naming_score < 0.5."""
         for t in threads:
             if t.get("naming_score", 1.0) < 0.5:
                 tid = t["thread_id"]
                 files = self._threads.get_thread_files(tid, limit=20)
                 paths = [f["canonical_path"] for f in files if f.get("canonical_path")]
-                
+
                 if paths:
                     new_name = self._threads._generate_thread_name(paths)
                     if new_name and new_name != t.get("thread_name"):
@@ -305,7 +304,7 @@ class SemanticThreadAudit:
                             )
                             self._conn.commit()
 
-    def _archive_stale_threads(self, threads: List[Dict]):
+    def _archive_stale_threads(self, threads: list[dict]):
         """Archive threads with freshness_score < 0.1 AND not active."""
         for t in threads:
             if t.get("freshness_score", 1.0) < 0.1:

@@ -21,11 +21,10 @@ import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
-from .voice_pipeline import VoicePipeline, VoiceMode
-from .voice_personality import VoiceDynamics, EmotionalTone
-from .tts_router import TTSRouter
+from .voice_personality import VoiceDynamics
+from .voice_pipeline import VoicePipeline
 
 logger = logging.getLogger("anion.live_voice")
 
@@ -49,10 +48,10 @@ class LiveVoiceState:
     conversation_turns: int = 0
     current_utterance: str = ""
     voice_available: bool = False
-    tts_engines: List[str] = field(default_factory=list)
+    tts_engines: list[str] = field(default_factory=list)
     emotional_tone: str = "neutral"
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "mode": self.mode.value,
             "is_active": self.is_active,
@@ -91,7 +90,7 @@ class LiveVoiceSystem:
         self.state.tts_engines = self.pipeline.tts.get_available_engines()
         self.state.voice_available = len(self.state.tts_engines) > 0
 
-    def summon(self, mode: str = "text") -> Dict[str, Any]:
+    def summon(self, mode: str = "text") -> dict[str, Any]:
         """
         Summon the assistant.
         
@@ -112,7 +111,7 @@ class LiveVoiceSystem:
 
         return self.state.to_dict()
 
-    def dismiss(self) -> Dict[str, Any]:
+    def dismiss(self) -> dict[str, Any]:
         """Dismiss the assistant back to dormant/ambient."""
         with self._lock:
             self.state.mode = CompanionMode.DORMANT
@@ -121,7 +120,7 @@ class LiveVoiceSystem:
         self.pipeline.interrupt()
         return self.state.to_dict()
 
-    def interrupt(self) -> Dict[str, Any]:
+    def interrupt(self) -> dict[str, Any]:
         """
         Immediately interrupt all activity.
         
@@ -138,7 +137,7 @@ class LiveVoiceSystem:
 
         return self.state.to_dict()
 
-    def speak_response(self, text: str, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def speak_response(self, text: str, context: dict[str, Any] | None = None) -> dict[str, Any]:
         """
         Speak a response to the user with emotional modulation.
         
@@ -172,7 +171,7 @@ class LiveVoiceSystem:
             "voice_data": voice_data,
         }
 
-    def start_dictation(self) -> Dict[str, Any]:
+    def start_dictation(self) -> dict[str, Any]:
         """Start continuous dictation mode."""
         with self._lock:
             self.state.mode = CompanionMode.DICTATING
@@ -180,7 +179,7 @@ class LiveVoiceSystem:
         self.pipeline.start_dictation()
         return self.state.to_dict()
 
-    def stop_dictation(self) -> Dict[str, Any]:
+    def stop_dictation(self) -> dict[str, Any]:
         """Stop dictation and return captured text."""
         text = self.pipeline.stop_dictation()
         with self._lock:
@@ -190,6 +189,6 @@ class LiveVoiceSystem:
             "dictated_text": text,
         }
 
-    def get_state(self) -> Dict[str, Any]:
+    def get_state(self) -> dict[str, Any]:
         """Get full live voice state."""
         return self.state.to_dict()

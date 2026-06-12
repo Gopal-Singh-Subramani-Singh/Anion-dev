@@ -24,7 +24,7 @@ Decision Inputs:
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-policy")
 
@@ -40,7 +40,7 @@ class PolicyDecision:
     content_type: str = ""  # suggestion, anticipation, nudge, insight
     suppress: bool = False  # whether to actively suppress
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "level": self.level,
             "level_name": self.level_name,
@@ -80,7 +80,7 @@ class BehaviorPolicyEngine:
     """
 
     def __init__(self):
-        self._success_rates: Dict[str, float] = {}  # content_type → rate
+        self._success_rates: dict[str, float] = {}  # content_type → rate
         self._last_surface_time: float = 0.0
         self._surface_cooldown: float = 30.0  # minimum 30s between surfaces
 
@@ -92,7 +92,7 @@ class BehaviorPolicyEngine:
         is_typing: bool = False,
         is_streaming: bool = False,
         flow_state: str = "active",
-        success_rate: Optional[float] = None,
+        success_rate: float | None = None,
     ) -> PolicyDecision:
         """Make a behavior policy decision.
 

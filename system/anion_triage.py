@@ -14,22 +14,37 @@ import json
 import os
 import shutil
 import sys
-import threading
 import time
-import uuid
 from collections import defaultdict
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import gi
+
 gi.require_version('GLib', '2.0')
 from gi.repository import GLib
-
 from pydbus import SessionBus
 from pydbus.generic import signal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from anion_ct import EventLogger
+
+# ── ai_policy migration ──
+# When multiple triage suggestions land within TRIAGE_AMBIGUITY of
+# each other on priority, ask ai_policy.decide() to pick the most
+# context-relevant one. The deterministic priority order remains the
+# authoritative fallback for clear winners and for every failure mode.
+# Set ANION_TRIAGE_AMBIGUITY=0 to disable the AI tier entirely.
+
+try:
+    from ai_policy import decide as _ai_policy_decide  # noqa: F401
+except Exception:  # pragma: no cover — defensive
+    _ai_policy_decide = None  # type: ignore
+
+try:
+    TRIAGE_AMBIGUITY = float(
+        os.environ.get("ANION_TRIAGE_AMBIGUITY", "0.10")
+    )
+except Exception:
+    TRIAGE_AMBIGUITY = 0.10
 
 
 def _iso_now() -> str:
@@ -162,12 +177,12 @@ DEFAULT_CONFIG = {
 CONFIG_PATH = os.path.expanduser("~/.anion/triage_config.json")
 
 
-def load_config() -> Dict:
+def load_config() -> dict:
     """Load triage configuration, falling back to defaults."""
     cfg = dict(DEFAULT_CONFIG)
     try:
         if os.path.exists(CONFIG_PATH):
-            with open(CONFIG_PATH, "r") as f:
+            with open(CONFIG_PATH) as f:
                 user_cfg = json.load(f)
             cfg.update(user_cfg)
     except Exception:
@@ -175,7 +190,7 @@ def load_config() -> Dict:
     return cfg
 
 
-def save_config(cfg: Dict) -> bool:
+def save_config(cfg: dict) -> bool:
     """Save triage configuration."""
     try:
         os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
@@ -198,7 +213,7 @@ class TrashManager:
         self.logger = logger
         os.makedirs(TRASH_DIR, exist_ok=True)
 
-    def move_to_trash(self, path: str) -> Dict:
+    def move_to_trash(self, path: str) -> dict:
         """Move a file to trash. Returns action record."""
         abs_path = os.path.abspath(os.path.expanduser(path))
         if not os.path.exists(abs_path):
@@ -233,7 +248,7 @@ class TrashManager:
             "trash_path": trash_path,
         }
 
-    def list_trash(self, days: int = 30) -> List[Dict]:
+    def list_trash(self, days: int = 30) -> list[dict]:
         """List files in trash within retention window."""
         cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
         try:
@@ -250,7 +265,7 @@ class TrashManager:
         except Exception:
             return []
 
-    def restore_from_trash(self, action_id: int) -> Dict:
+    def restore_from_trash(self, action_id: int) -> dict:
         """Restore a file from trash to its original location."""
         try:
             with self.logger._lock:
@@ -297,7 +312,7 @@ class TrashManager:
 
         return {"ok": True, "action_id": action_id, "restored_to": original}
 
-    def purge_trash(self, days: int = 30) -> Dict:
+    def purge_trash(self, days: int = 30) -> dict:
         """Permanently delete files older than retention period.
         This is the ONLY true-delete operation and requires explicit call.
         """
@@ -364,7 +379,7 @@ class UndoManager:
         self.trash = trash_mgr
 
     def record_action(self, action_type: str, source: str, dest: str = "",
-                      metadata: Dict = None) -> int:
+                      metadata: dict = None) -> int:
         """Record an action for future undo."""
         now = _iso_now()
         meta_json = json.dumps(metadata or {})
@@ -380,7 +395,7 @@ class UndoManager:
             self.logger._conn.commit()
         return action_id
 
-    def undo_action(self, action_id: int) -> Dict:
+    def undo_action(self, action_id: int) -> dict:
         """Reverse an action by ID."""
         try:
             with self.logger._lock:
@@ -451,7 +466,7 @@ class UndoManager:
         except Exception:
             return False
 
-    def list_actions(self, limit: int = 50, status_filter: str = "") -> List[Dict]:
+    def list_actions(self, limit: int = 50, status_filter: str = "") -> list[dict]:
         """List recent triage actions."""
         limit = max(1, min(limit, 200))
         try:
@@ -481,7 +496,7 @@ class DeduplicationEngine:
     def __init__(self, logger: EventLogger):
         self.logger = logger
 
-    def get_exact_duplicate_groups(self, paths: List[str] = None) -> Dict[str, List[str]]:
+    def get_exact_duplicate_groups(self, paths: list[str] = None) -> dict[str, list[str]]:
         """Find groups of identical files by SHA-256.
         Returns {hash: [path1, path2, ...]} for groups with >1 file.
         """
@@ -511,8 +526,8 @@ class DeduplicationEngine:
         # Only return groups with duplicates
         return {h: files for h, files in hash_groups.items() if len(files) > 1}
 
-    def get_near_duplicate_groups(self, paths: List[str] = None,
-                                  threshold: int = 8) -> List[List[str]]:
+    def get_near_duplicate_groups(self, paths: list[str] = None,
+                                  threshold: int = 8) -> list[list[str]]:
         """Find near-duplicate images by perceptual hash.
         threshold: max Hamming distance to consider near-duplicate (0 = identical, <=8 = very similar).
         Also checks filename+size similarity for documents.
@@ -598,7 +613,7 @@ class DeduplicationEngine:
 
         return groups
 
-    def preview_dedup(self, file_group: List[str], strategy: str = "keep_newest") -> Dict:
+    def preview_dedup(self, file_group: list[str], strategy: str = "keep_newest") -> dict:
         """Preview what would happen if we resolve a duplicate group."""
         if not file_group or len(file_group) < 2:
             return {"ok": False, "error": "Need at least 2 files to deduplicate"}
@@ -651,7 +666,7 @@ class TriageEngine:
         self.bus = bus
         self.config = load_config()
 
-    def scan_path(self, path: str) -> Dict:
+    def scan_path(self, path: str) -> dict:
         """Incrementally scan a directory, updating the file cache.
         Returns scan summary.
         """
@@ -732,7 +747,7 @@ class TriageEngine:
             "errors": errors,
         }
 
-    def find_old_files(self, paths: List[str], days: int = None) -> List[Dict]:
+    def find_old_files(self, paths: list[str], days: int = None) -> list[dict]:
         """Find files not accessed in N days."""
         if days is None:
             days = self.config.get("old_file_threshold_days", 90)
@@ -764,7 +779,7 @@ class TriageEngine:
             pass
         return results
 
-    def find_temp_files(self, paths: List[str]) -> List[Dict]:
+    def find_temp_files(self, paths: list[str]) -> list[dict]:
         """Find temporary files in the scanned paths."""
         results = []
         try:
@@ -783,7 +798,7 @@ class TriageEngine:
             pass
         return results
 
-    def find_unorganized(self, path: str) -> List[Dict]:
+    def find_unorganized(self, path: str) -> list[dict]:
         """Find files sitting directly in a root directory (not in subdirectories)."""
         abs_path = os.path.abspath(os.path.expanduser(path))
         results = []
@@ -801,15 +816,26 @@ class TriageEngine:
             pass
         return results
 
-    def generate_suggestions(self, paths: List[str] = None) -> List[Dict]:
-        """Generate all triage suggestions for given paths."""
+    def generate_suggestions(self, paths: list[str] = None) -> list[dict]:
+        """Generate all triage suggestions for given paths.
+
+        Each suggestion carries a ``priority`` field (0.0–1.0) computed
+        from impact (waste, count, age). Callers wanting just the most
+        relevant suggestion should call ``prioritize_suggestions(...)``
+        on the result, which uses ai_policy to pick the best when
+        multiple candidates have similar priority.
+
+        The full list is returned unchanged so that callers like
+        Smart Hub which display every applicable suggestion keep
+        working without modification.
+        """
         if not paths:
             paths = self.config.get("triage_paths", [])
         paths = [os.path.abspath(os.path.expanduser(p)) for p in paths]
 
         suggestions = []
 
-        # Exact duplicates
+        # Exact duplicates — high priority because waste is concrete.
         dedup = DeduplicationEngine(self.logger)
         exact_dupes = dedup.get_exact_duplicate_groups(paths)
         if exact_dupes:
@@ -821,48 +847,67 @@ class TriageEngine:
                     total_waste += size * (len(files) - 1)
                 except OSError:
                     pass
+            # Priority scales with waste: ≥500 MB → 0.95, ≥100 MB → 0.85, else 0.75
+            mb_waste = total_waste // (1024 * 1024)
+            if mb_waste >= 500:
+                pri = 0.95
+            elif mb_waste >= 100:
+                pri = 0.85
+            else:
+                pri = 0.75
             suggestions.append({
                 "type": "duplicate_cleanup",
-                "message": f"Found {len(exact_dupes)} groups of duplicate files ({total_files} files total, ~{total_waste // (1024*1024)}MB wasted)",
+                "priority": pri,
+                "message": f"Found {len(exact_dupes)} groups of duplicate files ({total_files} files total, ~{mb_waste}MB wasted)",
                 "data": {"groups": len(exact_dupes), "files": total_files, "waste_bytes": total_waste},
             })
 
-        # Near duplicates
+        # Near duplicates — moderate priority (consolidation, not deletion).
         near_dupes = dedup.get_near_duplicate_groups(paths)
         if near_dupes:
             suggestions.append({
                 "type": "organize_files",
+                "priority": 0.65,
                 "message": f"Found {len(near_dupes)} groups of similar files that could be consolidated",
                 "data": {"groups": len(near_dupes)},
             })
 
-        # Old files
+        # Old files — priority by total size and threshold.
         old = self.find_old_files(paths)
         if old:
             total_size = sum(f["size"] for f in old)
+            mb = total_size // (1024 * 1024)
+            pri = 0.85 if mb >= 500 else (0.70 if mb >= 100 else 0.55)
             suggestions.append({
                 "type": "old_file_cleanup",
-                "message": f"{len(old)} files haven't been accessed in {self.config.get('old_file_threshold_days', 90)}+ days (~{total_size // (1024*1024)}MB)",
+                "priority": pri,
+                "message": f"{len(old)} files haven't been accessed in {self.config.get('old_file_threshold_days', 90)}+ days (~{mb}MB)",
                 "data": {"count": len(old), "size_bytes": total_size},
             })
 
-        # Temp files
+        # Temp files — high priority because they're safe to remove.
         temp = self.find_temp_files(paths)
         if temp:
             total_size = sum(f["size"] for f in temp)
+            mb = total_size // (1024 * 1024)
+            pri = 0.90 if mb >= 100 else (0.80 if mb >= 10 else 0.65)
             suggestions.append({
                 "type": "old_file_cleanup",
-                "message": f"{len(temp)} temporary files found (~{total_size // (1024*1024)}MB)",
+                "priority": pri,
+                "message": f"{len(temp)} temporary files found (~{mb}MB)",
                 "data": {"count": len(temp), "size_bytes": total_size, "temp": True},
             })
 
-        # Unorganized files
+        # Unorganized files — moderate priority, scales with count.
         for p in paths:
             unorg = self.find_unorganized(p)
             if len(unorg) > 10:  # Only suggest if significant
                 dir_name = os.path.basename(p)
+                # Priority: 50+ → 0.70, else 0.55
+                pri = 0.70 if len(unorg) >= 50 else 0.55
                 suggestions.append({
                     "type": "organize_files",
+                    "priority": pri,
                     "message": f"{dir_name} contains {len(unorg)} loose files — consider organizing",
                     "data": {"path": p, "count": len(unorg)},
                 })
@@ -871,12 +916,145 @@ class TriageEngine:
         for s in suggestions:
             self.logger.log_event("system", "triage.suggestion_generated", {
                 "type": s["type"],
+                "priority": s.get("priority", 0.0),
                 "message": s["message"][:200],
             })
 
         return suggestions
 
-    def get_scan_status(self, scan_id: int) -> Dict:
+    # ── ai_policy-aware selection ────────────────────────────────────
+
+    def prioritize_suggestions(
+        self,
+        suggestions: list[dict],
+        context: dict | None = None,
+    ) -> dict | None:
+        """Pick the single most relevant suggestion to surface.
+
+        Pipeline:
+          1. Empty list → None.
+          2. Single suggestion → return as-is, source="rule".
+          3. Highest-priority dominates by > TRIAGE_AMBIGUITY → rule
+             pick, source="rule:dominant".
+          4. Two+ within TRIAGE_AMBIGUITY → ai_policy.decide() picks
+             from the contested set, with rule pick as the fallback
+             for every failure mode.
+
+        The returned dict carries a ``decision_source`` key:
+        "rule" | "rule:dominant" | "policy:llm" | "policy:cache" | "policy:fallback".
+
+        Never raises. Returns the rule pick on any failure.
+        """
+        if not suggestions:
+            return None
+        if len(suggestions) == 1:
+            picked = dict(suggestions[0])
+            picked["decision_source"] = "rule"
+            return picked
+
+        ordered = sorted(
+            suggestions, key=lambda s: s.get("priority", 0.0), reverse=True
+        )
+        rule_pick = dict(ordered[0])
+
+        if TRIAGE_AMBIGUITY <= 0 or _ai_policy_decide is None:
+            rule_pick["decision_source"] = "rule:dominant"
+            return rule_pick
+
+        top_p = rule_pick.get("priority", 0.0)
+        contested = [
+            s for s in ordered
+            if (top_p - s.get("priority", 0.0)) <= TRIAGE_AMBIGUITY
+        ]
+
+        if len(contested) <= 1:
+            rule_pick["decision_source"] = "rule:dominant"
+            return rule_pick
+
+        # Use suggestion type + a short discriminator (msg index) so two
+        # suggestions of the same type don't collide as one option.
+        labels: list[str] = []
+        label_to_idx: dict[str, int] = {}
+        for i, s in enumerate(contested):
+            base = s.get("type", "unknown")
+            label = base if base not in label_to_idx else f"{base}#{i}"
+            label_to_idx[label] = i
+            labels.append(label)
+
+        ws = (context or {}).get("workspace") or ""
+        active = (context or {}).get("active_window_title", "") or ""
+        cache_key = (
+            "triage:"
+            + "|".join(sorted(labels))
+            + f"|ws={ws}|af={active[:40]}"
+        )
+
+        hints = {
+            label: (contested[label_to_idx[label]].get("message", "")[:160])
+            for label in labels
+        }
+
+        situation = self._format_triage_situation(contested, context)
+        rule_label = labels[0]
+
+        try:
+            d = _ai_policy_decide(
+                situation=situation,
+                options=labels,
+                fallback=lambda: (
+                    rule_label,
+                    f"rule fallback (max priority={rule_pick.get('priority', 0.0):.2f})",
+                ),
+                hints=hints,
+                cache_key=cache_key,
+                ttl=60.0,
+                timeout=2.5,
+            )
+        except Exception:
+            rule_pick["decision_source"] = "policy:fallback"
+            return rule_pick
+
+        idx = label_to_idx.get(d.chosen)
+        if idx is None:
+            rule_pick["decision_source"] = "policy:fallback"
+            return rule_pick
+
+        picked = dict(contested[idx])
+        picked["decision_source"] = f"policy:{d.source}"
+        return picked
+
+    @staticmethod
+    def _format_triage_situation(
+        contested: list[dict],
+        context: dict | None,
+    ) -> str:
+        """Build a small situation string for ai_policy."""
+        ctx = context or {}
+        bits: list[str] = []
+        ws = ctx.get("workspace") or ctx.get("workspace_name", "")
+        if ws:
+            bits.append(f"workspace={ws}")
+        disk_pct = ctx.get("disk_percent")
+        if disk_pct is not None:
+            bits.append(f"disk={int(disk_pct)}%")
+        af = ctx.get("active_window_title")
+        if af:
+            bits.append(f"active={af[:40]}")
+
+        ctx_line = ", ".join(bits) if bits else "(no context)"
+
+        items_line = "; ".join(
+            f"{s.get('type', 'unknown')} (priority={s.get('priority', 0.0):.2f}): "
+            f"{s.get('message', '')[:80]}"
+            for s in contested
+        )
+
+        return (
+            "Pick the cleanup suggestion most useful to the user right now. "
+            "Context: " + ctx_line + ". Candidates: " + items_line
+        )
+
+    def get_scan_status(self, scan_id: int) -> dict:
         """Get status of a scan."""
         try:
             with self.logger._lock:
@@ -889,7 +1067,7 @@ class TriageEngine:
 
     # ── Cache Operations ──
 
-    def _get_cached(self, path: str) -> Optional[Dict]:
+    def _get_cached(self, path: str) -> dict | None:
         """Get cached file info."""
         try:
             with self.logger._lock:
@@ -967,7 +1145,7 @@ class CleanupPlanner:
         self.dedup = dedup
         self.trash = trash
 
-    def create_cleanup_plan(self, criteria: Dict) -> Dict:
+    def create_cleanup_plan(self, criteria: dict) -> dict:
         """Create a cleanup plan based on criteria.
 
         criteria can include:

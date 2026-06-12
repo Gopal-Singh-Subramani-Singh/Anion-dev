@@ -19,7 +19,7 @@ HARD RULE: Admitting uncertainty is TRUST-POSITIVE. The Skeptic respects honesty
 
 import logging
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 logger = logging.getLogger("anion-trust-guard")
 
@@ -78,11 +78,11 @@ class TrustVerdict:
         self.admits_uncertainty: bool = False
         self.has_forbidden_phrases: bool = False
         self.trust_impact: float = 0.0  # positive = trust-building, negative = trust-damaging
-        self.issues: List[str] = []
-        self.vague_phrases_found: List[str] = []
-        self.forbidden_found: List[str] = []
+        self.issues: list[str] = []
+        self.vague_phrases_found: list[str] = []
+        self.forbidden_found: list[str] = []
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "is_grounded": self.is_grounded,
             "is_vague": self.is_vague,
@@ -108,15 +108,15 @@ class TrustGuard:
     """
 
     def __init__(self):
-        self._context_entities: Set[str] = set()  # known real entities from context
+        self._context_entities: set[str] = set()  # known real entities from context
 
-    def update_context(self, context: Dict[str, Any]):
+    def update_context(self, context: dict[str, Any]):
         """Update known entities from current system context.
 
         These are the real file names, app names, workspace names that
         the system actually has evidence for.
         """
-        entities: Set[str] = set()
+        entities: set[str] = set()
 
         # Files
         for key in ["most_returned_file", "active_file"]:
@@ -154,7 +154,7 @@ class TrustGuard:
     def analyze(
         self,
         response: str,
-        context: Optional[Dict[str, Any]] = None,
+        context: dict[str, Any] | None = None,
         user_query: str = "",
     ) -> TrustVerdict:
         """Analyze a response for trust-impacting issues.
@@ -279,7 +279,7 @@ class TrustGuard:
 
     # ── Internal ─────────────────────────────────────────────────────────────
 
-    def _check_file_references(self, response: str) -> List[str]:
+    def _check_file_references(self, response: str) -> list[str]:
         """Check if response mentions file paths/names not in context."""
         issues = []
 

@@ -19,7 +19,7 @@ from unittest import mock
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
 from anion_ct import EventLogger
-from anion_graph import GraphEngine, EventIngester
+from anion_graph import EventIngester, GraphEngine
 from anion_workspace import WorkspaceEngine
 
 # Create a temporary directory for tests

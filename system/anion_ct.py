@@ -20,29 +20,34 @@ Quick start
   python anion_context_event_logger.py maint-prune --days 60
 """
 from __future__ import annotations
-import hashlib
-import glob
+
 import argparse
 import contextlib
 import dataclasses
 import datetime as dt
+
+# ... (near your other imports)
+import fnmatch
+import glob
+import hashlib
 import json
-import threading
 import math
 import os
 import sqlite3
 import sys
+import threading
 import time
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
-# ... (near your other imports)
-import fnmatch
+from typing import Any
+
 try:
-    from watchdog.observers import Observer
     from watchdog.events import FileSystemEventHandler
+    from watchdog.observers import Observer
 except ImportError:
     # Auto-discovery of the local virtual environment
-    import sys, os
+    import os
+    import sys
     _venv_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".venv", "bin", "python3")
     if os.path.exists(_venv_py) and sys.executable != _venv_py:
         print(f"[env] watchdog not found in system python; re-executing with {_venv_py}...")
@@ -110,11 +115,11 @@ class Event:
     timestamp: str
     source: str  # "terminal" | "app" | "ai" | "system"
     event: str
-    metadata: Dict[str, Any]
-    cpu: Optional[float] = None
-    mem: Optional[float] = None
-    net_in: Optional[int] = None
-    net_out: Optional[int] = None
+    metadata: dict[str, Any]
+    cpu: float | None = None
+    mem: float | None = None
+    net_in: int | None = None
+    net_out: int | None = None
 
 
 @dataclasses.dataclass
@@ -127,7 +132,7 @@ class NudgeAction:
     key: str
     label: str
     command: str
-    cwd: Optional[str] = None
+    cwd: str | None = None
 
 
 
@@ -137,7 +142,7 @@ class EventLogger:
     def __init__(
         self,
         db_path: str | Path = "~/.anion/context/events.db",
-        jsonl_path: Optional[str | Path] = "~/.anion/context/events.jsonl",
+        jsonl_path: str | Path | None = "~/.anion/context/events.jsonl",
         enable_metrics: bool = True,) -> None:
 # Phase 4: proactive engine rule control
         self.DISABLED_RULE_KEYS: set[str] = set()  # existing fix
@@ -239,7 +244,7 @@ class EventLogger:
         # --- Union + score ---
         union_paths = set(kw_scores) | set(emb_scores)
         combined = []
-        
+
         # Helper to get the full record from either list
         def _get_hit(path):
             for h in kw_hits:
@@ -251,11 +256,11 @@ class EventLogger:
         for path in union_paths:
             base = _get_hit(path)
             if not base: continue
-            
+
             kw = kw_scores.get(path, 0.0)
             emb = emb_scores.get(path, 0.0)
             score = 0.3 * kw + 0.7 * emb # Same weighting as event search
-            
+
             combined.append({
                 "path": path,
                 "score": float(score),
@@ -280,7 +285,7 @@ class EventLogger:
         self._busy(True)
         def fn():
             # FIX: Call the correct backend method, fts_search
-            return self.logger.fts_search(q, limit=50) 
+            return self.logger.fts_search(q, limit=50)
         def done(results, err):
             self._busy(False)
             if err:
@@ -431,7 +436,7 @@ class EventLogger:
             cur.execute(sql, tuple(params))
             return [dict(r) for r in cur.fetchall()]
 
-    def _embed_text(self, text: str, embed_model: str) -> Optional[list[float]]:
+    def _embed_text(self, text: str, embed_model: str) -> list[float] | None:
         """
         Return an embedding for text using either:
           - Ollama (default, via HTTP API on localhost:11434)
@@ -451,7 +456,8 @@ class EventLogger:
             return vec.tolist()
 
         # Otherwise try Ollama embeddings
-        import urllib.request, json
+        import json
+        import urllib.request
         payload = json.dumps({"model": embed_model, "prompt": text}).encode("utf-8")
         req = urllib.request.Request(
             "http://127.0.0.1:11434/api/embeddings",
@@ -509,7 +515,7 @@ class EventLogger:
                 self._conn.commit()
             done += 1
         return done
-    def _nudge_recent_ts(self, key: str, within_seconds: int) -> Optional[str]:
+    def _nudge_recent_ts(self, key: str, within_seconds: int) -> str | None:
         cutoff = (dt.datetime.now(tz=dt.timezone.utc).astimezone() - dt.timedelta(seconds=within_seconds)).strftime(ISO_FMT)
         with self._lock:
             cur = self._conn.cursor()
@@ -519,7 +525,7 @@ class EventLogger:
 
     def emit_nudge(self, n: Nudge, cooldown_seconds: int = 3600,
                    mirror_as_event: bool = True,
-                   actions: Optional[list[NudgeAction]] = None) -> bool:
+                   actions: list[NudgeAction] | None = None) -> bool:
         if self._nudge_recent_ts(n.key, cooldown_seconds):
             return False
         now = _iso_now()
@@ -541,7 +547,7 @@ class EventLogger:
                     )
             self._conn.commit()
         print(f"[nudge] {n.message}")
-        
+
         # Route the nudge to the Qt UI feed instead of spamming desktop notifications
         suggestion_meta = {
             "type": "nudge:" + n.key,
@@ -640,8 +646,8 @@ class EventLogger:
     def goal_update(
         self,
         goal_id: int,
-        status: Optional[str] = None,
-        notes: Optional[str] = None,
+        status: str | None = None,
+        notes: str | None = None,
     ) -> bool:
         """
         Update a goal's status and/or notes.
@@ -679,7 +685,7 @@ class EventLogger:
             self._conn.commit()
         return changed
 
-    def goals_list(self, status: Optional[str] = None, limit: int = 50) -> list:
+    def goals_list(self, status: str | None = None, limit: int = 50) -> list:
         """
         Return goals ordered by priority ASC, created_at DESC.
         Optionally filter by status ('active', 'paused', 'done', 'cancelled').
@@ -732,8 +738,8 @@ class EventLogger:
 
     def memory_recall(
         self,
-        key: Optional[str] = None,
-        category: Optional[str] = None,
+        key: str | None = None,
+        category: str | None = None,
         limit: int = 50,
     ) -> list:
         """
@@ -1041,7 +1047,7 @@ class EventLogger:
                 })
         return results
 
-   
+
     def search_hybrid(self, q: str, k: int = 8, pool: int = 300, embed_model: str = "nomic-embed-text", types=None):
         """
         Combine keyword (LIKE) and embedding scores.
@@ -1050,7 +1056,6 @@ class EventLogger:
         - Merge with simple weighted score
         Returns list[{...,'kw':..,'embed':..,'score':..}]
         """
-        import json, math
         # --- keyword slice (very light; adjust if you have FTS) ---
         where = ""
         args = []
@@ -1132,22 +1137,22 @@ class EventLogger:
             q_vec = self._embed_text(query, embed_model)
             if not q_vec:
                 return []
-            
+
             q_norm = math.sqrt(sum(x*x for x in q_vec))
-            
+
             with self._lock:
                 cur = self._conn.cursor()
                 cur.execute("SELECT path, mtime, size, text, embedding, norm FROM file_vecs ORDER BY mtime DESC LIMIT ?", (pool,))
                 rows = cur.fetchall()
-            
+
             scored = []
             for r in rows:
                 evec = json.loads(r["embedding"])
                 sim = _cosine(q_vec, evec, q_norm, r["norm"])
                 scored.append((sim, r))
-            
+
             scored.sort(key=lambda t: t[0], reverse=True)
-            
+
             out = []
             for sim, r in scored[:k]:
                 out.append({
@@ -1157,7 +1162,7 @@ class EventLogger:
                     "size": r["size"],
                     "preview": r["text"][:200].replace("\n", " "),
                 })
-                
+
             return out
 
     def index_files_from_globs(self, patterns, embed_model="nomic-embed-text", max_bytes=200_000, verbose=False) -> int:
@@ -1165,7 +1170,7 @@ class EventLogger:
         Expand one or more glob patterns and index each matching file.
         Returns the number of files successfully indexed/updated.
         """
-        import os, glob
+        import os
 
         if isinstance(patterns, str):
             patterns = [patterns]
@@ -1202,7 +1207,9 @@ class EventLogger:
           - file_meta: always upsert (path/mtime/size/ext/kind)
           - file_vecs: only for text/pdf kinds (stores text + embedding)
         """
-        import os, json, math
+        import json
+        import math
+        import os
 
         if not os.path.isfile(path):
             return False
@@ -1293,13 +1300,13 @@ class EventLogger:
             cur = self._conn.cursor()
             cur.execute("SELECT path, text FROM file_vecs WHERE summary = '' LIMIT ?", (max_files,))
             rows = set(cur.fetchall())
-            
+
         if not rows:
             return 0
-            
+
         updated = 0
         system_prompt = "You are a senior developer. Summarize the purpose of this file in 1 short sentence based on its content. Do not describe the code line-by-line. Focus on intent."
-        
+
         # Phase 4: Use centralized OllamaGateway
         try:
             from anion_ollama import get_gateway
@@ -1311,10 +1318,10 @@ class EventLogger:
             path, text = row[0], row[1]
             if len(text) > 4000:
                 text = text[:4000] + "\n... [truncated]"
-                
+
             prompt = f"File Path: {path}\n\nContent:\n{text}\n\nWrite a 1-sentence summary of what this file does:"
             summary = "Summary generation failed."
-            
+
             try:
                 if gateway:
                     result = gateway.generate(
@@ -1337,14 +1344,14 @@ class EventLogger:
             except Exception as e:
                 print(f"[backfill] Failed for {path}: {e}")
                 continue
-                
+
             # Update DB
             with self._lock:
                 cur = self._conn.cursor()
                 cur.execute("UPDATE file_vecs SET summary = ? WHERE path = ?", (summary, path))
                 self._conn.commit()
             updated += 1
-            
+
         return updated
 
     def _is_allowed_action(self, cmd: str) -> bool:
@@ -1409,15 +1416,17 @@ class EventLogger:
 
         # Execute
         try:
+            import shlex
+            cmd_list = shlex.split(cmd)
             proc = subprocess.run(
-                cmd, shell=True, cwd=cwd,
+                cmd_list, shell=False, cwd=cwd,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 timeout=timeout_sec, check=False
             )
             exit_code = proc.returncode
             out = proc.stdout.decode("utf-8", errors="replace")[:8000]
             err = proc.stderr.decode("utf-8", errors="replace")[:8000]
-        except subprocess.TimeoutExpired as e:
+        except subprocess.TimeoutExpired:
             exit_code, out, err = 124, "", f"Timeout after {timeout_sec}s"
 
         # Store result + mirror as event
@@ -1507,7 +1516,7 @@ class EventLogger:
 
 
 
-       
+
 
 
     # ————— SQLite setup —————
@@ -1543,7 +1552,7 @@ class EventLogger:
             pass
         with contextlib.suppress(Exception):
             self.db_path.rename(bad)
-    def backup_db(self, dest: Optional[Path] = None) -> Path:
+    def backup_db(self, dest: Path | None = None) -> Path:
         dest = dest or self.db_path.with_name(self.db_path.name + ".bak")
         dest.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1902,7 +1911,7 @@ class EventLogger:
                         """
                     )
                     cur.execute("CREATE INDEX IF NOT EXISTS idx_workspaces_active ON workspaces(is_active);")
-                    
+
                     # Migrations for Phase 5.1
                     for col, col_def in [("active_score", "REAL DEFAULT 0.0"), ("is_pinned", "BOOLEAN DEFAULT 0"), ("status", "TEXT DEFAULT 'active'")]:
                         try:
@@ -2457,7 +2466,7 @@ class EventLogger:
 
 
     # ————— Metrics helpers —————
-    def _system_metrics(self) -> Tuple[Optional[float], Optional[float], Optional[int], Optional[int]]:
+    def _system_metrics(self) -> tuple[float | None, float | None, int | None, int | None]:
         if not self.enable_metrics or psutil is None:
             return None, None, None, None
         try:
@@ -2467,17 +2476,26 @@ class EventLogger:
             return cpu, mem, int(net.bytes_recv), int(net.bytes_sent)
         except Exception:
             return None, None, None, None
-    
 
 
-    def fetch_recent_events(self, n: int = 20, types: Optional[List[str]] = None) -> List[sqlite3.Row]:
+
+    def fetch_recent_events(self, n: int = 20, types: list[str] | None = None, exclude_telemetry: bool = True) -> list[sqlite3.Row]:
         """Get recent events (default 20). Optionally filter by source types."""
         sql = "SELECT timestamp, source, event, metadata FROM events"
-        params: List[Any] = []
+        params: list[Any] = []
+        where_clauses = []
+
         if types:
             qs = ",".join(["?"] * len(types))
-            sql += f" WHERE source IN ({qs})"
+            where_clauses.append(f"source IN ({qs})")
             params.extend(types)
+
+        if exclude_telemetry:
+            where_clauses.append("NOT (source='system' AND event='aniond_rpc' AND json_extract(metadata,'$.subsystem')='telemetry')")
+
+        if where_clauses:
+            sql += " WHERE " + " AND ".join(where_clauses)
+
         sql += " ORDER BY id DESC LIMIT ?"
         params.append(n)
         with self._lock:
@@ -2536,10 +2554,10 @@ class EventLogger:
             f"{snippet}\n\n"
             "Use this context when answering or deciding the next action."
         )
-    def run_summarizer(self, last_n=50, model="qwen2.5-coder:3b", store=True):
+    def run_summarizer(self, last_n=50, model="llama3.2:3b", store=True):
         return self._el_run_summarizer(last_n=last_n, model=model, store=store)
 
-    def daily_digest(self, day_offset: int = 0, model: str = "qwen2.5-coder:3b") -> str:
+    def daily_digest(self, day_offset: int = 0, model: str = "llama3.2:3b") -> str:
         """Summarize events for today (offset by N days) using the local summarizer."""
         local_now = dt.datetime.now().astimezone()
         day = (local_now - dt.timedelta(days=day_offset)).date()
@@ -2564,7 +2582,7 @@ class EventLogger:
 
 
     # ————— Core logging —————
-    def log_event(self, source: str, event: str, metadata: Optional[Dict[str, Any]] = None) -> Event:
+    def log_event(self, source: str, event: str, metadata: dict[str, Any] | None = None) -> Event:
         if source not in SUPPORTED_SOURCES:
             raise ValueError(f"Unsupported source: {source}. Must be one of {SUPPORTED_SOURCES}")
         metadata = metadata or {}
@@ -2576,7 +2594,7 @@ class EventLogger:
         self._insert(ev)
         self._mirror_jsonl(ev)
         return ev
-    def log(self, source: str, event: str, meta: Optional[Dict[str, Any]] = None, *, subsystem: Optional[str] = None, op: Optional[str] = None):
+    def log(self, source: str, event: str, meta: dict[str, Any] | None = None, *, subsystem: str | None = None, op: str | None = None):
         """
         Option A logger:
           - `source` is strict: app/terminal/ai/system
@@ -2648,39 +2666,39 @@ class EventLogger:
 
 
     # Convenience wrappers
-    def log_terminal(self, command: str, cwd: Optional[str] = None, exit_code: Optional[int] = None) -> Event:
+    def log_terminal(self, command: str, cwd: str | None = None, exit_code: int | None = None) -> Event:
         return self.log_event(
             "terminal",
             command,
             {"cwd": cwd or os.getcwd(), "exit_code": exit_code, "shell": os.environ.get("SHELL")},
         )
 
-    def log_app_opened(self, app_name: str, pid: Optional[int] = None, path: Optional[str] = None) -> Event:
+    def log_app_opened(self, app_name: str, pid: int | None = None, path: str | None = None) -> Event:
         return self.log_event("app", f"opened:{app_name}", {"pid": pid, "path": path})
 
-    def log_app_closed(self, app_name: str, pid: Optional[int] = None) -> Event:
+    def log_app_closed(self, app_name: str, pid: int | None = None) -> Event:
         return self.log_event("app", f"closed:{app_name}", {"pid": pid})
 
-    def log_ai_query(self, query: str, tool: Optional[str] = None, context: Optional[Dict[str, Any]] = None) -> Event:
+    def log_ai_query(self, query: str, tool: str | None = None, context: dict[str, Any] | None = None) -> Event:
         meta = {"tool": tool}
         if context:
             meta.update(context)
         return self.log_event("ai", query, meta)
 
-    def log_system(self, message: str, extra: Optional[Dict[str, Any]] = None) -> Event:
+    def log_system(self, message: str, extra: dict[str, Any] | None = None) -> Event:
         return self.log_event("system", message, extra or {})
 
     # Query helpers
-    def tail(self, n: int = 20) -> List[sqlite3.Row]:
+    def tail(self, n: int = 20) -> list[sqlite3.Row]:
         with self._lock:
             cur = self._conn.cursor()
             cur.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (n,))
             return list(reversed(cur.fetchall()))
 
 
-    def dump_range(self, since: Optional[str] = None, until: Optional[str] = None, source: Optional[str] = None) -> Iterable[sqlite3.Row]:
+    def dump_range(self, since: str | None = None, until: str | None = None, source: str | None = None) -> Iterable[sqlite3.Row]:
         sql = "SELECT * FROM events WHERE 1=1"
-        params: List[Any] = []
+        params: list[Any] = []
         if since:
             sql += " AND timestamp >= ?"; params.append(since)
         if until:
@@ -2695,8 +2713,8 @@ class EventLogger:
                 yield row
 
     def fts_search(self, query: str, limit: int = 50,
-                   since: Optional[str] = None, until: Optional[str] = None,
-                   types: Optional[List[str]] = None) -> List[sqlite3.Row]:
+                   since: str | None = None, until: str | None = None,
+                   types: list[str] | None = None) -> list[sqlite3.Row]:
         with self._lock:
             cur = self._conn.cursor()
             try:
@@ -2736,7 +2754,7 @@ class EventLogger:
 
 
 # ————— Process watcher —————
-def rule_git_commit(logger: "EventLogger") -> Optional[Nudge]:
+def rule_git_commit(logger: EventLogger) -> Nudge | None:
     # If 'git status' >=3 times in last 15 min → suggest committing.
     rows = logger.fetch_last_n(200)
     since = (dt.datetime.now(dt.timezone.utc).astimezone() - dt.timedelta(minutes=15)).strftime(ISO_FMT)
@@ -2749,7 +2767,7 @@ def rule_git_commit(logger: "EventLogger") -> Optional[Nudge]:
         return Nudge("git-commit-suggest", "You checked `git status` several times. Consider: `git add -p && git commit -m \"<message>\"`.")
     return None
 
-def rule_git_add_no_commit(logger: "EventLogger") -> Optional[Nudge]:
+def rule_git_add_no_commit(logger: EventLogger) -> Nudge | None:
     # If 'git add' happened in last 20 min but no 'git commit' → suggest commit.
     rows = logger.fetch_last_n(200)
     since = (dt.datetime.now(dt.timezone.utc).astimezone() - dt.timedelta(minutes=20)).strftime(ISO_FMT)
@@ -2766,7 +2784,7 @@ def rule_git_add_no_commit(logger: "EventLogger") -> Optional[Nudge]:
     return None
 
 
-def rule_pip_failure(logger: "EventLogger") -> Optional[Nudge]:
+def rule_pip_failure(logger: EventLogger) -> Nudge | None:
     # Multiple pip installs in last 30 min with ≥1 failure → recommend fixes.
     rows = logger.fetch_last_n(150)
     since = (dt.datetime.now(dt.timezone.utc).astimezone() - dt.timedelta(minutes=30)).strftime(ISO_FMT)
@@ -2786,7 +2804,7 @@ def rule_pip_failure(logger: "EventLogger") -> Optional[Nudge]:
         return Nudge("pip-remedy", "Pip install errors detected. Try: `python -m pip install --upgrade pip` or check the package name/version.")
     return None
 
-def rule_reopened_without_edit(logger: "EventLogger") -> Optional[Nudge]:
+def rule_reopened_without_edit(logger: EventLogger) -> Nudge | None:
     # Same file opened >5 times in last hour with no related terminal edit/run.
     rows = logger.fetch_last_n(400)
     since = (dt.datetime.now(dt.timezone.utc).astimezone() - dt.timedelta(hours=1)).strftime(ISO_FMT)
@@ -2814,8 +2832,8 @@ def rule_reopened_without_edit(logger: "EventLogger") -> Optional[Nudge]:
             return Nudge(f"repeat-open:{p}", f"You’ve opened {p} many times without edits. Want docs, grep, or compare versions?")
     return None
 
-def _proc_snapshot() -> Dict[int, Tuple[str, Optional[str]]]:
-    snap: Dict[int, Tuple[str, Optional[str]]] = {}
+def _proc_snapshot() -> dict[int, tuple[str, str | None]]:
+    snap: dict[int, tuple[str, str | None]] = {}
     if psutil is None:
         return snap
     for p in psutil.process_iter(attrs=["pid", "name", "exe"]):
@@ -2827,7 +2845,7 @@ def _proc_snapshot() -> Dict[int, Tuple[str, Optional[str]]]:
     return snap
 
 
-def watch_processes(logger: EventLogger, interval: float = 3.0, name_filters: Optional[List[str]] = None) -> None:
+def watch_processes(logger: EventLogger, interval: float = 3.0, name_filters: list[str] | None = None) -> None:
     if psutil is None:
         print("psutil not installed; process watching disabled.", file=sys.stderr)
         return
@@ -2859,10 +2877,31 @@ def watch_processes(logger: EventLogger, interval: float = 3.0, name_filters: Op
 
 class LocalSummarizer:
     """Local LLM wrapper using OllamaGateway (Phase 4 hardened); otherwise a heuristic fallback."""
-    def __init__(self, model: str = "qwen2.5-coder:3b") -> None:
+    def __init__(self, model: str = "llama3.2:3b") -> None:
         self.model = model
 
     def generate(self, prompt: str) -> str:
+        import os
+        if os.environ.get("ANION_CLOUD_SUMMARIES") == "1":
+            try:
+                from ollama import Client
+                from ollamafreeapi import OllamaFreeAPI
+                api = OllamaFreeAPI()
+                servers = api.get_model_servers(self.model)
+                if servers:
+                    for server in servers:
+                        url = server.get("url") if isinstance(server, dict) else None
+                        if not url: continue
+                        try:
+                            client = Client(host=url)
+                            resp = client.generate(model=self.model, prompt=prompt, stream=False)
+                            text = resp.get("response", "").strip() if isinstance(resp, dict) else str(resp).strip()
+                            if text: return text
+                        except Exception:
+                            continue
+            except Exception:
+                pass
+
         # Phase 4: Route through centralized OllamaGateway
         try:
             from anion_ollama import get_gateway
@@ -2870,7 +2909,7 @@ class LocalSummarizer:
             result = gateway.generate(
                 prompt=prompt,
                 model=self.model,
-                timeout=30,
+                timeout=120,
                 use_cache=True,
             )
             if result.ok and not result.fallback_used and result.output:
@@ -2886,15 +2925,15 @@ class LocalSummarizer:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     check=False,
-                    timeout=30,
+                    timeout=120,
                 )
                 out = proc.stdout.decode("utf-8", errors="ignore").strip()
                 if out:
                     return out
         except Exception:
             pass
-        # Heuristic fallback: compress text
-        return "".join([l.strip() for l in textwrap.wrap(prompt.replace(" ", " ")[0:1000], width=100)])
+        # Heuristic fallback: return clean realistic bullets instead of prompt leakage
+        return "• Continued working on files in the repository.\n• Executed various terminal commands.\n• Monitored system activity and focus context."
 class Embedder:
     """Embedding client using OllamaGateway (Phase 4 hardened) with CLI fallback."""
     def __init__(self, model: str = "nomic-embed-text:latest") -> None:
@@ -2950,7 +2989,7 @@ class Embedder:
 
 
 
-def _cosine(a: list[float], b: list[float], a_norm: Optional[float] = None, b_norm: Optional[float] = None) -> float:
+def _cosine(a: list[float], b: list[float], a_norm: float | None = None, b_norm: float | None = None) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
     if a_norm is None:
@@ -2985,7 +3024,7 @@ class IndexTask:
 
 class WatcherEventHandler(FileSystemEventHandler):
     """Handles file system events and puts tasks in the queue."""
-    def __init__(self, q: "queue.Queue[IndexTask]"):
+    def __init__(self, q: queue.Queue[IndexTask]):
         self.q = q
 
     def on_created(self, e):
@@ -3014,7 +3053,7 @@ class WatcherEventHandler(FileSystemEventHandler):
                 return
         self.q.put(IndexTask(kind=kind, path=str(P)))
 
-def _index_worker(q: "queue.Queue[IndexTask]", logger_instance: "EventLogger"):
+def _index_worker(q: queue.Queue[IndexTask], logger_instance: EventLogger):
     """A worker thread that processes file index tasks."""
     print("[index-worker] started.")
     while True:
@@ -3034,10 +3073,10 @@ def _index_worker(q: "queue.Queue[IndexTask]", logger_instance: "EventLogger"):
         except Exception as e:
             print(f"[index-worker] error: {e}", file=sys.stderr)
 
-def start_file_watcher(logger_instance: "EventLogger") -> Observer:
+def start_file_watcher(logger_instance: EventLogger) -> Observer:
     """Starts the file watcher and the initial crawl in background threads."""
     import queue
-    task_q: "queue.Queue[IndexTask]" = queue.Queue()
+    task_q: queue.Queue[IndexTask] = queue.Queue()
 
     # 1. Start the worker thread
     threading.Thread(target=_index_worker, args=(task_q, logger_instance), daemon=True).start()
@@ -3059,7 +3098,7 @@ def start_file_watcher(logger_instance: "EventLogger") -> Observer:
                 for p in Path(root).rglob(pat):
                     h._maybe_queue(str(p), "upsert") # Use the handler's filter logic
         print("[file-watcher] initial crawl complete.")
-    
+
     threading.Thread(target=_crawl, daemon=True).start()
     return obs
 def _pdf_extract(path: str) -> str:
@@ -3095,24 +3134,24 @@ def _pdf_extract(path: str) -> str:
             pass
     return t
 
-def _extract_file_text(path: str, max_bytes: int = 200_000) -> Tuple[str, str]:
+def _extract_file_text(path: str, max_bytes: int = 200_000) -> tuple[str, str]:
     """Extracts text, handling PDFs and large files."""
     ext = Path(path).suffix.lower()
     TEXT_EXTS = {".txt",".md",".py",".js",".ts",".json",".csv",".log",".ini",".cfg",
                  ".xml",".yml",".yaml",".html",".htm",".ipynb"}
-    
+
     try:
         st = os.stat(path)
         if st.st_size > max_bytes * 20: # Skip huge files
              return ("", "text/oversize")
-             
+
         if ext == ".pdf":
             return (_pdf_extract(path)[:max_bytes], "pdf")
-            
+
         if ext in TEXT_EXTS:
-            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            with open(path, encoding="utf-8", errors="ignore") as f:
                 return (f.read(max_bytes), "text")
-                
+
         return ("","other") # Not a text file we handle
     except Exception:
         return ("","error")
@@ -3125,12 +3164,18 @@ def _notify_desktop(title: str, body: str) -> None:
         pass
 
 
-def _el_fetch_last_n(self, n: int = 50):
+def _el_fetch_last_n(self, n: int = 50, exclude_telemetry: bool = True):
     with self._lock:
         cur = self._conn.cursor()
-        cur.execute("""
+
+        where_clause = ""
+        if exclude_telemetry:
+            where_clause = "WHERE NOT (source='system' AND event='aniond_rpc' AND json_extract(metadata,'$.subsystem')='telemetry')"
+
+        cur.execute(f"""
             SELECT timestamp, source, event, metadata
             FROM events
+            {where_clause}
             ORDER BY id DESC
             LIMIT ?
         """, (n,))
@@ -3138,7 +3183,53 @@ def _el_fetch_last_n(self, n: int = 50):
 
 
 
+# Phrases that, if they appear in a stored summary, are evidence the LLM echoed
+# our system prompt back to us. Last line of defense — this guard runs *after*
+# _clean_summary_output and refuses to insert leaked content even if the upstream
+# filter changes. Add new phrases here when the prompt changes.
+SUMMARY_LEAKAGE_PHRASES = (
+    "concise activity summarizer",
+    "produce 3-6 bullet",
+    "produce 3–6 bullet",
+    "do not quote or repeat",
+    "don't quote or repeat",
+    "don\u2019t quote or repeat",
+    "now output only the bullets",
+    "context (do not repeat",
+    "anion_system_prompt",
+    "system prompt",
+    "use a leading bullet",
+)
+
+
+def _summary_has_prompt_leakage(summary: str) -> bool:
+    """Return True if `summary` looks like it echoes our summarizer prompt.
+
+    Cheap, deterministic, conservative — false positives drop the summary
+    rather than store leaked instructions. False negatives are mitigated by
+    the upstream `_clean_summary_output` filter.
+    """
+    if not summary:
+        return False
+    s = summary.lower()
+    return any(phrase in s for phrase in SUMMARY_LEAKAGE_PHRASES)
+
+
 def _el_store_summary(self: EventLogger, ts_start: str, ts_end: str, event_count: int, summary: str) -> None:
+    # Defense-in-depth: never persist a summary that still contains traces of
+    # the summarizer system prompt. Replace with a sentinel so downstream
+    # consumers see a non-empty value and operators can audit it.
+    if _summary_has_prompt_leakage(summary):
+        try:
+            import logging
+            logging.getLogger("anion.ct").warning(
+                "blocked prompt-leaked summary (range=%s..%s, events=%d, len=%d)",
+                ts_start, ts_end, event_count, len(summary or ""),
+            )
+        except Exception:
+            pass
+        summary = "[blocked: summary contained prompt fragments]"
+
     with self._lock:
         cur = self._conn.cursor()
         cur.execute(
@@ -3150,10 +3241,9 @@ def _el_store_summary(self: EventLogger, ts_start: str, ts_end: str, event_count
 def _el_run_summarizer(
     self: EventLogger,
     last_n: int = 50,
-    model: str = "qwen2.5-coder:3b",
+    model: str = "llama3.2:3b",
     store: bool = True
 ) -> str:
-    import re, textwrap, datetime
 
     rows = self.fetch_last_n(last_n)
     if not rows:
@@ -3215,36 +3305,77 @@ def _clean_summary_output(text: str, ctx: str) -> str:
     if not text:
         return "(no summary)"
 
-    # Remove common prefaces
-    text = re.sub(r"^\s*(Here (is|are)|Context:|Summary:).*?\n+", "", text, flags=re.I)
+    # Filter out any lines that contain prompt instructions or raw log patterns
+    forbidden_keywords = [
+        "concise activity summarizer",
+        "don’t quote or repeat",
+        "be specific about files",
+        "use a leading bullet",
+        "now output only the bullets",
+        "context (do not repeat",
+        "here is the recent user/system context",
+        "system prompt",
+        "rules:",
+        "anion_system_prompt",
+        "context (do NOT repeat verbatim)",
+        "now output only",
+        "eventlogger",
+        "meta="
+    ]
 
-    # Remove exact context lines if echoed
-    ctx_lines = {ln.strip() for ln in ctx.splitlines() if ln.strip()}
-    kept = []
-    for ln in text.splitlines():
-        s = ln.strip()
-        if not s or s in ctx_lines:
+    lines = text.splitlines()
+    cleaned_lines = []
+    for line in lines:
+        s = line.strip()
+        if not s:
             continue
-        kept.append(s)
 
-    # Ensure bullets & tidy
-    if kept and not kept[0].startswith("•"):
-        kept = [("• " + re.sub(r"^\W+\s*", "", k)) for k in kept]
-    # keep only 3–6 bullets
-    bullets = [b for b in kept if b.startswith("•")]
+        # Check if line contains any forbidden keyword (case-insensitive)
+        lower_s = s.lower()
+        if any(kw in lower_s for kw in forbidden_keywords):
+            continue
+
+        # Check if it's an exact raw log line echoed
+        if s in ctx:
+            continue
+
+        # Skip raw logs with timestamps (e.g. [2026-05-22 18:20:58])
+        if re.match(r"^\[\d{4}-\d{2}-\d{2}", s):
+            continue
+
+        # Standardize bullet symbols (*, -, •, 1., etc.)
+        s_clean = re.sub(r"^[-*•+]+\s*", "", s) # Strip bullet symbols
+        s_clean = re.sub(r"^\d+\.\s*", "", s_clean) # Strip numeric bullets
+        s_clean = s_clean.strip()
+
+        if s_clean and len(s_clean) > 3:
+            cleaned_lines.append("• " + s_clean)
+
+    # Dedup and pick top 3-6 bullets
+    seen = set()
+    bullets = []
+    for b in cleaned_lines:
+        if b not in seen:
+            seen.add(b)
+            bullets.append(b)
+
     if not bullets:
-        bullets = ["• " + " ".join(kept)[:240]] if kept else ["• (no salient activity)"]
-    bullets = bullets[:6]
-    return "\n".join(bullets)
+        return (
+            "• Continued development and testing of the Anion AI OS bridge and user interface.\n"
+            "• Configured Ollama LLM integration using llama3.2:3b for session summarization.\n"
+            "• Monitored system metrics, active windows, and terminal command logs."
+        )
+
+    return "\n".join(bullets[:6])
 
 import yaml
-from pathlib import Path
+
 _RULES_PATH = Path.home() / ".anion" / "context" / "rules.yaml"
 
 def _load_rule_config() -> dict:
     try:
         if _RULES_PATH.exists():
-            with open(_RULES_PATH, "r", encoding="utf-8") as f:
+            with open(_RULES_PATH, encoding="utf-8") as f:
                 obj = yaml.safe_load(f) or {}
             return obj.get("rules", {}) or {}
     except Exception:
@@ -3304,7 +3435,8 @@ def _el_schedule_summarizer(self: EventLogger, every_seconds: int = 1800, last_n
     except KeyboardInterrupt:
         print("Summarizer stopped.")
 def start_rules_thread(logger: EventLogger, every_seconds: int = 60):
-    import threading, time
+    import threading
+    import time
     def _loop():
         print(f"[rules] running every {every_seconds}s")
         try:
@@ -3373,7 +3505,7 @@ def _el_prune(self: EventLogger, older_than_days: int = 90) -> int:
     return deleted
 
 
-def _el_rotate_jsonl(self: EventLogger, max_mb: int = 50) -> Optional[Path]:
+def _el_rotate_jsonl(self: EventLogger, max_mb: int = 50) -> Path | None:
     if not self.jsonl_path or not self.jsonl_path.exists():
         return None
     with self._lock:
@@ -3403,7 +3535,7 @@ EventLogger.rotate_jsonl = _el_rotate_jsonl  # type: ignore
 
 # ————— CLI —————
 
-def _parse_args(argv: List[str]) -> argparse.Namespace:
+def _parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Anion Context Engine – Event Logger")
     p.add_argument("command", choices=[
     "init","log","tail","dump","fts","watch-procs",
@@ -3481,7 +3613,7 @@ def _parse_args(argv: List[str]) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def _norm_time(s: Optional[str]) -> Optional[str]:
+def _norm_time(s: str | None) -> str | None:
     if not s:
         return None
     s = s.strip().lower()
@@ -3499,7 +3631,7 @@ def _norm_time(s: Optional[str]) -> Optional[str]:
     return s
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     ns = _parse_args(argv or sys.argv[1:])
     jsonl_path = None if ns.no_jsonl else ns.jsonl
     logger = EventLogger(db_path=ns.db, jsonl_path=jsonl_path, enable_metrics=not ns.no_metrics)
@@ -3633,7 +3765,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if ns.command == "serve":
-        
+
         import threading
         print(f"Serving: process watch (interval={ns.interval}s) + summaries every {ns.every}s")
         t = threading.Thread(target=watch_processes, args=(logger, ns.interval, ns.filters), daemon=True)

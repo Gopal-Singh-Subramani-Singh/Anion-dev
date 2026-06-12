@@ -15,14 +15,11 @@ import os
 import shutil
 import subprocess
 import sys
-import time
-from pathlib import Path
-from typing import Dict, List, Optional
 
 import gi
+
 gi.require_version('GLib', '2.0')
 from gi.repository import GLib
-
 from pydbus import SessionBus
 from pydbus.generic import signal
 
@@ -47,7 +44,7 @@ class SnapshotEngine:
 
     # ── Filesystem Detection ──
 
-    def detect_filesystem(self, path: str) -> Dict:
+    def detect_filesystem(self, path: str) -> dict:
         """Detect the filesystem type of a given path."""
         abs_path = os.path.abspath(os.path.expanduser(path))
         result = {"path": abs_path, "fs_type": "unknown", "btrfs": False}
@@ -68,7 +65,7 @@ class SnapshotEngine:
         # Try /proc/mounts
         try:
             real_path = os.path.realpath(abs_path)
-            with open("/proc/mounts", "r") as f:
+            with open("/proc/mounts") as f:
                 best_match = ("", "unknown")
                 for line in f:
                     parts = line.strip().split()
@@ -90,7 +87,7 @@ class SnapshotEngine:
 
     # ── Create Snapshot ──
 
-    def create_snapshot(self, path: str) -> Dict:
+    def create_snapshot(self, path: str) -> dict:
         """Create a snapshot of a file or directory.
 
         Returns: {ok, snapshot_id, snapshot_path, method, ...}
@@ -166,7 +163,7 @@ class SnapshotEngine:
 
     # ── List Snapshots ──
 
-    def list_snapshots(self, path: str = "") -> List[Dict]:
+    def list_snapshots(self, path: str = "") -> list[dict]:
         """List snapshots, optionally filtered by source path."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -179,7 +176,7 @@ class SnapshotEngine:
                 cur.execute("SELECT * FROM time_travel_snapshots ORDER BY created_at DESC LIMIT 100")
             return [dict(r) for r in cur.fetchall()]
 
-    def get_snapshot(self, snapshot_id: int) -> Optional[Dict]:
+    def get_snapshot(self, snapshot_id: int) -> dict | None:
         """Get a single snapshot by ID."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -189,7 +186,7 @@ class SnapshotEngine:
 
     # ── Preview Restore ──
 
-    def preview_restore(self, snapshot_id: int) -> Dict:
+    def preview_restore(self, snapshot_id: int) -> dict:
         """Show what would change without applying. ALWAYS call before restore."""
         snap = self.get_snapshot(snapshot_id)
         if not snap:
@@ -264,7 +261,7 @@ class SnapshotEngine:
 
     # ── Restore Snapshot ──
 
-    def restore_snapshot(self, snapshot_id: int) -> Dict:
+    def restore_snapshot(self, snapshot_id: int) -> dict:
         """Restore from a snapshot. ALWAYS creates a backup of current state first.
 
         Call preview_restore() first to see what will change.
@@ -335,7 +332,7 @@ class SnapshotEngine:
 
     # ── Delete Snapshot ──
 
-    def delete_snapshot(self, snapshot_id: int) -> Dict:
+    def delete_snapshot(self, snapshot_id: int) -> dict:
         """Delete a snapshot and clean up files."""
         snap = self.get_snapshot(snapshot_id)
         if not snap:
@@ -402,7 +399,7 @@ class SnapshotEngine:
             return ""
         return h.hexdigest()
 
-    def _get_active_workspace_id(self) -> Optional[int]:
+    def _get_active_workspace_id(self) -> int | None:
         """Get the active workspace ID if available."""
         if not self.bus:
             return None

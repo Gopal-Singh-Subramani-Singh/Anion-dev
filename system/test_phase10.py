@@ -8,15 +8,12 @@ Tests: schema, triage scan, exact duplicates, near duplicates, cleanup,
 """
 
 import hashlib
-import json
 import os
 import shutil
 import sys
 import tempfile
 import time
 import unittest
-from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 # Add system dir to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -25,21 +22,19 @@ from system.anion_ct import EventLogger
 
 # Phase 10 imports
 from system.anion_triage import (
-    TriageEngine,
-    DeduplicationEngine,
+    DEFAULT_CONFIG,
     CleanupPlanner,
+    DeduplicationEngine,
     TrashManager,
+    TriageEngine,
     UndoManager,
     _classify_file,
-    _is_temp_file,
-    _is_safe_path,
     _file_sha256,
-    _perceptual_hash,
     _hamming_distance,
+    _is_safe_path,
+    _is_temp_file,
     load_config,
     save_config,
-    DEFAULT_CONFIG,
-    TRASH_DIR,
 )
 
 

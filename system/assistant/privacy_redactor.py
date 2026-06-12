@@ -20,8 +20,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set
-
+from typing import Any
 
 # ── Sensitive Patterns ──
 
@@ -61,12 +60,12 @@ class RedactionResult:
     original_length: int = 0
     redacted_length: int = 0
     redactions_applied: int = 0
-    categories_redacted: List[str] = field(default_factory=list)
+    categories_redacted: list[str] = field(default_factory=list)
     is_safe_for_cloud: bool = True
     redacted_text: str = ""
-    warnings: List[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "original_length": self.original_length,
             "redacted_length": self.redacted_length,
@@ -90,10 +89,10 @@ class PrivacySettings:
     cloud_requires_redaction: bool = True
 
     @classmethod
-    def from_dict(cls, d: Dict[str, Any]) -> "PrivacySettings":
+    def from_dict(cls, d: dict[str, Any]) -> PrivacySettings:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "cloud_enabled": self.cloud_enabled,
             "cloud_provider": self.cloud_provider,
@@ -114,19 +113,19 @@ class PrivacyRedactor:
     to any cloud-backed model (including ollama_cloud models like gemma4:31b-cloud).
     """
 
-    def __init__(self, settings: Optional[PrivacySettings] = None):
+    def __init__(self, settings: PrivacySettings | None = None):
         self.settings = settings or PrivacySettings()
-        self._excluded_apps: Set[str] = set(_SENSITIVE_APP_NAMES)
+        self._excluded_apps: set[str] = set(_SENSITIVE_APP_NAMES)
 
-    def redact_for_cloud(self, context: Dict[str, Any]) -> RedactionResult:
+    def redact_for_cloud(self, context: dict[str, Any]) -> RedactionResult:
         """
         Redact sensitive content from a context dict before cloud routing.
         
         Returns a RedactionResult with the cleaned context as redacted_text.
         """
         result = RedactionResult()
-        safe_parts: List[str] = []
-        categories: Set[str] = set()
+        safe_parts: list[str] = []
+        categories: set[str] = set()
 
         # Check if cloud is even enabled
         if not self.settings.cloud_enabled:
@@ -143,7 +142,7 @@ class PrivacyRedactor:
             result.original_length += len(text)
 
             # Gate: filesystem paths
-            if key in ("filesystem_paths", "raw_paths", "file_list", "key_files"):
+            if key in ("filesystem_paths", "raw_paths", "file_list", "key_files", "pinned_files_context"):
                 if not self.settings.allow_file_context_to_cloud:
                     categories.add("filesystem_paths")
                     result.redactions_applied += 1

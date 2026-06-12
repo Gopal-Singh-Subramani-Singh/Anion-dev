@@ -17,12 +17,11 @@ import json
 import os
 import sys
 import uuid
-from typing import Dict, List
 
 import gi
+
 gi.require_version('GLib', '2.0')
 from gi.repository import GLib
-
 from pydbus import SessionBus
 from pydbus.generic import signal
 
@@ -44,7 +43,7 @@ class DeviceEngine:
     def __init__(self, logger: EventLogger):
         self.logger = logger
 
-    def register_device(self, name: str, role: str = "desktop") -> Dict:
+    def register_device(self, name: str, role: str = "desktop") -> dict:
         """Register a new device. Returns full device record."""
         if role not in VALID_ROLES:
             return {"error": f"Invalid role: {role}. Must be one of {VALID_ROLES}"}
@@ -65,13 +64,13 @@ class DeviceEngine:
         })
         return self.get_device(device_id)
 
-    def list_devices(self) -> List[Dict]:
+    def list_devices(self) -> list[dict]:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT * FROM devices ORDER BY last_seen DESC")
             return [dict(r) for r in cur.fetchall()]
 
-    def get_device(self, device_id: str) -> Dict:
+    def get_device(self, device_id: str) -> dict:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT * FROM devices WHERE device_id=?", (device_id,))
@@ -139,7 +138,7 @@ class DeviceEngine:
             self.logger.log_event("system", "device.last_seen_updated", {"device_id": device_id})
         return ok
 
-    def get_trusted_devices(self) -> List[Dict]:
+    def get_trusted_devices(self) -> list[dict]:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT * FROM devices WHERE trust_level>=1 AND sync_enabled=1 ORDER BY last_seen DESC")
@@ -173,7 +172,7 @@ class DeviceEngine:
             })
         return ok
 
-    def get_device_sync_categories(self, device_id: str) -> Dict:
+    def get_device_sync_categories(self, device_id: str) -> dict:
         """Get the per-device sync category config."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()

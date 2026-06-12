@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 import json
 import time
-from pydbus import SessionBus
-from gi.repository import GLib
 
-from anion_ct import EventLogger, Embedder
+from anion_ct import Embedder, EventLogger
 from anion_vector_db import VectorDBLayer
+from gi.repository import GLib
+from pydbus import SessionBus
+
 
 class AnionSearchService:
     """
@@ -28,7 +29,7 @@ class AnionSearchService:
         self.logger = EventLogger()
         self.vdb = VectorDBLayer(self.logger)
         self.embedder = Embedder()
-        
+
         # Cache: keyed by (op, query, limit) -> (timestamp, result_str)
         self.cache = {}
         self.cache_ttl = 60 # 60 seconds
@@ -49,7 +50,7 @@ class AnionSearchService:
         now = time.time()
         if now - self.last_invalidation_check < 2: # Check every 2 seconds max
             return
-        
+
         current_max = self._get_max_event_id()
         if current_max > self.last_max_event_id:
             print(f"[anion-search] Cache invalidated due to indexing activity (Event {current_max})")
@@ -60,7 +61,7 @@ class AnionSearchService:
     def Search(self, query: str, limit: int) -> str:
         t0 = time.time()
         self._check_invalidation()
-        
+
         cache_key = ("search", query, limit)
         if cache_key in self.cache:
             ts, res = self.cache[cache_key]
@@ -70,7 +71,7 @@ class AnionSearchService:
         vector = self.embedder.embed(query)
         if not vector:
             return "[]"
-            
+
         hits = self.vdb.search(vector, query_text=query, limit=limit)
 
         # Phase 5.1: Boost primary/high-score files in active workspace
@@ -91,13 +92,13 @@ class AnionSearchService:
             pass  # Workspace service not available, skip boost
 
         res_str = json.dumps(hits)
-        
+
         # Cache result
         self.cache[cache_key] = (time.time(), res_str)
-        
+
         latency = int((time.time() - t0) * 1000)
         self.logger.log_event("system", "search_executed", {
-            "subsystem": "dbus_search", 
+            "subsystem": "dbus_search",
             "query": query,
             "latency_ms": latency,
             "result_count": len(hits)
@@ -107,7 +108,7 @@ class AnionSearchService:
     def Similar(self, file_path: str, limit: int) -> str:
         t0 = time.time()
         self._check_invalidation()
-        
+
         cache_key = ("similar", file_path, limit)
         if cache_key in self.cache:
             ts, res = self.cache[cache_key]
@@ -116,13 +117,13 @@ class AnionSearchService:
 
         hits = self.vdb.similar(file_path, limit)
         res_str = json.dumps(hits)
-        
+
         # Cache result
         self.cache[cache_key] = (time.time(), res_str)
-        
+
         latency = int((time.time() - t0) * 1000)
         self.logger.log_event("system", "search.similar_executed", {
-            "subsystem": "dbus_similar", 
+            "subsystem": "dbus_similar",
             "file_path": file_path,
             "latency_ms": latency,
             "result_count": len(hits)
@@ -133,7 +134,7 @@ def main():
     bus = SessionBus()
     service = AnionSearchService()
     bus.publish("org.anion.v1.Search", service)
-    
+
     print("[anion-search] D-Bus service org.anion.v1.Search started on Session Bus.")
     loop = GLib.MainLoop()
     try:

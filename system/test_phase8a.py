@@ -6,21 +6,20 @@ Unified UI/UX Integration Layer
 Tests: DBusBridge responses, new QML Models (WorkspaceListModel, WorkspaceEntityModel, etc.)
 """
 
-import sys
 import os
+import sys
 
 # Ensure local imports work
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from anion_ui_qt.backend import (
-    WorkspaceListModel,
-    WorkspaceEntityModel,
-    SuggestionListModel,
-    IntentPlanModel,
-    ContextSnapshotModel
-)
-
 from anion_dbus_bridge import DBusBridge
+from anion_ui_qt.backend import (
+    ContextSnapshotModel,
+    IntentPlanModel,
+    SuggestionListModel,
+    WorkspaceEntityModel,
+    WorkspaceListModel,
+)
 
 PASS = 0
 FAIL = 0
@@ -45,14 +44,14 @@ def assert_eq(a, b, msg=""):
 def test_workspace_list_model():
     print("\n[models] test_workspace_list_model")
     model = WorkspaceListModel()
-    
+
     items = [
         {"id": 1, "name": "Python Dev", "is_active": True, "score": 9.5, "entity_count": 10},
         {"id": 2, "name": "Rust UI", "is_active": False, "score": 8.0}
     ]
     model.set_items(items)
     assert_eq(model.rowCount(), 2, "Row count should be 2")
-    
+
     # Test role data manually since data() requires QModelIndex which needs PySide6 running full Qt
     assert_eq(len(model._items), 2, "Items should be stored")
     assert_eq(model._items[0].name, "Python Dev")
@@ -61,7 +60,7 @@ def test_workspace_list_model():
 def test_workspace_entity_model():
     print("[models] test_workspace_entity_model")
     model = WorkspaceEntityModel()
-    
+
     items = [
         {"entity_id": "/path/to/file.py", "role": "primary_file", "score": 1.0},
         {"entity_id": "bash_session_123", "role": "terminal", "score": 0.5}
@@ -73,14 +72,14 @@ def test_workspace_entity_model():
 def test_suggestion_feed_model():
     print("[models] test_suggestion_feed_model")
     model = SuggestionListModel()
-    
+
     items = [
         {"type": "workspace_resume", "message": "Resume Python dev?", "workspace_id": 1},
         {"type": "clipboard", "message": "Synced from remote", "device_id": "phone-1"}
     ]
     model.set_items(items)
     assert_eq(model.rowCount(), 2, "Should have 2 suggestions")
-    
+
     # Test dismiss
     model.dismiss_at(0)
     assert_eq(model.rowCount(), 1, "Should have 1 suggestion after dismiss")
@@ -89,7 +88,7 @@ def test_suggestion_feed_model():
 def test_intent_plan_model():
     print("[models] test_intent_plan_model")
     model = IntentPlanModel()
-    
+
     # Emulate the structure returned by intent_v1 and plans_list
     items = [
         {"intent": "search", "query": "find files", "status": "APPROVED"}
@@ -101,7 +100,7 @@ def test_intent_plan_model():
 def test_context_snapshot_model():
     print("[models] test_context_snapshot_model")
     model = ContextSnapshotModel()
-    
+
     items = [
         {"id": 100, "active_app": "Code", "active_window_title": "Project", "ts": "2024-01-01T12:00:00Z"},
     ]

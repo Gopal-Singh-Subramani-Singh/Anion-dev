@@ -5,8 +5,9 @@ test_phaseJ_privacy.py — Phase JΩ: Privacy Redactor Tests
 Tests privacy redaction gate, cloud safety classification, and sensitive pattern detection.
 """
 
-import sys
 import os
+import sys
+
 sys.path.insert(0, os.path.dirname(__file__))
 
 import pytest

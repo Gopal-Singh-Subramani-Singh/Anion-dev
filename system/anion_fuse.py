@@ -19,12 +19,13 @@ All results are projected as symlinks to real files.
 All write operations return EROFS. The mount is read-only.
 """
 
-import os
-import sys
-import stat
 import errno
+import os
+import stat
+import sys
 import time
 import urllib.parse
+
 from fuse import FUSE, FuseOSError, Operations
 
 # Add system path to import Anion modules
@@ -296,11 +297,11 @@ class AnionSemanticFS(Operations):
             ts, results = self.cache[cache_key]
             if now - ts < self.cache_ttl:
                 return results
-                
+
         engine = self._get_thread_engine()
         if not engine:
             return {}
-            
+
         try:
             import json
             threads = engine.list_threads(limit=100, status="active")

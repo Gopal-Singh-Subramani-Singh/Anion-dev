@@ -21,13 +21,11 @@ import hashlib
 import json
 import os
 import sys
-import time
-from typing import Dict, List, Optional
 
 import gi
+
 gi.require_version('GLib', '2.0')
 from gi.repository import GLib
-
 from pydbus import SessionBus
 from pydbus.generic import signal
 
@@ -39,7 +37,7 @@ def _iso_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _parse_iso(ts: str) -> Optional[dt.datetime]:
+def _parse_iso(ts: str) -> dt.datetime | None:
     """Parse an ISO timestamp string to datetime."""
     try:
         return dt.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
@@ -70,13 +68,13 @@ RETRY_BASE_DELAY_S = 1  # 1 second base
 DEDUP_WINDOW_S = 300
 
 
-def load_sync_config() -> Dict:
+def load_sync_config() -> dict:
     """Load sync config from disk (which categories are enabled)."""
     defaults = {cat: False for cat in SYNC_CATEGORIES}
     defaults["_global_enabled"] = False
     if os.path.isfile(SYNC_CONFIG_PATH):
         try:
-            with open(SYNC_CONFIG_PATH, "r") as f:
+            with open(SYNC_CONFIG_PATH) as f:
                 stored = json.load(f)
                 defaults.update(stored)
         except Exception:
@@ -84,7 +82,7 @@ def load_sync_config() -> Dict:
     return defaults
 
 
-def save_sync_config(config: Dict):
+def save_sync_config(config: dict):
     os.makedirs(os.path.dirname(SYNC_CONFIG_PATH), exist_ok=True)
     with open(SYNC_CONFIG_PATH, "w") as f:
         json.dump(config, f, indent=2)
@@ -99,12 +97,12 @@ class SyncEngine:
         self._config_path = config_path or SYNC_CONFIG_PATH
         self.config = self._load_config()
 
-    def _load_config(self) -> Dict:
+    def _load_config(self) -> dict:
         defaults = {cat: False for cat in SYNC_CATEGORIES}
         defaults["_global_enabled"] = False
         if os.path.isfile(self._config_path):
             try:
-                with open(self._config_path, "r") as f:
+                with open(self._config_path) as f:
                     stored = json.load(f)
                     defaults.update(stored)
             except Exception:
@@ -158,7 +156,7 @@ class SyncEngine:
 
     # ── Sync Cursor ──
 
-    def get_sync_cursor(self, device_id: str) -> Dict:
+    def get_sync_cursor(self, device_id: str) -> dict:
         """Get the sync cursor for a device."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -200,7 +198,7 @@ class SyncEngine:
 
     # ── Sync Status ──
 
-    def get_sync_status(self) -> Dict:
+    def get_sync_status(self) -> dict:
         """Return full sync status: enabled categories, last sync times, per-device info."""
         categories = {}
         for cat, meta in SYNC_CATEGORIES.items():
@@ -246,7 +244,7 @@ class SyncEngine:
             "pending_retries": pending_retries,
         }
 
-    def get_sync_log(self, limit: int = 20) -> List[Dict]:
+    def get_sync_log(self, limit: int = 20) -> list[dict]:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute(
@@ -257,7 +255,7 @@ class SyncEngine:
 
     # ── Conflict Log ──
 
-    def get_conflict_log(self, limit: int = 20) -> List[Dict]:
+    def get_conflict_log(self, limit: int = 20) -> list[dict]:
         """Get recent sync conflicts."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -287,7 +285,7 @@ class SyncEngine:
 
     # ── Prepare Payload ──
 
-    def prepare_sync_payload(self, category: str) -> Dict:
+    def prepare_sync_payload(self, category: str) -> dict:
         """Read local state for a category to prepare an outgoing sync payload."""
         if category not in SYNC_CATEGORIES:
             return {"error": f"Unknown category: {category}"}
@@ -316,7 +314,7 @@ class SyncEngine:
 
     # ── Receive Payload (Idempotent) ──
 
-    def receive_sync_payload(self, device_id: str, category: str, data_json: str) -> Dict:
+    def receive_sync_payload(self, device_id: str, category: str, data_json: str) -> dict:
         """Apply incoming sync data from another device. Idempotent & conflict-aware."""
         if category not in SYNC_CATEGORIES:
             return {"ok": False, "error": f"Unknown category: {category}"}
@@ -645,7 +643,7 @@ class SyncEngine:
 
         return processed
 
-    def get_retry_history(self, limit: int = 20) -> List[Dict]:
+    def get_retry_history(self, limit: int = 20) -> list[dict]:
         """Get retry queue entries for debug."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -657,7 +655,7 @@ class SyncEngine:
 
     # ── Debug Mode ──
 
-    def get_sync_debug(self) -> Dict:
+    def get_sync_debug(self) -> dict:
         """Full debug dump: last synced objects, conflicts, retry history."""
         return {
             "status": self.get_sync_status(),
@@ -668,7 +666,7 @@ class SyncEngine:
 
     # ── Internal: Read local state ──
 
-    def _read_workspace_pointer(self) -> Dict:
+    def _read_workspace_pointer(self) -> dict:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT * FROM workspaces WHERE is_active=1 LIMIT 1")
@@ -677,7 +675,7 @@ class SyncEngine:
                 return {"workspace_id": row["id"], "name": row["name"]}
         return {}
 
-    def _read_pinned_workspace(self) -> Dict:
+    def _read_pinned_workspace(self) -> dict:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT id, name FROM workspaces WHERE is_pinned=1 LIMIT 1")
@@ -686,13 +684,13 @@ class SyncEngine:
                 return {"workspace_id": row["id"], "name": row["name"]}
         return {}
 
-    def _read_workspace_metadata(self) -> List[Dict]:
+    def _read_workspace_metadata(self) -> list[dict]:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT id, name, created_at, updated_at, status FROM workspaces WHERE status='active' ORDER BY updated_at DESC LIMIT 20")
             return [dict(r) for r in cur.fetchall()]
 
-    def _read_intent_history(self) -> List[Dict]:
+    def _read_intent_history(self) -> list[dict]:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute(
@@ -714,7 +712,7 @@ class SyncEngine:
                 })
             return results
 
-    def _read_clipboard_state(self) -> Dict:
+    def _read_clipboard_state(self) -> dict:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute("SELECT * FROM clipboard_state ORDER BY ts DESC LIMIT 1")
@@ -723,7 +721,7 @@ class SyncEngine:
                 return dict(row)
         return {}
 
-    def _read_preferences(self) -> Dict:
+    def _read_preferences(self) -> dict:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute(
@@ -731,7 +729,7 @@ class SyncEngine:
             )
             return {r["key"]: r["value_json"] for r in cur.fetchall()}
 
-    def _read_snapshot_metadata(self) -> List[Dict]:
+    def _read_snapshot_metadata(self) -> list[dict]:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute(
@@ -739,7 +737,7 @@ class SyncEngine:
             )
             return [dict(r) for r in cur.fetchall()]
 
-    def _read_memory_facts(self) -> List[Dict]:
+    def _read_memory_facts(self) -> list[dict]:
         """Read memory facts for sync."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -750,7 +748,7 @@ class SyncEngine:
 
     # ── Internal: Helpers ──
 
-    def _get_device_trust(self, device_id: str) -> Dict:
+    def _get_device_trust(self, device_id: str) -> dict:
         """Get device trust level and sync category permissions."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -768,7 +766,7 @@ class SyncEngine:
     def _is_device_trusted(self, device_id: str) -> bool:
         return self._get_device_trust(device_id)["level"] >= 1
 
-    def _get_last_sync_ts(self, category: str) -> Optional[str]:
+    def _get_last_sync_ts(self, category: str) -> str | None:
         with self.logger._lock:
             cur = self.logger._conn.cursor()
             cur.execute(
@@ -778,7 +776,7 @@ class SyncEngine:
             row = cur.fetchone()
             return row["ts"] if row else None
 
-    def _get_last_sync_data(self, category: str) -> Optional[Dict]:
+    def _get_last_sync_data(self, category: str) -> dict | None:
         """Get the most recent sync data for a category."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -795,7 +793,7 @@ class SyncEngine:
                     pass
         return None
 
-    def force_resync(self, device_id: str, category: str) -> Dict:
+    def force_resync(self, device_id: str, category: str) -> dict:
         """Reset sync cursor for a device+category to force full re-sync."""
         with self.logger._lock:
             cur = self.logger._conn.cursor()

@@ -1,7 +1,6 @@
-import sqlite3
 import datetime
-import json
 import os
+import sqlite3
 
 DB_PATH = os.path.expanduser("~/.anion/context/events.db")
 
@@ -9,9 +8,9 @@ def trigger():
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     now = datetime.datetime.now(datetime.timezone.utc)
-    
+
     print("--- Simulating Activity ---")
-    
+
     # 1. Trigger 'group_files_into_workspace' (5 focus changes in last 2 mins)
     for i in range(5):
         ts = (now - datetime.timedelta(seconds=i*10)).strftime("%Y-%m-%dT%H:%M:%SZ")

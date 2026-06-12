@@ -32,8 +32,7 @@ import re
 import sqlite3
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
-
+from typing import Any
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Constants
@@ -218,8 +217,8 @@ class FileMetadataStore:
         self._lock = lock
         self._event_logger = event_logger
 
-    def track(self, path: str, tags: List[str] = None,
-              summary: str = "", workspace_ids: List[int] = None) -> Optional[Dict[str, Any]]:
+    def track(self, path: str, tags: list[str] = None,
+              summary: str = "", workspace_ids: list[int] = None) -> dict[str, Any] | None:
         """Register or update a file in the metadata store.
 
         Idempotent: re-tracking with same content is a no-op.
@@ -312,7 +311,7 @@ class FileMetadataStore:
                 })
                 return self.get(fid)
 
-    def get(self, file_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, file_id: str) -> dict[str, Any] | None:
         """Get metadata for a file by its file_id."""
         with self._lock:
             cur = self._conn.cursor()
@@ -335,7 +334,7 @@ class FileMetadataStore:
             d["linked_workspace_ids"] = []
         return d
 
-    def get_by_path(self, path: str) -> Optional[Dict[str, Any]]:
+    def get_by_path(self, path: str) -> dict[str, Any] | None:
         """Get metadata by file path."""
         try:
             fid = FileIdentity.file_id(path)
@@ -343,7 +342,7 @@ class FileMetadataStore:
         except (ValueError, OSError):
             return None
 
-    def get_active(self, limit: int = 100) -> List[Dict[str, Any]]:
+    def get_active(self, limit: int = 100) -> list[dict[str, Any]]:
         """Get all active file metadata, ordered by last_modified DESC."""
         with self._lock:
             cur = self._conn.cursor()
@@ -369,7 +368,7 @@ class FileMetadataStore:
             results.append(d)
         return results
 
-    def update_tags(self, file_id: str, tags: List[str]) -> bool:
+    def update_tags(self, file_id: str, tags: list[str]) -> bool:
         """Update tags for a tracked file."""
         tags_json = json.dumps(sorted(set(tags)))
         now = time.time()
@@ -482,7 +481,7 @@ class FileMetadataStore:
                 cur.execute("SELECT COUNT(*) FROM semantic_file_metadata")
             return cur.fetchone()[0]
 
-    def _emit(self, event: str, meta: Dict[str, Any]):
+    def _emit(self, event: str, meta: dict[str, Any]):
         if self._event_logger:
             try:
                 self._event_logger.log_event("system", event, meta)
@@ -519,7 +518,7 @@ class SemanticRelationshipGraph:
 
     def add_relationship(self, src_id: str, src_type: str,
                          dst_id: str, dst_type: str,
-                         relation_type: str, weight: float = 0.5) -> Optional[int]:
+                         relation_type: str, weight: float = 0.5) -> int | None:
         """Add or update a semantic relationship.
 
         Weight is clamped to [0, 1].
@@ -645,7 +644,7 @@ class SemanticRelationshipGraph:
 
     def get_relationships(self, entity_id: str, entity_type: str = "",
                           relation_type: str = "",
-                          limit: int = 50) -> List[Dict[str, Any]]:
+                          limit: int = 50) -> list[dict[str, Any]]:
         """Get all relationships involving an entity."""
         with self._lock:
             cur = self._conn.cursor()
@@ -672,7 +671,7 @@ class SemanticRelationshipGraph:
 
     def get_related_entities(self, entity_id: str, entity_type: str = "",
                              relation_type: str = "",
-                             limit: int = 50) -> List[Dict[str, Any]]:
+                             limit: int = 50) -> list[dict[str, Any]]:
         """Get entities related to a given entity (returns the 'other side' of edges)."""
         rels = self.get_relationships(entity_id, entity_type, relation_type, limit)
         results = []
@@ -755,7 +754,7 @@ class SemanticRelationshipGraph:
             )
             return cur.fetchone()[0]
 
-    def _emit(self, event: str, meta: Dict[str, Any]):
+    def _emit(self, event: str, meta: dict[str, Any]):
         if self._event_logger:
             try:
                 self._event_logger.log_event("system", event, meta)
@@ -802,7 +801,7 @@ class SemanticFileEmbeddings:
                 pass
         return self._semantic_memory
 
-    def embed_file(self, path: str, content: str = "") -> Optional[Dict[str, Any]]:
+    def embed_file(self, path: str, content: str = "") -> dict[str, Any] | None:
         """Embed a file's content into semantic memory.
 
         Uses Phase 3 SemanticMemory with source_type='file'.
@@ -824,7 +823,7 @@ class SemanticFileEmbeddings:
         # Get content if not provided
         if not content:
             try:
-                with open(canon, "r", encoding="utf-8", errors="replace") as f:
+                with open(canon, encoding="utf-8", errors="replace") as f:
                     content = f.read(CONTENT_HASH_MAX_BYTES)
             except Exception:
                 return None
@@ -848,7 +847,7 @@ class SemanticFileEmbeddings:
         # Embed via Phase 3 SemanticMemory (handles dedup internally)
         return mem.embed(content, source_type="file", source_id=canon)
 
-    def update_if_changed(self, path: str, old_content_hash: str) -> Optional[Dict[str, Any]]:
+    def update_if_changed(self, path: str, old_content_hash: str) -> dict[str, Any] | None:
         """Re-embed file if content has changed significantly."""
         new_hash = FileIdentity.content_hash(path)
         if not new_hash or new_hash == old_content_hash:
@@ -867,7 +866,7 @@ class SemanticFileEmbeddings:
         except (ValueError, OSError):
             return 0
 
-    def get_file_vector(self, path: str) -> Optional[List[float]]:
+    def get_file_vector(self, path: str) -> list[float] | None:
         """Get the embedding vector for a file. Returns None if not embedded."""
         mem = self._get_memory()
         if not mem:
@@ -896,7 +895,7 @@ class SemanticFileEmbeddings:
 # PART 5: Semantic Query Engine
 # ═══════════════════════════════════════════════════════════════════════════
 
-def _cosine_sim(a: List[float], b: List[float]) -> float:
+def _cosine_sim(a: list[float], b: list[float]) -> float:
     """Cosine similarity between two vectors."""
     if not a or not b or len(a) != len(b):
         return 0.0
@@ -936,7 +935,7 @@ class SemanticQueryEngine:
         self._lock = lock
         self._event_logger = event_logger
 
-    def semantic_search(self, query: str, k: int = DEFAULT_K) -> List[Dict[str, Any]]:
+    def semantic_search(self, query: str, k: int = DEFAULT_K) -> list[dict[str, Any]]:
         """Search for files semantically related to a text query.
 
         Returns top-K results with hybrid scoring.
@@ -956,7 +955,7 @@ class SemanticQueryEngine:
         self._emit_query(query, len(results), int((time.time() - t0) * 1000), t0)
         return results
 
-    def _search_inner(self, query: str, k: int, t0: float) -> List[Dict[str, Any]]:
+    def _search_inner(self, query: str, k: int, t0: float) -> list[dict[str, Any]]:
         """Inner search logic with timeout enforcement."""
         # Generate query vector using Phase 3 deterministic fallback
         try:
@@ -1035,7 +1034,7 @@ class SemanticQueryEngine:
 
         return deduped[:k]
 
-    def pivot_search(self, file_path: str, k: int = DEFAULT_K) -> List[Dict[str, Any]]:
+    def pivot_search(self, file_path: str, k: int = DEFAULT_K) -> list[dict[str, Any]]:
         """Find files similar to a given file.
 
         Uses the file's embedding to find neighbors.
@@ -1118,7 +1117,7 @@ class SemanticQueryEngine:
                          int((time.time() - t0) * 1000), t0)
         return result
 
-    def contextual_search(self, workspace_id: int, k: int = DEFAULT_K) -> List[Dict[str, Any]]:
+    def contextual_search(self, workspace_id: int, k: int = DEFAULT_K) -> list[dict[str, Any]]:
         """Find files related to a workspace context.
 
         Uses workspace membership relationships to find related files.
@@ -1248,8 +1247,8 @@ class SemanticSystem:
             except Exception:
                 pass
 
-    def track_file(self, path: str, tags: List[str] = None,
-                   summary: str = "", workspace_ids: List[int] = None) -> Optional[Dict]:
+    def track_file(self, path: str, tags: list[str] = None,
+                   summary: str = "", workspace_ids: list[int] = None) -> dict | None:
         """Track a file: register metadata and embed content."""
         meta = self.metadata.track(path, tags, summary, workspace_ids)
         if not meta:
@@ -1274,7 +1273,7 @@ class SemanticSystem:
 
         return meta
 
-    def handle_file_change(self, path: str) -> Optional[Dict]:
+    def handle_file_change(self, path: str) -> dict | None:
         """Handle a file change event: update metadata, re-embed if needed."""
         if self._update_count >= MAX_UPDATES_PER_CYCLE:
             return None
@@ -1325,7 +1324,7 @@ class SemanticSystem:
 
         return True
 
-    def record_co_usage(self, path1: str, path2: str, weight: float = 0.5) -> Optional[int]:
+    def record_co_usage(self, path1: str, path2: str, weight: float = 0.5) -> int | None:
         """Record that two files were used together."""
         if self._update_count >= MAX_UPDATES_PER_CYCLE:
             return None
@@ -1343,20 +1342,20 @@ class SemanticSystem:
         except (ValueError, OSError):
             return None
 
-    def search(self, query: str, k: int = DEFAULT_K) -> List[Dict]:
+    def search(self, query: str, k: int = DEFAULT_K) -> list[dict]:
         """Semantic search for files."""
         return self.query_engine.semantic_search(query, k)
 
-    def similar(self, file_path: str, k: int = DEFAULT_K) -> List[Dict]:
+    def similar(self, file_path: str, k: int = DEFAULT_K) -> list[dict]:
         """Find files similar to a given file."""
         return self.query_engine.pivot_search(file_path, k)
 
-    def context_files(self, workspace_id: int, k: int = DEFAULT_K) -> List[Dict]:
+    def context_files(self, workspace_id: int, k: int = DEFAULT_K) -> list[dict]:
         """Find files related to a workspace context."""
         return self.query_engine.contextual_search(workspace_id, k)
 
     def link_workspace_event(self, workspace_id: int, event_id: str,
-                             weight: float = 0.5) -> Optional[int]:
+                             weight: float = 0.5) -> int | None:
         """Create a workspace ↔ event relationship."""
         return self.graph.add_relationship(
             str(workspace_id), "workspace",
@@ -1365,7 +1364,7 @@ class SemanticSystem:
         )
 
     def link_file_action(self, path: str, action_id: str,
-                         weight: float = 0.5) -> Optional[int]:
+                         weight: float = 0.5) -> int | None:
         """Create a file ↔ action relationship."""
         try:
             fid = FileIdentity.file_id(path)
@@ -1377,13 +1376,13 @@ class SemanticSystem:
             "action_dependency", weight
         )
 
-    def cleanup(self) -> Dict[str, int]:
+    def cleanup(self) -> dict[str, int]:
         """Run maintenance: decay stale relationships, reset update count."""
         decayed = self.graph.decay_stale()
         self._update_count = 0
         return {"decayed": decayed}
 
-    def verify_consistency(self) -> Dict[str, Any]:
+    def verify_consistency(self) -> dict[str, Any]:
         """Verify that graph and metadata are consistent with reality.
 
         Part 8 — Consistency Guarantees:
@@ -1437,7 +1436,7 @@ class SemanticSystem:
 
         return report
 
-    def get_stats(self) -> Dict[str, Any]:
+    def get_stats(self) -> dict[str, Any]:
         """Get system-wide statistics."""
         stats = {
             "tracked_files_active": self.metadata.count("active"),
@@ -1499,10 +1498,10 @@ class SemanticEventHandler:
         self._last_event_id = 0
         self._last_consistency_check = 0.0
         self._running = False
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
         # Co-usage tracking window
-        self._recent_files: List[str] = []
+        self._recent_files: list[str] = []
         self._recent_files_max = 10
 
     def start(self):
@@ -1562,7 +1561,7 @@ class SemanticEventHandler:
 
             self._last_event_id = max(self._last_event_id, event.get("id", 0))
 
-    def _handle_event(self, event: Dict) -> bool:
+    def _handle_event(self, event: dict) -> bool:
         """Handle a single event. Returns True if an update was made."""
         event_type = event.get("event", "")
         meta = event.get("metadata", {})
@@ -1645,7 +1644,7 @@ class SemanticEventHandler:
         if len(self._recent_files) > self._recent_files_max:
             self._recent_files.pop(0)
 
-    def _fetch_new_events(self) -> List[Dict]:
+    def _fetch_new_events(self) -> list[dict]:
         """Fetch events since last processed ID."""
         try:
             with self._logger._lock:
@@ -1676,15 +1675,13 @@ class SemanticEventHandler:
 
 
 def main():
-    import os
-    import threading
     print("[anion-semantic] Starting Semantic Indexer Service...")
     from anion_ct import EventLogger
     logger = EventLogger()
     system = SemanticSystem(logger._conn, logger._lock, logger)
     handler = SemanticEventHandler(system, logger)
     handler.start()
-    
+
     import time
     try:
         while True:

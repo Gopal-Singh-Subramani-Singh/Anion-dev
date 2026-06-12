@@ -20,7 +20,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-activation")
 
@@ -31,10 +31,10 @@ class Activation:
     feature: str
     confidence: float
     trigger: str
-    payload: Dict[str, Any] = field(default_factory=dict)
+    payload: dict[str, Any] = field(default_factory=dict)
     timestamp: float = 0.0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "active_feature": self.feature,
             "confidence": self.confidence,
@@ -58,23 +58,23 @@ class ActivationEngine:
     """Feature Activation Engine — makes features surface at the right moment."""
 
     def __init__(self):
-        self._last_activations: Dict[str, float] = {}
-        self._active: List[Activation] = []
+        self._last_activations: dict[str, float] = {}
+        self._active: list[Activation] = []
 
     @property
-    def active_features(self) -> List[Activation]:
+    def active_features(self) -> list[Activation]:
         return list(self._active)
 
     def activate(
         self,
-        context: Dict[str, Any],
-        memory: Dict[str, Any],
+        context: dict[str, Any],
+        memory: dict[str, Any],
         insight: Any = None,
-        anticipation: Optional[Dict] = None,
-        continuity: Optional[Dict] = None,
-    ) -> List[Activation]:
+        anticipation: dict | None = None,
+        continuity: dict | None = None,
+    ) -> list[Activation]:
         now = time.time()
-        candidates: List[Activation] = []
+        candidates: list[Activation] = []
 
         for check_fn in [
             self._check_debug_flow,
@@ -108,7 +108,7 @@ class ActivationEngine:
                 ", ".join(f"{a.feature}({a.confidence:.2f})" for a in active))
         return active
 
-    def get_top_activation(self) -> Optional[Activation]:
+    def get_top_activation(self) -> Activation | None:
         return self._active[0] if self._active else None
 
     def _check_debug_flow(self, ctx, mem, insight, antic, cont, now):

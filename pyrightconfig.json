@@ -1,0 +1,25 @@
+{
+    "extraPaths": [
+        "system"
+    ],
+    "include": [
+        "system",
+        "core",
+        "terminal",
+        "ui"
+    ],
+    "exclude": [
+        "**/__pycache__",
+        ".venv"
+    ],
+    "typeCheckingMode": "basic",
+    "reportOptionalMemberAccess": "warning",
+    "reportOptionalSubscript": "warning",
+    "reportPrivateUsage": "warning",
+    "reportUnboundVariable": "warning",
+    "executionEnvironments": [
+        {
+            "root": "system"
+        }
+    ]
+}

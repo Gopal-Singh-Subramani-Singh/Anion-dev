@@ -16,12 +16,7 @@ Tests every deliverable from Phase D spec:
 
 import os
 import sys
-import json
-import time
 import unittest
-from pathlib import Path
-from unittest.mock import MagicMock, patch
-from dataclasses import dataclass
 
 # ── Path setup ──
 SYSTEM_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -60,7 +55,7 @@ class TestQMLComponentStructure(unittest.TestCase):
     def test_main_py_loads_main_new(self):
         """main.py must load Main_new.qml (not Main.qml)."""
         main_py = os.path.join(SYSTEM_DIR, "anion_ui_qt", "main.py")
-        with open(main_py, "r") as f:
+        with open(main_py) as f:
             content = f.read()
         self.assertIn("Main_new.qml", content, "main.py should load Main_new.qml")
 
@@ -73,7 +68,7 @@ class TestQMLContentValidation(unittest.TestCase):
     """Validate QML content matches Phase D spec requirements."""
 
     def _read_qml(self, name: str) -> str:
-        with open(os.path.join(UI_DIR, name), "r") as f:
+        with open(os.path.join(UI_DIR, name)) as f:
             return f.read()
 
     # ── §4: UI Layout Transformation ──
@@ -179,7 +174,7 @@ class TestQMLContentValidation(unittest.TestCase):
     def test_hotkey_controller_exists(self):
         """Spec §10: system-wide shortcut."""
         main_py = os.path.join(SYSTEM_DIR, "anion_ui_qt", "main.py")
-        with open(main_py, "r") as f:
+        with open(main_py) as f:
             content = f.read()
         self.assertIn("HotkeyController", content, "Global hotkey controller must exist")
         self.assertIn("ctrl", content.lower(), "Ctrl shortcut binding")
@@ -223,7 +218,7 @@ class TestBackendSlots(unittest.TestCase):
             # Fallback: read as text
             cls.BackendClass = None
             backend_path = os.path.join(SYSTEM_DIR, "anion_ui_qt", "backend.py")
-            with open(backend_path, "r") as f:
+            with open(backend_path) as f:
                 cls.backend_source = f.read()
 
     def _check_method(self, name: str):
@@ -285,7 +280,7 @@ class TestBackendSlots(unittest.TestCase):
     def test_suggestion_chip_signal(self):
         """assistantSuggestionChipChanged signal must exist."""
         backend_path = os.path.join(SYSTEM_DIR, "anion_ui_qt", "backend.py")
-        with open(backend_path, "r") as f:
+        with open(backend_path) as f:
             content = f.read()
         self.assertIn("assistantSuggestionChipChanged", content)
 
@@ -300,7 +295,7 @@ class TestAssistantChatModel(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         backend_path = os.path.join(SYSTEM_DIR, "anion_ui_qt", "backend.py")
-        with open(backend_path, "r") as f:
+        with open(backend_path) as f:
             cls.source = f.read()
 
     def test_chat_model_has_sender_role(self):
@@ -336,7 +331,7 @@ class TestInteractionFlow(unittest.TestCase):
     def test_suggestion_to_plan_flow(self):
         """Clicking suggestion triggers sendAssistantMessage → plan generation."""
         main_qml = os.path.join(UI_DIR, "Main_new.qml")
-        with open(main_qml, "r") as f:
+        with open(main_qml) as f:
             content = f.read()
         # SuggestionChip click calls applySuggestionChip
         self.assertIn("applySuggestionChip", content,
@@ -345,7 +340,7 @@ class TestInteractionFlow(unittest.TestCase):
     def test_plan_to_execution_flow(self):
         """Plan card has execute button wired to backend."""
         plan_qml = os.path.join(UI_DIR, "PlanCard.qml")
-        with open(plan_qml, "r") as f:
+        with open(plan_qml) as f:
             content = f.read()
         self.assertIn("executeAssistantPendingPlan", content,
                        "Execute button must call executeAssistantPendingPlan")
@@ -353,7 +348,7 @@ class TestInteractionFlow(unittest.TestCase):
     def test_no_separate_ui_transitions(self):
         """Spec §6: must NOT require multiple UI transitions."""
         main_qml = os.path.join(UI_DIR, "Main_new.qml")
-        with open(main_qml, "r") as f:
+        with open(main_qml) as f:
             content = f.read()
         # AssistantView, SuggestionChip, InputBar must all be in the same
         # always-visible ColumnLayout (not behind tab switches)
@@ -378,7 +373,7 @@ class TestNonNegotiables(unittest.TestCase):
     def test_intent_plan_approval_intact(self):
         """Intent → plan → approval flow must still exist in backend."""
         backend_path = os.path.join(SYSTEM_DIR, "anion_ui_qt", "backend.py")
-        with open(backend_path, "r") as f:
+        with open(backend_path) as f:
             content = f.read()
         self.assertIn("def approvePlan", content, "approvePlan must still exist")
         self.assertIn("def rejectPlan", content, "rejectPlan must still exist")
@@ -387,7 +382,7 @@ class TestNonNegotiables(unittest.TestCase):
     def test_explainability_preserved(self):
         """chatWhy role must exist for explainability."""
         backend_path = os.path.join(SYSTEM_DIR, "anion_ui_qt", "backend.py")
-        with open(backend_path, "r") as f:
+        with open(backend_path) as f:
             content = f.read()
         self.assertIn('b"chatWhy"', content, "Explainability role must exist")
 
@@ -395,7 +390,7 @@ class TestNonNegotiables(unittest.TestCase):
         """No heavy UI frameworks imported in QML files."""
         for name in os.listdir(UI_DIR):
             if name.endswith(".qml"):
-                with open(os.path.join(UI_DIR, name), "r") as f:
+                with open(os.path.join(UI_DIR, name)) as f:
                     content = f.read()
                 self.assertNotIn("import React", content, f"No React in {name}")
                 self.assertNotIn("import Vue", content, f"No Vue in {name}")
@@ -416,7 +411,7 @@ class TestDataBinding(unittest.TestCase):
     def test_nudge_binding(self):
         """Backend has nudge handler that emits to chat model."""
         backend_path = os.path.join(SYSTEM_DIR, "anion_ui_qt", "backend.py")
-        with open(backend_path, "r") as f:
+        with open(backend_path) as f:
             content = f.read()
         self.assertIn("_on_nudge_fired", content)
         self.assertIn("assistantNudgeReceived", content)
@@ -435,7 +430,7 @@ class TestDataBinding(unittest.TestCase):
     def test_memory_context_binding(self):
         """Backend uses memory context for greeting."""
         backend_path = os.path.join(SYSTEM_DIR, "anion_ui_qt", "backend.py")
-        with open(backend_path, "r") as f:
+        with open(backend_path) as f:
             content = f.read()
         self.assertIn("build_session_greeting", content, "Memory-aware greeting")
 

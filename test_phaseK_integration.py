@@ -21,37 +21,37 @@ class TestPhaseKRequestRouterIntegration(unittest.TestCase):
     """Test that Phase K intents don't regress existing classifications."""
 
     def test_existing_grounded_still_works(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("what files changed today")
         self.assertEqual(cls, RequestClass.GROUNDED_SYSTEM)
         self.assertEqual(sub, "changed_files")
 
     def test_existing_continuity_still_works(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("continue where i left off")
         self.assertEqual(cls, RequestClass.MEMORY_CONTINUITY)
         self.assertEqual(sub, "continuity_resume")
 
     def test_existing_meta_still_works(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("what can you do")
         self.assertEqual(cls, RequestClass.META_QUERY)
         self.assertEqual(sub, "capabilities")
 
     def test_existing_environment_still_works(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("open terminal for me")
         self.assertEqual(cls, RequestClass.EXECUTION_ENVIRONMENT)
         self.assertEqual(sub, "launch_app")
 
     def test_existing_resource_state_still_works(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("cpu usage right now")
         self.assertEqual(cls, RequestClass.GROUNDED_SYSTEM)
         self.assertEqual(sub, "resource_state")
 
     def test_generic_query_falls_through(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("explain quantum computing")
         self.assertEqual(cls, RequestClass.ASSISTANT_REASONING)
 
@@ -60,8 +60,8 @@ class TestPhaseKRouterWithHandlers(unittest.TestCase):
     """Test the router with Phase K handlers attached."""
 
     def test_triage_route(self):
-        from assistant.request_router import RequestRouter
         from anion_deep_context import DeepContextEngine
+        from assistant.request_router import RequestRouter
 
         router = RequestRouter(
             deep_context_engine=DeepContextEngine(),
@@ -72,8 +72,8 @@ class TestPhaseKRouterWithHandlers(unittest.TestCase):
         self.assertFalse(result.get("needs_llm", True))
 
     def test_deep_context_route(self):
-        from assistant.request_router import RequestRouter
         from anion_deep_context import DeepContextEngine
+        from assistant.request_router import RequestRouter
 
         engine = DeepContextEngine()
         router = RequestRouter(deep_context_engine=engine)
@@ -89,10 +89,10 @@ class TestPhaseKRouterWithHandlers(unittest.TestCase):
         self.assertTrue(result.get("needs_llm", False))
 
     def test_time_travel_route_with_engine(self):
-        from assistant.request_router import RequestRouter
-        from assistant.recovery_assistant import RecoveryAssistant
         from anion_ct import EventLogger
         from anion_time_travel import TimeTravelEngine, ensure_snapshot_tables
+        from assistant.recovery_assistant import RecoveryAssistant
+        from assistant.request_router import RequestRouter
 
         logger = EventLogger()
         ensure_snapshot_tables(logger)

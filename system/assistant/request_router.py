@@ -19,12 +19,12 @@ Pipeline:
 Every request is logged with full routing metadata for observability.
 """
 
-import json
 import logging
 import time
 import uuid
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 logger = logging.getLogger("anion-request-router")
 
@@ -249,7 +249,7 @@ class RequestMeta:
     latency_ms: int = 0
     timestamp: float = 0.0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "request_id": self.request_id,
             "request_class": self.request_class,
@@ -368,23 +368,23 @@ class RequestRouter:
         self._deep_context = deep_context_engine
         self._resource_policy = resource_policy_assistant
         self._recovery = recovery_assistant
-        self._last_route_meta: Optional[RequestMeta] = None
+        self._last_route_meta: RequestMeta | None = None
 
     @property
-    def last_route_meta(self) -> Optional[RequestMeta]:
+    def last_route_meta(self) -> RequestMeta | None:
         """Last request routing metadata (for meta transparency)."""
         return self._last_route_meta
 
     def route(
         self,
         message: str,
-        context: Dict[str, Any],
-        memory: Dict[str, Any],
-        continuity_context: Optional[Dict[str, Any]] = None,
+        context: dict[str, Any],
+        memory: dict[str, Any],
+        continuity_context: dict[str, Any] | None = None,
         gateway=None,
-        plan_callback: Optional[Callable] = None,
-        retrieved_memories: Optional[List[Dict]] = None,
-    ) -> Dict[str, Any]:
+        plan_callback: Callable | None = None,
+        retrieved_memories: list[dict] | None = None,
+    ) -> dict[str, Any]:
         """Route a request through the canonical pipeline.
 
         Returns a structured response dict with:
@@ -473,9 +473,9 @@ class RequestRouter:
 
     def _handle_grounded(
         self, meta: RequestMeta, sub_type: str,
-        context: Dict, memory: Dict,
-        continuity: Optional[Dict],
-    ) -> Optional[Dict]:
+        context: dict, memory: dict,
+        continuity: dict | None,
+    ) -> dict | None:
         """Route to deterministic grounded handlers."""
         if not self._grounded:
             return None
@@ -518,9 +518,9 @@ class RequestRouter:
 
     def _handle_continuity(
         self, meta: RequestMeta, sub_type: str,
-        context: Dict, memory: Dict,
-        continuity: Optional[Dict],
-    ) -> Optional[Dict]:
+        context: dict, memory: dict,
+        continuity: dict | None,
+    ) -> dict | None:
         """Route to continuity/memory handlers."""
         if not self._grounded:
             return None
@@ -554,9 +554,9 @@ class RequestRouter:
 
     def _handle_meta(
         self, meta: RequestMeta, sub_type: str,
-        message: str, context: Dict,
-        continuity: Optional[Dict],
-    ) -> Optional[Dict]:
+        message: str, context: dict,
+        continuity: dict | None,
+    ) -> dict | None:
         """Route to meta-transparency handlers."""
         if not self._meta:
             return None
@@ -589,8 +589,8 @@ class RequestRouter:
 
     def _handle_environment(
         self, meta: RequestMeta, sub_type: str,
-        message: str, context: Dict,
-    ) -> Optional[Dict]:
+        message: str, context: dict,
+    ) -> dict | None:
         """Phase G: Route environment intents to desktop action layer."""
         # Desktop query sub-types are handled by grounded handlers
         if sub_type == "desktop_query" and self._grounded:
@@ -640,8 +640,8 @@ class RequestRouter:
         return None
 
     def _build_environment_plan(
-        self, sub_type: str, message: str, context: Dict
-    ) -> Optional[Dict]:
+        self, sub_type: str, message: str, context: dict
+    ) -> dict | None:
         """Phase G: Build an environment action plan from intent."""
         from anion_desktop_actions import ActionType
 
@@ -732,8 +732,8 @@ class RequestRouter:
 
     def _handle_execution(
         self, meta: RequestMeta, message: str,
-        plan_callback: Optional[Callable],
-    ) -> Optional[Dict]:
+        plan_callback: Callable | None,
+    ) -> dict | None:
         """Route execution intents to the plan system. Returns None to let
         the existing plan path handle it via the assistant."""
         meta.used_plan_path = True
@@ -746,8 +746,8 @@ class RequestRouter:
 
     def _handle_triage(
         self, meta: RequestMeta, sub_type: str,
-        message: str, context: Dict, memory: Dict,
-    ) -> Optional[Dict]:
+        message: str, context: dict, memory: dict,
+    ) -> dict | None:
         """Phase K: Route triage intents (cleanup, duplicates, organize)."""
         # Triage queries → deterministic response + plan
         meta.used_deterministic_handler = True
@@ -795,8 +795,8 @@ class RequestRouter:
 
     def _handle_deep_context(
         self, meta: RequestMeta, sub_type: str,
-        context: Dict, memory: Dict,
-    ) -> Optional[Dict]:
+        context: dict, memory: dict,
+    ) -> dict | None:
         """Phase K: Route deep context queries (screen, selected text)."""
         if not self._deep_context:
             return None
@@ -853,8 +853,8 @@ class RequestRouter:
 
     def _handle_resource_control(
         self, meta: RequestMeta, sub_type: str,
-        message: str, context: Dict, memory: Dict,
-    ) -> Optional[Dict]:
+        message: str, context: dict, memory: dict,
+    ) -> dict | None:
         """Phase K: Route resource control intents."""
         if not self._resource_policy:
             # Fallback: route to existing resource_state handler
@@ -925,8 +925,8 @@ class RequestRouter:
 
     def _handle_time_travel(
         self, meta: RequestMeta, sub_type: str,
-        message: str, context: Dict, memory: Dict,
-    ) -> Optional[Dict]:
+        message: str, context: dict, memory: dict,
+    ) -> dict | None:
         """Phase K: Route time travel intents."""
         if not self._recovery:
             return None

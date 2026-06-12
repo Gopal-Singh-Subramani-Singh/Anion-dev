@@ -10,8 +10,6 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
-from PySide6.QtCore import QCoreApplication
-
 from anion_assistant import (
     QUERY_COMMAND,
     QUERY_HYBRID,
@@ -22,7 +20,7 @@ from anion_assistant import (
     classify_message,
 )
 from anion_ui_qt.backend import AnionBackend, AssistantChatModel, AssistantChatRow
-
+from PySide6.QtCore import QCoreApplication
 
 app = QCoreApplication.instance()
 if app is None:

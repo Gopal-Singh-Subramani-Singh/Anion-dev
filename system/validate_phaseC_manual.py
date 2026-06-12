@@ -5,20 +5,19 @@ validate_phaseC_manual.py — Automated manual test execution for Phase C.
 
 import os
 import sys
-import json
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from anion_continuity import ContinuityEngine
 from anion_ct import EventLogger
-from anion_continuity import ContinuityEngine, generate_session_summary_deterministic
-from assistant.retrieval import MemoryRetrieval
 from assistant.greeting import build_session_greeting
 from assistant.prompt_builder import build_enriched_prompt
+from assistant.retrieval import MemoryRetrieval
+
 
 def run_validation():
     print("=== Phase C Ground Truth Validation ===")
-    
+
     # 1. Seed Events
     print("\n[1/5] Seeding mock events...")
     logger = EventLogger()
@@ -34,7 +33,7 @@ def run_validation():
     print("\n[2/5] Generating session summary...")
     retrieval = MemoryRetrieval()
     engine = ContinuityEngine(event_logger=logger, retrieval=retrieval)
-    
+
     # Force summary generation
     summary = engine.on_session_end(reason="manual_validation")
     print(f"Generated Summary Output:\n{summary}")
@@ -47,7 +46,7 @@ def run_validation():
         print(f"- Kind: {item['kind']}, Text: {item['text'][:100]}...")
         if item['kind'] == 'session_summary':
             found_summary = True
-    
+
     if not found_summary:
         print("Error: Session summary not found in memory items!")
         return
@@ -71,7 +70,7 @@ def run_validation():
         memory={},
         continuity_context=cont_ctx
     )
-    
+
     user_prompt = prompt_result["user_prompt"]
     print("Memory block in prompt:")
     for line in user_prompt.split("\n"):

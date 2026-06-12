@@ -1,5 +1,5 @@
-import urllib.request
 import re
+import urllib.request
 
 url = "https://raw.githubusercontent.com/FortAwesome/Font-Awesome/master/svgs/solid/brain.svg"
 try:

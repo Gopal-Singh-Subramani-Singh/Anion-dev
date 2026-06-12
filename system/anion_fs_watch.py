@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-import os
-import sys
-import time
-import json
-from pathlib import Path
 import fnmatch
-from watchdog.observers import Observer
-from watchdog.events import FileSystemEventHandler
+import os
+import time
+from pathlib import Path
 
-from anion_ct import EventLogger, INDEX_ROOTS, EXCLUDE_DIRS, EXCLUDE_GLOBS
+from anion_ct import EXCLUDE_DIRS, EXCLUDE_GLOBS, INDEX_ROOTS, EventLogger
+from watchdog.events import FileSystemEventHandler
+from watchdog.observers import Observer
+
 
 class FsWatchHandler(FileSystemEventHandler):
     def __init__(self, logger: EventLogger):
@@ -66,17 +65,17 @@ def main():
     logger = EventLogger()
     handler = FsWatchHandler(logger)
     observer = Observer()
-    
+
     roots = [r for r in INDEX_ROOTS if os.path.isdir(r)]
     for r in roots:
         observer.schedule(handler, r, recursive=True)
         print(f"[fs-watch] Observing: {r}")
-        
+
     observer.start()
-    
+
     # Run initial crawl after starting observer so we don't miss anything
     perform_initial_crawl(logger, handler, roots)
-    
+
     try:
         while True:
             time.sleep(1)

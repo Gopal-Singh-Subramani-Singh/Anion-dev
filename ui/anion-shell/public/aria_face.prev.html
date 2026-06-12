@@ -1,0 +1,924 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARIA Orb</title>
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@300;500;600&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+
+<!-- Local vendor scripts (Tauri webview blocks the CDN by default). -->
+<script src="/vendor/three.min.js"></script>
+<script src="/vendor/OrbitControls.js"></script>
+<!-- Postprocessing (UnrealBloom) — load order: shaders → composer → passes. -->
+<script src="/vendor/CopyShader.js"></script>
+<script src="/vendor/LuminosityHighPassShader.js"></script>
+<script src="/vendor/EffectComposer.js"></script>
+<script src="/vendor/RenderPass.js"></script>
+<script src="/vendor/ShaderPass.js"></script>
+<script src="/vendor/MaskPass.js"></script>
+<script src="/vendor/UnrealBloomPass.js"></script>
+
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:#020812;font-family:'Rajdhani',sans-serif}
+#gl{position:fixed;inset:0;z-index:0}
+
+/* Status overlay */
+#status-overlay{
+  position:fixed;top:clamp(16px,2vw,28px);left:50%;transform:translateX(-50%);
+  z-index:10;display:flex;align-items:center;gap:10px;
+  background:rgba(3,12,28,.72);border:1px solid rgba(0,230,255,.22);
+  padding:8px 22px;clip-path:polygon(10px 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%,0 10px);
+  backdrop-filter:blur(8px);
+  /* Match the orb's 0.55s cubic ease so the HUD chrome animates in
+     lockstep with the orb's color transition. */
+  transition:border-color .55s cubic-bezier(.65,0,.35,1);
+}
+#status-dot{
+  width:7px;height:7px;border-radius:50%;
+  background:var(--accent,#00E6FF);box-shadow:0 0 10px var(--accent,#00E6FF);
+  animation:dp 2s ease-in-out infinite;
+  transition:background-color .55s cubic-bezier(.65,0,.35,1),
+             box-shadow .55s cubic-bezier(.65,0,.35,1);
+}
+@keyframes dp{0%,100%{opacity:1}50%{opacity:.55;box-shadow:0 0 18px var(--accent,#00E6FF)}}
+#status-label{
+  font-size:11px;letter-spacing:.22em;color:rgba(var(--accent-rgb,0,230,255),.9);
+  transition:color .55s cubic-bezier(.65,0,.35,1);
+}
+#status-msg{
+  font-size:13px;color:rgba(210,244,255,.75);letter-spacing:.04em;
+  transition:color .55s cubic-bezier(.65,0,.35,1);
+}
+
+/* Phase cards */
+#phases{
+  position:fixed;bottom:clamp(14px,2vh,28px);left:50%;transform:translateX(-50%);
+  z-index:10;display:flex;gap:clamp(6px,.8vw,12px);
+}
+.ph-card{
+  background:rgba(3,12,28,.76);
+  border:1px solid rgba(var(--ph-rgb),.22);
+  clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);
+  padding:10px 14px;display:flex;flex-direction:column;align-items:center;gap:7px;
+  cursor:pointer;backdrop-filter:blur(6px);
+  transition:border-color .55s cubic-bezier(.65,0,.35,1),
+             box-shadow .55s cubic-bezier(.65,0,.35,1);
+  width:clamp(80px,9vw,108px);
+}
+.ph-card:hover{border-color:rgba(var(--ph-rgb),.5)}
+.ph-card.on{
+  border-color:rgba(var(--ph-rgb),.7);
+  box-shadow:0 0 20px rgba(var(--ph-rgb),.18),inset 0 0 16px rgba(var(--ph-rgb),.06);
+}
+.ph-card.on::after{
+  content:'';position:absolute;inset:0;
+  background:linear-gradient(160deg,rgba(var(--ph-rgb),.09),transparent 60%);
+  pointer-events:none;
+}
+.ph-card{position:relative;overflow:hidden;}
+.ph-name{font-size:8.5px;letter-spacing:.18em;text-transform:uppercase;font-weight:600;color:rgba(var(--ph-rgb),.92)}
+.ph-svg{width:46px;height:46px}
+.ph-txt{font-size:9.5px;color:rgba(180,228,255,.5);text-align:center;line-height:1.35}
+
+/* Hint */
+#hint{position:fixed;bottom:clamp(14px,2vh,28px);right:clamp(14px,1.5vw,24px);z-index:10;
+  font-family:'Share Tech Mono',monospace;font-size:9px;color:rgba(0,230,255,.28);letter-spacing:.1em}
+
+/* ── Compact / embedded mode (?compact=1) ──────────────────────────
+   When this page is embedded inside the dashboard the orb is the
+   centerpiece, so hide all HUD chrome (status overlay, phase cards,
+   drag-zoom hint) and let the canvas fill the frame. The deep-blue
+   body backdrop stays so the additive bloom on the rings looks
+   identical to the standalone reference. */
+body.compact #status-overlay,
+body.compact #phases,
+body.compact #hint { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div id="status-overlay">
+  <span id="status-dot"></span>
+  <span id="status-label">ACTIVE</span>
+  <span style="width:1px;height:12px;background:rgba(0,230,255,.2)"></span>
+  <span id="status-msg">I'm listening. How can I help you?</span>
+</div>
+
+<div id="phases"></div>
+<div id="hint">DRAG · SCROLL TO ZOOM</div>
+
+<script>
+// Honor ?compact=1 so embedded usage (e.g. from AriaPage) shows only
+// the orb without any HUD chrome. Standalone usage is unaffected.
+try {
+  if (new URLSearchParams(window.location.search).get('compact') === '1') {
+    document.body.classList.add('compact');
+  }
+} catch (_) {}
+
+function rng(s){s=s>>>0;return()=>{s+=0x6D2B79F5;let t=Math.imul(s^s>>>15,1|s);t^=t+Math.imul(t^t>>>7,61|t);return((t^t>>>14)>>>0)/4294967296};}
+
+const PHASES=[
+  {id:'listening', label:'Listening',  accent:'#00E6FF',rgb:'0,230,255',  h3:0x00E6FF,status:'ACTIVE',    msg:"I'm listening. How can I help you?", txt:"I'm listening.\nGo on.",     sp:1.0},
+  {id:'thinking',  label:'Thinking',   accent:'#29BFFF',rgb:'41,191,255', h3:0x29BFFF,status:'PROCESSING',msg:"Analyzing... One moment.",           txt:"Analyzing...\nOne moment.",  sp:1.6},
+  {id:'speaking',  label:'Speaking',   accent:'#00FFE8',rgb:'0,255,232',  h3:0x00FFE8,status:'ACTIVE',    msg:"Here's what I found.",               txt:"Here's what\nI found.",      sp:1.2},
+  {id:'processing',label:'Processing', accent:'#0099FF',rgb:'0,153,255',  h3:0x0099FF,status:'PROCESSING',msg:"Working on it. Almost done.",        txt:"Working on it.\nAlmost done.",sp:2.0},
+  {id:'success',   label:'Success',    accent:'#31FFC2',rgb:'49,255,194', h3:0x31FFC2,status:'COMPLETE',  msg:"All set. Done!",                     txt:"All set.\nDone!",            sp:0.8},
+  {id:'error',     label:'Error',      accent:'#FF2F7D',rgb:'255,47,125', h3:0xFF2F7D,status:'ERROR',     msg:"Something went wrong.",              txt:"Something went\nwrong.",     sp:0.6},
+];
+let active=PHASES[0];
+
+// orbColor is replaced by the WebGL setup; the 2D fallback also reads
+// active to recolor itself. Default no-op for the brief pre-init window.
+let orbColor = function(){};
+
+// ── Shared live signals (written by the message handler + pointer
+//    listener, read by whichever renderer is running) ──────────────────
+//  audioLevelTarget : 0..1 voice amplitude (mic when listening, TTS when
+//                     speaking) pushed from React via postMessage.
+//  pointer          : normalised cursor offset (-1..1) for parallax tilt.
+const ariaSignal = {
+  audioLevelTarget: 0,
+  pointerX: 0,
+  pointerY: 0,
+  lastAudioTs: 0,
+};
+
+// Mini orb SVG
+function miniOrb(ph){
+  const NS='http://www.w3.org/2000/svg';
+  const svg=document.createElementNS(NS,'svg');
+  svg.setAttribute('viewBox','0 0 60 60');svg.setAttribute('class','ph-svg');
+  const defs=document.createElementNS(NS,'defs');
+  const gr=document.createElementNS(NS,'radialGradient');
+  gr.id='g'+ph.id;gr.setAttribute('cx','50%');gr.setAttribute('cy','50%');gr.setAttribute('r','50%');
+  [['0%','#fff','0.95'],['35%',ph.accent,'0.70'],['100%',ph.accent,'0']].forEach(([o,c,op])=>{
+    const s=document.createElementNS(NS,'stop');
+    s.setAttribute('offset',o);s.setAttribute('stop-color',c);s.setAttribute('stop-opacity',op);
+    gr.appendChild(s);
+  });
+  defs.appendChild(gr);svg.appendChild(defs);
+  // Rings
+  [26,19,13,8].forEach((r,i)=>{
+    const c=document.createElementNS(NS,'circle');
+    c.setAttribute('cx','30');c.setAttribute('cy','30');c.setAttribute('r',String(r));
+    c.setAttribute('fill','none');c.setAttribute('stroke',ph.accent);
+    c.setAttribute('stroke-width',i===0?'1':'0.5');
+    c.setAttribute('opacity',String(Math.max(.08,.35-i*.07)));
+    svg.appendChild(c);
+  });
+  // Glow fill
+  const gf=document.createElementNS(NS,'circle');
+  gf.setAttribute('cx','30');gf.setAttribute('cy','30');gf.setAttribute('r','18');
+  gf.setAttribute('fill',`url(#g${ph.id})`);svg.appendChild(gf);
+  // Core dot
+  const dot=document.createElementNS(NS,'circle');
+  dot.setAttribute('cx','30');dot.setAttribute('cy','30');dot.setAttribute('r','4');
+  dot.setAttribute('fill','white');dot.setAttribute('opacity','0.96');svg.appendChild(dot);
+  return svg;
+}
+
+// Build phase cards
+const phaseEl=document.getElementById('phases');
+PHASES.forEach(ph=>{
+  const card=document.createElement('button');
+  card.type='button';
+  card.className='ph-card'+(ph===active?' on':'');
+  card.style.setProperty('--ph-rgb',ph.rgb);
+  const nm=document.createElement('span');nm.className='ph-name';nm.textContent=ph.label;
+  const tx=document.createElement('p');tx.className='ph-txt';tx.textContent=ph.txt;
+  card.append(nm,miniOrb(ph),tx);
+  card.addEventListener('click',()=>switchPhase(ph));
+  phaseEl.appendChild(card);
+});
+
+function switchPhase(ph){
+  active=ph;
+  document.querySelectorAll('.ph-card').forEach((c,i)=>c.classList.toggle('on',PHASES[i]===ph));
+  document.getElementById('status-dot').style.setProperty('--accent',ph.accent);
+  document.documentElement.style.setProperty('--accent',ph.accent);
+  document.documentElement.style.setProperty('--accent-rgb',ph.rgb);
+  document.getElementById('status-label').textContent=ph.status;
+  document.getElementById('status-label').style.color=`rgba(${ph.rgb},.9)`;
+  document.getElementById('status-msg').textContent=ph.msg;
+  orbColor(ph.h3);
+}
+
+// React-side voice controller can drive the orb via postMessage:
+//   window.parent.postMessage({type:'aria-phase', phase:'listening'}, '*')
+window.addEventListener('message', function(ev){
+  const data = ev && ev.data;
+  if (!data) return;
+  // Lightweight audio-level pings (sent per-frame while listening/speaking)
+  // — handled separately so they never re-run phase/HUD logic.
+  if (data.type === 'aria-level') {
+    if (typeof data.level === 'number' && isFinite(data.level)) {
+      ariaSignal.audioLevelTarget = Math.max(0, Math.min(1, data.level));
+      ariaSignal.lastAudioTs = performance.now();
+    }
+    return;
+  }
+  if (data.type !== 'aria-phase') return;
+  let ph = PHASES.find(p => p.id === data.phase);
+  if (!ph) {
+    if (data.phase === 'idle') ph = PHASES[0];
+    else if (data.phase === 'thinking') ph = PHASES[1];
+    else if (data.phase === 'speaking') ph = PHASES[2];
+    else if (data.phase === 'processing') ph = PHASES[3];
+    else if (data.phase === 'success') ph = PHASES[4];
+    else if (data.phase === 'error') ph = PHASES[5];
+    else ph = PHASES[0];
+  }
+  switchPhase(ph);
+  if (typeof data.status === 'string' && data.status.length) {
+    document.getElementById('status-label').textContent = data.status.toUpperCase();
+  }
+  if (typeof data.note === 'string' && data.note.length) {
+    document.getElementById('status-msg').textContent = data.note;
+  }
+  // Audio amplitude (0..1) — mic level while listening, TTS level while
+  // speaking. Drives the orb's reactive pulse so it responds to real voice.
+  if (typeof data.level === 'number' && isFinite(data.level)) {
+    ariaSignal.audioLevelTarget = Math.max(0, Math.min(1, data.level));
+    ariaSignal.lastAudioTs = performance.now();
+  }
+  // Parent can forward pointer coordinates when the orb is embedded in an
+  // iframe (pointer events don't cross the frame boundary otherwise).
+  if (data.pointer && typeof data.pointer.x === 'number') {
+    ariaSignal.pointerX = Math.max(-1, Math.min(1, data.pointer.x));
+    ariaSignal.pointerY = Math.max(-1, Math.min(1, data.pointer.y));
+  }
+});
+
+// ── Standalone pointer parallax (when not embedded) ──────────────────────
+window.addEventListener('pointermove', function(e){
+  ariaSignal.pointerX = (e.clientX / window.innerWidth) * 2 - 1;
+  ariaSignal.pointerY = (e.clientY / window.innerHeight) * 2 - 1;
+}, { passive: true });
+
+// ── Click-the-orb-to-talk ────────────────────────────────────────────────
+// A tap on the canvas asks the parent to toggle the mic. We debounce so an
+// OrbitControls drag doesn't count as a click.
+(function setupClickToTalk(){
+  const cvs = document.getElementById('gl');
+  if (!cvs) return;
+  let downX = 0, downY = 0, downT = 0;
+  cvs.addEventListener('pointerdown', function(e){
+    downX = e.clientX; downY = e.clientY; downT = performance.now();
+  });
+  cvs.addEventListener('pointerup', function(e){
+    const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
+    const held  = performance.now() - downT;
+    if (moved < 6 && held < 400) {
+      try { window.parent.postMessage({ type: 'aria-orb-tap' }, '*'); } catch (_) {}
+    }
+  });
+})();
+
+// ── Ambient audio — subtle hum + phase-change chime (OFF by default) ─────
+// Enable via {type:'aria-audio', enabled:true} postMessage or ?sound=1.
+// AudioContext is created/resumed on the first user gesture (autoplay
+// policy), so nothing is audible until the user interacts AND opts in.
+const ariaAudio = (function(){
+  let ctx = null, humOsc = null, humGain = null, on = false, started = false;
+  function ensure(){
+    if (ctx) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      ctx = new AC();
+      humGain = ctx.createGain(); humGain.gain.value = 0; humGain.connect(ctx.destination);
+      humOsc = ctx.createOscillator(); humOsc.type = 'sine'; humOsc.frequency.value = 58;
+      const h2 = ctx.createOscillator(); h2.type = 'sine'; h2.frequency.value = 87;
+      const g2 = ctx.createGain(); g2.gain.value = 0.4; h2.connect(g2); g2.connect(humGain);
+      humOsc.connect(humGain); humOsc.start(); h2.start();
+    } catch(_) { ctx = null; }
+  }
+  function setHum(target){
+    if (!ctx || !humGain) return;
+    humGain.gain.cancelScheduledValues(ctx.currentTime);
+    humGain.gain.linearRampToValueAtTime(target, ctx.currentTime + 0.6);
+  }
+  function resume(){ if (ctx && ctx.state === 'suspended') ctx.resume(); }
+  // Resume on first interaction.
+  window.addEventListener('pointerdown', function(){ if (on) { ensure(); resume(); } }, { passive:true });
+  return {
+    setEnabled(v){
+      on = !!v;
+      if (on) { ensure(); resume(); setHum(0.018); }
+      else setHum(0);
+    },
+    chime(accentHz){
+      if (!on || !ctx) return;
+      resume();
+      const now = ctx.currentTime;
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(accentHz || 440, now);
+      o.frequency.exponentialRampToValueAtTime((accentHz || 440) * 1.5, now + 0.18);
+      g.gain.setValueAtTime(0, now);
+      g.gain.linearRampToValueAtTime(0.06, now + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(now); o.stop(now + 0.55);
+    }
+  };
+})();
+
+// Per-phase chime pitch (Hz) — rises through the phases for a pleasant scale.
+const PHASE_HZ = { listening:392, thinking:466, speaking:523, processing:440, success:659, error:294 };
+
+// Decorate switchPhase to chime on each change (runs before the WebGL block
+// wraps switchPhase again, so both the chime and the geometry hooks fire).
+const __preAudioSwitch = switchPhase;
+switchPhase = function(ph){
+  if (ph && ph.id !== active.id) ariaAudio.chime(PHASE_HZ[ph.id]);
+  __preAudioSwitch(ph);
+};
+
+// Ambient-audio toggle via message + ?sound=1.
+window.addEventListener('message', function(ev){
+  const d = ev && ev.data;
+  if (d && d.type === 'aria-audio') ariaAudio.setEnabled(!!d.enabled);
+});
+try { if (new URLSearchParams(location.search).get('sound') === '1') ariaAudio.setEnabled(true); } catch(_){}
+
+// ── WebGL feature-detect — fall back to a 2D canvas if unavailable ───────
+function webglAvailable(){
+  try {
+    const t = document.createElement('canvas');
+    return !!(t.getContext('webgl2') || t.getContext('webgl') || t.getContext('experimental-webgl'));
+  } catch (_) { return false; }
+}
+const __useWebGL = (typeof THREE !== 'undefined') && (typeof THREE.OrbitControls !== 'undefined') && webglAvailable();
+
+if (__useWebGL) {
+// ═════════════════════════════════════════════════════════════════════════
+//  THREE.JS  ─  Horizontal concentric disc orb (matches aria_orb_only.html)
+// ═════════════════════════════════════════════════════════════════════════
+const cvs=document.getElementById('gl');
+const renderer=new THREE.WebGLRenderer({canvas:cvs,alpha:true,antialias:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.5));
+renderer.setSize(window.innerWidth,window.innerHeight);
+renderer.setClearColor(0,0);
+
+const scene=new THREE.Scene();
+const cam=new THREE.PerspectiveCamera(38,window.innerWidth/window.innerHeight,.1,80);
+cam.position.set(0,6.2,2.1);
+cam.lookAt(0,0,0);
+
+const controls=new THREE.OrbitControls(cam,renderer.domElement);
+controls.enableDamping=true;controls.dampingFactor=.07;
+controls.minDistance=2;controls.maxDistance=16;controls.enablePan=false;
+// Idle cinematics — slow auto-orbit so the hero never sits frozen.
+// OrbitControls pauses this while the user is dragging and resumes after.
+controls.autoRotate=true;controls.autoRotateSpeed=0.35;
+
+// ── Bloom postprocessing — the holographic glow ──────────────────────────
+// Gated on the postprocessing globals being present (they're vendored
+// scripts; if any failed to load we fall back to direct rendering).
+let composer = null, bloomPass = null;
+const BLOOM_DEFAULT = 0.85;  // base strength; audio reactivity adds to this
+if (THREE.EffectComposer && THREE.RenderPass && THREE.UnrealBloomPass) {
+  composer = new THREE.EffectComposer(renderer);
+  composer.addPass(new THREE.RenderPass(scene, cam));
+  bloomPass = new THREE.UnrealBloomPass(
+    new THREE.Vector2(window.innerWidth, window.innerHeight),
+    BLOOM_DEFAULT,  // strength
+    0.55,           // radius
+    0.12            // threshold — low so the additive lines bloom
+  );
+  composer.addPass(bloomPass);
+}
+
+window.addEventListener('resize',()=>{
+  cam.aspect=window.innerWidth/window.innerHeight;
+  cam.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth,window.innerHeight);
+  if (composer) composer.setSize(window.innerWidth, window.innerHeight);
+  if (bloomPass) bloomPass.setSize(window.innerWidth, window.innerHeight);
+});
+
+const TAU=Math.PI*2,HPI=Math.PI/2;
+const amat=(c,o)=>new THREE.MeshBasicMaterial({color:c,transparent:true,opacity:o,blending:THREE.AdditiveBlending,depthWrite:false});
+const lmat=(c,o)=>new THREE.LineBasicMaterial({color:c,transparent:true,opacity:o,blending:THREE.AdditiveBlending,depthWrite:false});
+
+// Rings
+const RADII=[2.00,1.74,1.49,1.25,1.02,0.80,0.58,0.38];
+const TUBES=[.013,.011,.010,.009,.009,.008,.008,.007];
+const phaseMats=[];
+// Per-ring sharp-core mesh refs (one per RADII index). Captured during
+// construction so the animator can drive each ring with a phase-
+// dependent breathing wave without rebuilding any geometry.
+const ringMeshes = [];
+const outerGrp=new THREE.Group(),innerGrp=new THREE.Group();
+scene.add(outerGrp,innerGrp);
+
+RADII.forEach((r,i)=>{
+  const tube=TUBES[i],al=1-i*.038,col=i<5?0x00E6FF:i<7?0x29BFFF:0x0099FF;
+  const pg=r>=1?outerGrp:innerGrp;
+  // Three layered meshes per ring: wide bloom, mid bloom, sharp core.
+  // The sharp-core mesh (3rd in this triple) is the one we capture
+  // for per-ring scale animation.
+  const layers = [[tube*8,5,128,.032*al],[tube*3,6,128,.11*al],[tube,8,192,.78*al]];
+  layers.forEach(([t,rs,ts,op],layerIdx)=>{
+    const m=amat(col,op);phaseMats.push(m);
+    const mesh=new THREE.Mesh(new THREE.TorusGeometry(r,t,rs,ts),m);
+    mesh.rotation.x=HPI;pg.add(mesh);
+    if (layerIdx === 2) ringMeshes[i] = mesh;
+  });
+  const mw=amat(0xCCF8FF,.88*al);
+  const mwm=new THREE.Mesh(new THREE.TorusGeometry(r,tube*.25,6,192),mw);
+  mwm.rotation.x=HPI;pg.add(mwm);
+});
+
+// Cage lattice
+const latticeGrp=new THREE.Group();scene.add(latticeGrp);
+const LR=rng(0xC1AC1175);
+const cS=[],nP=[];
+const pt=(t,r,y)=>[Math.cos(t)*r,y,Math.sin(t)*r];
+const sg=(a,b)=>cS.push(...a,...b);
+const ac=(r,y,t1,t2,s=7)=>{for(let j=0;j<s;j++){const ta=t1+(t2-t1)*j/s,tb=t1+(t2-t1)*(j+1)/s;sg(pt(ta,r,y),pt(tb,r,y));}};
+
+for(let i=0;i<RADII.length-1;i++){
+  const ro=RADII[i],ri=RADII[i+1],ph=(.10+i*.008)*(1.2+LR()*.4);
+  let theta=LR()*.25;
+  while(theta<TAU){
+    const dT=.065+LR()*.115;
+    if(LR()<.12){theta+=dT+LR()*.06;continue;}
+    const t1=theta,t2=theta+dT;
+    sg(pt(t1,ri,-ph),pt(t1,ri,ph));sg(pt(t2,ri,-ph),pt(t2,ri,ph));
+    sg(pt(t1,ro,-ph),pt(t1,ro,ph));sg(pt(t2,ro,-ph),pt(t2,ro,ph));
+    sg(pt(t1,ri,ph),pt(t1,ro,ph));sg(pt(t1,ri,-ph),pt(t1,ro,-ph));
+    sg(pt(t2,ri,ph),pt(t2,ro,ph));sg(pt(t2,ri,-ph),pt(t2,ro,-ph));
+    ac(ri,ph,t1,t2);ac(ri,-ph,t1,t2);ac(ro,ph,t1,t2);ac(ro,-ph,t1,t2);
+    [t1,t2].forEach(t=>[ri,ro].forEach(r=>[-ph,ph].forEach(y=>{if(LR()>.28)nP.push(Math.cos(t)*r,y,Math.sin(t)*r);})));
+    if(LR()>.52){
+      const tm=(t1+t2)/2;
+      sg(pt(tm,ri,-ph),pt(tm,ri,ph));sg(pt(tm,ro,-ph),pt(tm,ro,ph));
+      ac(ri,0,t1,t2,5);ac(ro,0,t1,t2,5);
+      if(LR()>.5){nP.push(Math.cos(tm)*ri,0,Math.sin(tm)*ri);nP.push(Math.cos(tm)*ro,0,Math.sin(tm)*ro);}
+    }
+    if(LR()>.44){
+      const brT=t1+(t2-t1)*(.2+LR()*.6),brR=LR()>.5?ro:ri,brY=LR()>.5?ph:-ph;
+      const brL=.055+LR()*.09,brY2=brY+(LR()>.5?brL:-brL);
+      sg(pt(brT,brR,brY),[Math.cos(brT)*brR,brY2,Math.sin(brT)*brR]);
+      const tT=brT+(LR()-.5)*dT*.5;
+      sg(pt(brT,brR,brY2),pt(tT,brR,brY2));
+      if(LR()>.6)nP.push(Math.cos(tT)*brR,brY2,Math.sin(tT)*brR);
+    }
+    theta+=dT+LR()*.03+.015;
+  }
+}
+{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(cS),3));latticeGrp.add(new THREE.LineSegments(g,lmat(0x00E6FF,.44)));}
+{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(cS),3));latticeGrp.add(new THREE.LineSegments(g,lmat(0xAAF8FF,.22)));}
+if(nP.length){const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(nP),3));latticeGrp.add(new THREE.Points(g,new THREE.PointsMaterial({color:0xFFFFFF,size:.022,transparent:true,opacity:.82,blending:THREE.AdditiveBlending,depthWrite:false})));}
+
+// Particles
+const PR=rng(0xBEEF5566),PCOUNT=3200,pPos=new Float32Array(PCOUNT*3);
+for(let i=0;i<PCOUNT;i++){const th=PR()*TAU,r=.08+Math.pow(PR(),.42)*2.18,y=(PR()-.5)*.28;pPos[i*3]=Math.cos(th)*r;pPos[i*3+1]=y;pPos[i*3+2]=Math.sin(th)*r;}
+const pGeo=new THREE.BufferGeometry();pGeo.setAttribute('position',new THREE.BufferAttribute(pPos,3));
+const pMat=new THREE.PointsMaterial({color:0x00E6FF,size:.015,transparent:true,opacity:.52,blending:THREE.AdditiveBlending,depthWrite:false});
+scene.add(new THREE.Points(pGeo,pMat));
+
+// Core
+const coreGrp=new THREE.Group();
+const outerMat=amat(0x00E6FF,.08),midMat=amat(0x55FCFF,.22);
+coreGrp.add(new THREE.Mesh(new THREE.SphereGeometry(.44,24,24),outerMat));
+coreGrp.add(new THREE.Mesh(new THREE.SphereGeometry(.22,20,20),midMat));
+coreGrp.add(new THREE.Mesh(new THREE.SphereGeometry(.10,16,16),amat(0xBBFCFF,.58)));
+coreGrp.add(new THREE.Mesh(new THREE.SphereGeometry(.040,12,12),amat(0xFFFFFF,.97)));
+scene.add(coreGrp);
+
+// Platform
+const platGrp=new THREE.Group();platGrp.position.y=-2.55;
+const platMeshes = [];  // captured for the success-burst expanding ripple
+for(let i=0;i<9;i++){const m=amat(0x00E6FF,Math.max(.025,.34-i*.04));const mesh=new THREE.Mesh(new THREE.TorusGeometry(.5+i*.46,.003,4,80),m);mesh.rotation.x=HPI;platMeshes.push(mesh);platGrp.add(mesh);}
+{const b=new THREE.Mesh(new THREE.CylinderGeometry(.012,.18,2.6,8,1,true),amat(0x00E6FF,.08));b.position.y=1.3;platGrp.add(b);}
+scene.add(platGrp);
+
+// ── Eased colour state ───────────────────────────────────────────────
+// Materials are recoloured per-frame from `colorCurrent`, which is
+// lerped from `colorStart` toward `colorTarget` over the same
+// ease-in-out window as the FX numerics. orbColor() only sets the
+// target; the actual material updates happen in tick().
+const colorStart   = new THREE.Color(0x00E6FF);
+const colorTarget  = new THREE.Color(0x00E6FF);
+const colorCurrent = new THREE.Color(0x00E6FF);
+const _white       = new THREE.Color(0xffffff);
+const _midTint     = new THREE.Color();
+function _applyOrbColor() {
+  for (let i=0;i<phaseMats.length;i++) phaseMats[i].color.copy(colorCurrent);
+  pMat.color.copy(colorCurrent);
+  outerMat.color.copy(colorCurrent);
+  // Iridescent core: mid sphere is a brightened tint of the accent so the
+  // core reads white-hot center → pale → bright accent → deep halo.
+  _midTint.copy(colorCurrent).lerp(_white, 0.55);
+  midMat.color.copy(_midTint);
+}
+orbColor = function(hex){
+  // Snapshot what the material is showing right now as the start of
+  // the new transition, then set the new target. The actual blend is
+  // applied by tick() over TRANSITION_DUR.
+  colorStart.copy(colorCurrent);
+  colorTarget.setHex(hex);
+};
+
+// Grid background
+{
+  const bg=document.createElement('canvas');bg.width=bg.height=128;
+  const bx=bg.getContext('2d');
+  bx.strokeStyle='rgba(0,119,255,0.18)';bx.lineWidth=.5;
+  for(let i=0;i<=8;i++){bx.beginPath();bx.moveTo(i*16,0);bx.lineTo(i*16,128);bx.stroke();bx.beginPath();bx.moveTo(0,i*16);bx.lineTo(128,i*16);bx.stroke();}
+  const tex=new THREE.CanvasTexture(bg);tex.wrapS=tex.wrapT=THREE.RepeatWrapping;tex.repeat.set(20,20);
+  const plane=new THREE.Mesh(new THREE.PlaneGeometry(80,80),new THREE.MeshBasicMaterial({map:tex,transparent:true,opacity:.12,depthWrite:false}));
+  plane.rotation.x=-Math.PI/2;plane.position.y=-2.6;scene.add(plane);
+}
+
+// ═════════════════════════════════════════════════════════════════════════
+//  Per-phase animation profiles.
+//
+//  Each phase has a distinct *animated character*, not just a colour +
+//  speed change. Numeric keys are eased toward the active profile via a
+//  first-order filter every frame; nested objects (outerFlicker) are
+//  walked one level deep. Boolean/string keys snap on phase change.
+//
+//  These were tuned for the look-and-feel the user described:
+//    listening   — calm steady breath, the resting state
+//    thinking    — analytical wobble + per-ring breathing wave
+//    speaking    — vocal cadence: word × syllable amplitude modulation
+//    processing  — fastest spin, mild chaotic axis precession + spikes
+//    success     — settled, plus a one-shot 1.2s ripple burst on entry
+//    error       — jittered lattice + nervous high-frequency core stutter
+// ═════════════════════════════════════════════════════════════════════════
+const PHASE_FX = {
+  listening: {
+    outerSpeed:0.0028, innerSpeed:-0.0046, latticeSpeed:-0.0008, particleSpeed:0.0024,
+    coreFreq:2.6, coreAmp:0.12, coreBase:0.88,
+    outerFlicker:{freq:1.75, amp:0.045, base:0.060},
+    swirl:0.000, jitter:0.000, ringWaveAmp:0.000, ringWaveLag:0.00,
+    burstScale:0.000,
+  },
+  thinking: {
+    outerSpeed:0.0046, innerSpeed:-0.0072, latticeSpeed:-0.0014, particleSpeed:0.0040,
+    coreFreq:3.4, coreAmp:0.15, coreBase:0.86,
+    outerFlicker:{freq:2.25, amp:0.060, base:0.070},
+    swirl:0.060, jitter:0.000, ringWaveAmp:0.022, ringWaveLag:0.55,
+    burstScale:0.000,
+  },
+  speaking: {
+    outerSpeed:0.0036, innerSpeed:-0.0058, latticeSpeed:-0.0010, particleSpeed:0.0030,
+    coreFreq:4.2, coreAmp:0.18, coreBase:0.84,
+    outerFlicker:{freq:5.0, amp:0.090, base:0.080},
+    swirl:0.020, jitter:0.000, ringWaveAmp:0.030, ringWaveLag:0.80,
+    burstScale:0.000,
+  },
+  processing: {
+    outerSpeed:0.0070, innerSpeed:-0.0094, latticeSpeed:-0.0020, particleSpeed:0.0060,
+    coreFreq:3.0, coreAmp:0.22, coreBase:0.80,
+    outerFlicker:{freq:3.4, amp:0.075, base:0.070},
+    swirl:0.110, jitter:0.006, ringWaveAmp:0.014, ringWaveLag:0.45,
+    burstScale:0.000,
+  },
+  success: {
+    outerSpeed:0.0024, innerSpeed:-0.0040, latticeSpeed:-0.0007, particleSpeed:0.0020,
+    coreFreq:2.0, coreAmp:0.10, coreBase:0.92,
+    outerFlicker:{freq:1.4, amp:0.040, base:0.075},
+    swirl:0.000, jitter:0.000, ringWaveAmp:0.000, ringWaveLag:0.00,
+    burstScale:1.000,
+  },
+  error: {
+    outerSpeed:0.0020, innerSpeed:-0.0030, latticeSpeed:-0.0006, particleSpeed:0.0014,
+    coreFreq:5.5, coreAmp:0.28, coreBase:0.78,
+    outerFlicker:{freq:8.0, amp:0.140, base:0.080},
+    swirl:0.000, jitter:0.020, ringWaveAmp:0.000, ringWaveLag:0.00,
+    burstScale:0.000,
+  },
+};
+
+// Live FX state — clones the listening profile and eases toward whatever
+// profile is active over a fixed TRANSITION_DUR with a cubic ease-in-out.
+// fxStart captures whatever fx looked like at phase entry (so we always
+// transition smoothly from the *current rendered state*, not the previous
+// profile target — important when a phase is changed mid-transition).
+const fx      = JSON.parse(JSON.stringify(PHASE_FX.listening));
+let   fxStart = JSON.parse(JSON.stringify(PHASE_FX.listening));
+const TRANSITION_DUR = 0.55;  // seconds — feels deliberate, not snappy
+let phaseEnteredAt = (typeof performance!=='undefined'?performance.now():0)/1000;
+let activeId = active.id;
+
+// ── Reactive runtime state ───────────────────────────────────────────
+let audioLevel = 0;          // eased voice amplitude (0..1)
+let parX = 0, parY = 0;      // eased pointer parallax
+const RIPPLE_DUR = 0.7;      // seconds — phase-entry charge ripple length
+
+// Decorate switchPhase: snapshot fx + color start state, then call the
+// original (which sets `active`, updates HUD text, and via our overridden
+// orbColor() snapshots colorStart → colorTarget for us).
+const __origSwitchPhase = switchPhase;
+switchPhase = function(ph){
+  if (ph && ph.id !== activeId) {
+    activeId = ph.id;
+    phaseEnteredAt = (typeof performance!=='undefined'?performance.now():0)/1000;
+    // Deep-clone current fx as the start of the new transition.
+    fxStart = JSON.parse(JSON.stringify(fx));
+  }
+  __origSwitchPhase(ph);
+};
+
+function _lerp(a,b,t){ return a + (b - a) * t; }
+// Cubic ease-in-out — slow start, fastest at midpoint, slow finish.
+// Feels deliberate: every transition has a clear "leaving here" and
+// "arriving there" instead of the exponential filter's long tail.
+function _easeInOut(t){
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return t < 0.5
+    ? 4 * t * t * t
+    : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+// Snapshot-eased transition: lerp every numeric prop from fxStart to
+// target by `e`. Walks one level of nested objects (outerFlicker).
+function _easeFx(target, e){
+  for (const k in target) {
+    const v = target[k];
+    if (typeof v === 'number') {
+      const s = (typeof fxStart[k] === 'number') ? fxStart[k] : v;
+      fx[k] = _lerp(s, v, e);
+    } else if (v && typeof v === 'object') {
+      if (!fx[k] || typeof fx[k] !== 'object') fx[k] = {};
+      if (!fxStart[k] || typeof fxStart[k] !== 'object') fxStart[k] = JSON.parse(JSON.stringify(v));
+      for (const k2 in v) {
+        const s2 = (typeof fxStart[k][k2] === 'number') ? fxStart[k][k2] : v[k2];
+        fx[k][k2] = _lerp(s2, v[k2], e);
+      }
+    }
+  }
+}
+// Hump envelope: 0 → 1 (peak at t=0.5) → 0. One-shot transients.
+function _hump(t){ if (t<=0||t>=1) return 0; return 4*t*(1-t); }
+
+let lastT=0;
+function tick(now){
+  requestAnimationFrame(tick);
+  if(now-lastT<20)return;lastT=now;
+  const t=now/1000;
+  const tInPhase = t - phaseEnteredAt;
+
+  const target = PHASE_FX[activeId] || PHASE_FX.listening;
+
+  // Fixed-duration cubic ease-in-out from fxStart → target.
+  const tt = Math.min(1, tInPhase / TRANSITION_DUR);
+  const e  = _easeInOut(tt);
+  _easeFx(target, e);
+
+  // Eased colour blend (only computed while transitioning).
+  if (tt < 1) {
+    colorCurrent.copy(colorStart).lerp(colorTarget, e);
+  } else {
+    colorCurrent.copy(colorTarget);
+  }
+  _applyOrbColor();
+
+  controls.update();
+
+  // ── Bulk rotations + swirl wobble ───────────────────────────────────
+  // Swirl is a slow oscillator that subtly tilts the disc on the z axis;
+  // the orb never leaves frame but the "I'm thinking about something"
+  // body language is unmistakable. Listening / success leave it at 0.
+  // ── Audio level: ease toward target, decay when data goes stale ──────
+  // React pushes mic level (listening) / TTS level (speaking) via
+  // postMessage. If nothing fresh arrived in 250ms, decay toward 0 so
+  // the orb settles instead of freezing at the last amplitude.
+  if (performance.now() - ariaSignal.lastAudioTs > 250) ariaSignal.audioLevelTarget *= 0.90;
+  audioLevel = _lerp(audioLevel, ariaSignal.audioLevelTarget, 0.18);
+
+  controls.update();
+
+  // ── Pointer parallax — subtle whole-scene lean toward the cursor ─────
+  parX = _lerp(parX, ariaSignal.pointerX, 0.05);
+  parY = _lerp(parY, ariaSignal.pointerY, 0.05);
+  scene.rotation.x = parY * 0.10;
+  scene.rotation.z = -parX * 0.10;
+
+  // ── Bulk rotations + swirl wobble ───────────────────────────────────
+  const swirl = fx.swirl * Math.sin(t * 0.7);
+  outerGrp.rotation.y += fx.outerSpeed;
+  outerGrp.rotation.z = swirl;
+  innerGrp.rotation.y += fx.innerSpeed;
+  innerGrp.rotation.z = -swirl * 1.4;
+  latticeGrp.rotation.y += fx.latticeSpeed;
+
+  // ── Phase-entry charge ripple (fires on EVERY phase change) ─────────
+  // A short wave that travels core→edge through the rings. ringMeshes[7]
+  // is innermost, [0] outermost, so the wave reaches inner rings first.
+  const rip = (tInPhase < RIPPLE_DUR) ? (tInPhase / RIPPLE_DUR) : 1;
+  const rippleOn = rip < 1;
+
+  // ── Per-ring breathing wave (+ audio boost + charge ripple) ─────────
+  const audioWave = (activeId === 'listening' || activeId === 'speaking') ? audioLevel * 0.06 : 0;
+  for (let i=0;i<ringMeshes.length;i++) {
+    const m = ringMeshes[i]; if (!m) continue;
+    let s = 1;
+    if (Math.abs(fx.ringWaveAmp) > 0.0005 || audioWave > 0.0005) {
+      const w = Math.sin(t * 1.5 + i * fx.ringWaveLag);
+      s += (fx.ringWaveAmp + audioWave) * w;
+    }
+    if (rippleOn) {
+      const d = (ringMeshes.length - 1 - i) / (ringMeshes.length - 1); // 0 inner → 1 outer
+      const localT = rip - d * 0.5;  // outer rings lag the inner ones
+      s += 0.10 * _hump(Math.max(0, Math.min(1, localT)));
+    }
+    m.scale.set(s, s, 1);
+  }
+
+  // ── Core pulse, with phase-specific harmonics + real-voice swell ────
+  let pulse = fx.coreBase + fx.coreAmp * Math.sin(t * fx.coreFreq);
+  if (activeId === 'speaking') {
+    pulse += 0.06 * Math.sin(t * 7.5) * (0.6 + 0.4 * Math.sin(t * 1.3));
+  } else if (activeId === 'error') {
+    pulse += 0.08 * Math.sin(t * 23.0) * (0.5 + 0.5 * Math.sin(t * 1.7));
+  } else if (activeId === 'processing') {
+    pulse += 0.05 * Math.max(0, Math.sin(t * 0.8) - 0.6) * 6.0 * Math.sin(t * 9.0);
+  }
+  pulse += audioLevel * 0.42;       // the orb breathes with the actual voice
+  pulse += _hump(rip) * 0.10;       // a little kick on phase entry
+  coreGrp.scale.setScalar(pulse);
+  outerMat.opacity = fx.outerFlicker.base + fx.outerFlicker.amp * Math.sin(t * fx.outerFlicker.freq) + audioLevel * 0.10;
+
+  // ── Success entry burst (platform ripple) ───────────────────────────
+  const burstActive = (target.burstScale > 0.5) && tInPhase < 1.2;
+  if (burstActive) {
+    const env = _hump(tInPhase / 1.2);
+    latticeGrp.scale.setScalar(1 + 0.10 * env);
+    pMat.opacity = 0.52 + 0.40 * env + audioLevel * 0.25;
+    for (let i=0;i<platMeshes.length;i++) {
+      const lag = i * 0.06;
+      const localT = Math.max(0, (tInPhase - lag) / (1.2 - lag));
+      platMeshes[i].scale.setScalar(1 + 0.30 * _hump(localT) * Math.exp(-i*0.18));
+    }
+  } else {
+    latticeGrp.scale.setScalar(1);
+    pMat.opacity = 0.52 + audioLevel * 0.25;   // particles glow with the voice
+    for (let i=0;i<platMeshes.length;i++) platMeshes[i].scale.setScalar(1);
+  }
+
+  // ── Phase jitter (error / processing micro-shake) ───────────────────
+  if (fx.jitter > 0.0005) {
+    latticeGrp.position.x = (Math.random() - 0.5) * fx.jitter;
+    latticeGrp.position.z = (Math.random() - 0.5) * fx.jitter;
+    coreGrp.position.x    = (Math.random() - 0.5) * fx.jitter * 0.5;
+    coreGrp.position.z    = (Math.random() - 0.5) * fx.jitter * 0.5;
+  } else {
+    latticeGrp.position.x = 0;
+    latticeGrp.position.z = 0;
+    coreGrp.position.x = 0;
+    coreGrp.position.z = 0;
+  }
+
+  // ── Reactive bloom — idle breathing + voice + phase-entry flash ─────
+  if (bloomPass) {
+    const idleSwell = 0.10 * Math.sin(t * 0.6);
+    bloomPass.strength = BLOOM_DEFAULT + idleSwell + audioLevel * 1.0 + _hump(rip) * 0.5;
+  }
+
+  // ── Render (through the bloom composer when available) ──────────────
+  if (composer) composer.render(); else renderer.render(scene, cam);
+}
+requestAnimationFrame(tick);
+
+} else {
+// ═════════════════════════════════════════════════════════════════════════
+//  2D FALLBACK — software-drawn approximation when WebGL is unavailable.
+//  Pulls colour from `active` so postMessage / phase-card switches still
+//  recolour the orb. Click the corner pill for instructions to enable
+//  hardware WebGL.
+// ═════════════════════════════════════════════════════════════════════════
+(function fallback2D(){
+  // Diagnostic pill (skipped in compact/embedded mode).
+  if (!document.body.classList.contains('compact')) {
+    const notice = document.createElement('div');
+    notice.style.cssText = 'position:fixed;right:12px;bottom:8px;z-index:200;'
+      + 'color:rgba(123,232,255,.55);font:10px ui-monospace,monospace;'
+      + 'letter-spacing:.18em;background:rgba(3,12,28,.55);padding:4px 10px;'
+      + 'border:1px solid rgba(0,230,255,.18);border-radius:6px;'
+      + 'backdrop-filter:blur(6px);text-transform:uppercase;cursor:pointer';
+    notice.title = 'WebGL unavailable — running 2D fallback. Click for fix.';
+    notice.textContent = '◇ 2D mode';
+    notice.onclick = function(){
+      alert('Enable WebGL:\n\n  sudo usermod -a -G video,render $USER\n\nthen log out and back in. Or run ./scripts/fix-webgl.');
+    };
+    document.body.appendChild(notice);
+  }
+
+  const cvs=document.getElementById('gl');
+  const ctx=cvs.getContext('2d');
+  let W=0,H=0,dpr=Math.min(window.devicePixelRatio||1,1.75);
+  function resize(){
+    W=window.innerWidth;H=window.innerHeight;
+    cvs.width=W*dpr;cvs.height=H*dpr;
+    cvs.style.width=W+'px';cvs.style.height=H+'px';
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  window.addEventListener('resize',resize);resize();
+
+  const RADII2=[1.00,0.93,0.85,0.77,0.69,0.60,0.51,0.42,0.34,0.26,0.19,0.13];
+  const TAU=Math.PI*2;
+  function rgba(hex,a){
+    const r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);
+    return 'rgba('+r+','+g+','+b+','+a+')';
+  }
+  // Pre-built dust cloud
+  const DUST=[];
+  for(let d=0;d<1400;d++){
+    DUST.push({
+      a:Math.random()*TAU,
+      r:0.20+Math.pow(Math.random(),0.35)*0.95,
+      yJ:(Math.random()-0.5)*0.18,
+      spd:(Math.random()<0.5?-1:1)*(0.4+Math.random()*1.6),
+      ph:Math.random()*TAU,
+      sz:0.6+Math.random()*1.6,
+    });
+  }
+  let spin=0;
+  function frame(now){
+    requestAnimationFrame(frame);
+    const t=now/1000;
+    spin+=0.0028*active.sp;
+    ctx.clearRect(0,0,W,H);
+    const cx=W/2,cy=H*0.46,R=Math.min(W,H)*0.36;
+    const col=active.accent;
+    ctx.save();
+    ctx.globalCompositeOperation='lighter';
+    // halo
+    const halo=ctx.createRadialGradient(cx,cy,0,cx,cy,R*1.7);
+    halo.addColorStop(0,rgba(col,0.10));
+    halo.addColorStop(0.45,rgba(col,0.04));
+    halo.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=halo;ctx.fillRect(cx-R*1.7,cy-R*1.7,R*3.4,R*3.4);
+    // rings
+    for(let i=0;i<RADII2.length;i++){
+      const rr=R*RADII2[i],rot=spin*(i%2===0?1:-1.6),fade=1-i*0.04;
+      ctx.strokeStyle=rgba(col,0.05*fade);ctx.lineWidth=16;
+      ctx.beginPath();ctx.ellipse(cx,cy,rr,rr*0.16,rot,0,TAU);ctx.stroke();
+      ctx.strokeStyle=rgba(col,0.16*fade);ctx.lineWidth=5;
+      ctx.beginPath();ctx.ellipse(cx,cy,rr,rr*0.16,rot,0,TAU);ctx.stroke();
+      ctx.strokeStyle=rgba(col,0.78*fade);ctx.lineWidth=1.0;
+      ctx.beginPath();ctx.ellipse(cx,cy,rr,rr*0.16,rot,0,TAU);ctx.stroke();
+      ctx.strokeStyle='rgba(225,250,255,'+(0.85*fade).toFixed(3)+')';ctx.lineWidth=0.4;
+      ctx.beginPath();ctx.ellipse(cx,cy,rr,rr*0.16,rot,0,TAU);ctx.stroke();
+      if(i<3){
+        const ticks=60-i*12;
+        for(let k=0;k<ticks;k++){
+          const ta=(k/ticks)*TAU+rot;
+          const tx=cx+Math.cos(ta)*rr,ty=cy+Math.sin(ta)*rr*0.16;
+          ctx.fillStyle=rgba(col,0.35*fade);
+          ctx.fillRect(tx,ty,1.4,1.4);
+        }
+      }
+    }
+    // dust
+    for(let p=0;p<DUST.length;p++){
+      const dp=DUST[p];
+      const aa=dp.a+spin*dp.spd*0.6;
+      const px=cx+Math.cos(aa)*(R*dp.r);
+      const py=cy+Math.sin(aa)*(R*dp.r)*0.16+dp.yJ*R*0.18;
+      const tw=Math.sin(t*1.5+dp.ph+dp.spd*0.3)*0.5+0.5;
+      if(tw<0.45)continue;
+      ctx.fillStyle=rgba(col,tw*0.55);
+      ctx.fillRect(px,py,dp.sz,dp.sz);
+    }
+    // bright nodes
+    for(let n=0;n<14;n++){
+      const na=(n/14)*TAU+spin*(n%2===0?1:-1.2);
+      const nr=R*(0.45+(n%5)*0.12);
+      const nx=cx+Math.cos(na)*nr,ny=cy+Math.sin(na)*nr*0.16;
+      const nb=0.7+Math.sin(t*2.4+n)*0.3;
+      const grdN=ctx.createRadialGradient(nx,ny,0,nx,ny,6);
+      grdN.addColorStop(0,'#ffffff');
+      grdN.addColorStop(0.5,rgba(col,0.85));
+      grdN.addColorStop(1,rgba(col,0));
+      ctx.fillStyle=grdN;
+      ctx.beginPath();ctx.arc(nx,ny,6*nb,0,TAU);ctx.fill();
+    }
+    // core
+    const pulse=0.86+0.14*Math.sin(t*(active.sp*1.6+1.2));
+    const coreR=R*0.22*pulse;
+    const grd=ctx.createRadialGradient(cx,cy,0,cx,cy,coreR);
+    grd.addColorStop(0,'#ffffff');
+    grd.addColorStop(0.18,'#ddfaff');
+    grd.addColorStop(0.45,rgba(col,0.95));
+    grd.addColorStop(1,rgba(col,0));
+    ctx.fillStyle=grd;
+    ctx.beginPath();ctx.arc(cx,cy,coreR,0,TAU);ctx.fill();
+    ctx.fillStyle='#ffffff';
+    ctx.beginPath();ctx.arc(cx,cy,1.6,0,TAU);ctx.fill();
+    ctx.restore();
+  }
+  requestAnimationFrame(frame);
+})();
+}
+</script>
+</body>
+</html>

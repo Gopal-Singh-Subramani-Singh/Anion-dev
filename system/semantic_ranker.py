@@ -24,8 +24,7 @@ Stable tie-breaking: score DESC → mtime DESC → canonical_path ASC.
 
 import math
 import time
-from typing import Any, Dict, List, Optional
-
+from typing import Any
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Scoring Weights
@@ -140,7 +139,7 @@ class SemanticRanker:
         ranked = ranker.rank(items, query="auth bug")
     """
 
-    def __init__(self, weights: Dict[str, float] = None):
+    def __init__(self, weights: dict[str, float] = None):
         self.weights = dict(DEFAULT_WEIGHTS)
         if weights:
             for k, v in weights.items():
@@ -149,7 +148,7 @@ class SemanticRanker:
 
     def score_item(
         self,
-        item: Dict[str, Any],
+        item: dict[str, Any],
         query: str = "",
         now: float = 0.0,
         target_workspace_id: int = 0,
@@ -226,12 +225,12 @@ class SemanticRanker:
 
     def rank(
         self,
-        items: List[Dict[str, Any]],
+        items: list[dict[str, Any]],
         query: str = "",
         k: int = 50,
         target_workspace_id: int = 0,
         min_score: float = 0.0,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Rank items using unified scoring. Returns top-K, deterministically sorted.
 
         Tie-breaking: score DESC → last_modified DESC → canonical_path ASC.

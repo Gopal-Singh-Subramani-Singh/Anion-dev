@@ -18,11 +18,11 @@ import hashlib
 import json
 import os
 import re
-import time
 import threading
-from typing import List, Dict, Any, Optional
+import time
 
 import gi
+
 gi.require_version('GLib', '2.0')
 from gi.repository import GLib
 
@@ -74,7 +74,7 @@ def sanitize_text(text: str) -> str:
     return text
 
 
-def extract_file_path_from_title(title: str) -> Optional[str]:
+def extract_file_path_from_title(title: str) -> str | None:
     """Try to extract a file path from a window title."""
     if not title:
         return None
@@ -87,13 +87,13 @@ def extract_file_path_from_title(title: str) -> Optional[str]:
             if os.path.isfile(expanded):
                 return os.path.abspath(expanded)
             # Try common editor patterns: "filename.ext" might be relative
-            if '.' in candidate and not ' ' in candidate:
+            if '.' in candidate and ' ' not in candidate:
                 # Could be just a basename; not enough to resolve
                 pass
     return None
 
 
-def resolve_linked_file_id(logger, file_path: str) -> Optional[int]:
+def resolve_linked_file_id(logger, file_path: str) -> int | None:
     """Look up a file path in the files table and return its id."""
     if not logger or not file_path:
         return None
@@ -165,22 +165,22 @@ class AnionContextService:
         self.session_id = os.environ.get("WAYLAND_DISPLAY", os.environ.get("DISPLAY", "session-0"))
 
         # Per-app rate limiting: {app_name_lower: last_snapshot_epoch_ms}
-        self._last_snapshot_ts: Dict[str, float] = {}
+        self._last_snapshot_ts: dict[str, float] = {}
         # Last hash for per-window dedup
-        self._last_hash_by_app: Dict[str, str] = {}
+        self._last_hash_by_app: dict[str, str] = {}
 
         # Phase 1 Hardening: Signal deduplication
-        self._last_emitted_snapshot_id: Optional[int] = None
+        self._last_emitted_snapshot_id: int | None = None
 
         # Phase 1 Hardening: Debounce layer for AT-SPI burst events
         self._debounce_interval_ms = 500
-        self._debounce_timers: Dict[str, int] = {}  # app_key -> GLib source_id
-        self._debounce_pending: Dict[str, tuple] = {}  # app_key -> (app_name, title, text, role)
+        self._debounce_timers: dict[str, int] = {}  # app_key -> GLib source_id
+        self._debounce_pending: dict[str, tuple] = {}  # app_key -> (app_name, title, text, role)
         self._debounce_lock = threading.Lock()
 
         # Phase 1 Hardening: Fallback polling state
         self._fallback_polling = False
-        self._fallback_timer_id: Optional[int] = None
+        self._fallback_timer_id: int | None = None
 
         # Phase 1 Hardening: Registered AT-SPI listeners for cleanup
         self._registered_listeners: list = []
@@ -239,7 +239,7 @@ class AnionContextService:
             row = cur.fetchone()
         return json.dumps(dict(row)) if row else "{}"
 
-    def AttachContextToIntent(self, intent_id: str, snapshot_id_list: List[int]) -> bool:
+    def AttachContextToIntent(self, intent_id: str, snapshot_id_list: list[int]) -> bool:
         if not self.logger:
             return False
         self.logger.log_event("system", "ctx.query_attached", {
@@ -440,7 +440,7 @@ class AnionContextService:
 # ---------------------------------------------------------------------------
 # AT-SPI2 event handlers
 # ---------------------------------------------------------------------------
-service_instance: Optional[AnionContextService] = None
+service_instance: AnionContextService | None = None
 
 
 def get_app_name(acc) -> str:
@@ -463,7 +463,7 @@ def get_window_title(acc) -> str:
         return "Unknown"
 
 
-def _safe_get_text(acc, timeout_sec: float = 0.5) -> Optional[str]:
+def _safe_get_text(acc, timeout_sec: float = 0.5) -> str | None:
     """Get text from accessible with a timeout to avoid blocking."""
     result = [None]
 
@@ -553,6 +553,7 @@ def on_selection_changed(event):
 # Fallback polling (when AT-SPI is unavailable or crashes)
 # ---------------------------------------------------------------------------
 import subprocess as _subproc
+
 
 def _fallback_poll_tick() -> bool:
     """Fallback: capture active window title via xdotool when AT-SPI is unavailable."""

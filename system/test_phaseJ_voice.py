@@ -5,8 +5,9 @@ test_phaseJ_voice.py — Phase JΩ: Voice System Tests
 Tests voice dynamics, emotional modulation, TTS routing, and voice pipeline.
 """
 
-import sys
 import os
+import sys
+
 sys.path.insert(0, os.path.dirname(__file__))
 
 import pytest

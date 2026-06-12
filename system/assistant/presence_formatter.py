@@ -12,7 +12,6 @@ No state — pure functions only.
 from __future__ import annotations
 
 import os
-from typing import Optional
 
 
 def format_session_duration(minutes: float) -> str:

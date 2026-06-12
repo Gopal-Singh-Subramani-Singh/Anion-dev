@@ -22,13 +22,13 @@ Confidence System:
   suppress if < 0.65
 """
 
+import json
 import logging
 import os
-import json
+import sqlite3
 import time
 import uuid
-import sqlite3
-from typing import Dict, List, Optional, Any
+from typing import Any
 
 logger = logging.getLogger("anion-cross-device")
 
@@ -41,7 +41,7 @@ CONFLICT_SIMILARITY_THRESHOLD = 0.5
 
 # ── Device Identity ──
 
-_cached_device_id: Optional[str] = None
+_cached_device_id: str | None = None
 
 
 def get_device_id() -> str:
@@ -56,7 +56,7 @@ def get_device_id() -> str:
     path = os.path.expanduser("~/.config/anion/device_id")
     if os.path.exists(path):
         try:
-            with open(path, "r") as f:
+            with open(path) as f:
                 _cached_device_id = f.read().strip()
                 return _cached_device_id
         except Exception:
@@ -73,7 +73,7 @@ def get_device_id() -> str:
     return device_id
 
 
-def resolve_device_name(device_id: str, devices_list: List[Dict] = None) -> str:
+def resolve_device_name(device_id: str, devices_list: list[dict] = None) -> str:
     """Resolve a device_id to a human-friendly name.
 
     Uses the registered device list (from DeviceEngine) if available.
@@ -114,7 +114,7 @@ class CrossDeviceEngine:
         resume = engine.detect_cross_device_resume(context)
     """
 
-    def __init__(self, conn: sqlite3.Connection, devices_list: List[Dict] = None):
+    def __init__(self, conn: sqlite3.Connection, devices_list: list[dict] = None):
         self._conn = conn
         self._devices_list = devices_list or []
         self.device_id = get_device_id()
@@ -154,7 +154,7 @@ class CrossDeviceEngine:
 
     # ── Core Recording ──
 
-    def record_thread_activity(self, thread_id: str, context: Dict[str, Any]):
+    def record_thread_activity(self, thread_id: str, context: dict[str, Any]):
         """Log activity for this device on the given thread.
 
         Called on: thread activity, session end, periodic sync.
@@ -190,7 +190,7 @@ class CrossDeviceEngine:
 
     # ── Query ──
 
-    def get_thread_activity(self, thread_id: str) -> List[Dict]:
+    def get_thread_activity(self, thread_id: str) -> list[dict]:
         """Return activity across devices for a given thread."""
         if not self._conn:
             return []
@@ -219,7 +219,7 @@ class CrossDeviceEngine:
             logger.debug("get_thread_activity failed: %s", e)
             return []
 
-    def get_latest_cross_device_thread(self) -> Optional[Dict]:
+    def get_latest_cross_device_thread(self) -> dict | None:
         """Get the most recently active thread across ALL devices.
 
         Used by the launcher "continue" command.
@@ -250,7 +250,7 @@ class CrossDeviceEngine:
 
     # ── Trigger 1+2: Resume Detection ──
 
-    def detect_cross_device_resume(self, context: Dict[str, Any]) -> Optional[Dict]:
+    def detect_cross_device_resume(self, context: dict[str, Any]) -> dict | None:
         """Detect if user is continuing work from another device.
 
         Covers Trigger 1 (Resume Same Thread) and Trigger 2 (Device Switch Resume).
@@ -297,7 +297,7 @@ class CrossDeviceEngine:
 
     # ── Trigger 3: Conflict Detection ──
 
-    def detect_cross_device_conflict(self, thread_id: str) -> Optional[Dict]:
+    def detect_cross_device_conflict(self, thread_id: str) -> dict | None:
         """Detect divergent work across devices.
 
         DO NOT merge automatically. Surface to user with compare data.
@@ -337,7 +337,7 @@ class CrossDeviceEngine:
                 "shared_files": sorted(local_files & other_files),
                 "local_time": local_act["last_active"],
                 "other_time": other_act["last_active"],
-                "message": f"Work on this thread diverged across devices — review changes?",
+                "message": "Work on this thread diverged across devices — review changes?",
                 "formatted_compare": self._format_compare(local_files, other_files, other_name),
             }
 
@@ -345,7 +345,7 @@ class CrossDeviceEngine:
 
     # ── Trigger 4: Idle Recovery ──
 
-    def detect_idle_recovery(self, context: Dict[str, Any]) -> Optional[Dict]:
+    def detect_idle_recovery(self, context: dict[str, Any]) -> dict | None:
         """Detect if user returns after idle and last work was on another device.
 
         Condition: session is young (<5 min), idle_recovery flag, and
@@ -397,7 +397,7 @@ class CrossDeviceEngine:
 
     # ── Suggestion Builder ──
 
-    def build_cross_device_suggestion(self, thread: Dict, activity: Dict) -> Dict:
+    def build_cross_device_suggestion(self, thread: dict, activity: dict) -> dict:
         """Produce user-facing suggestion chip."""
         device_name = activity.get("device", activity.get("device_name", "another device"))
         thread_name = thread.get("thread_name", thread.get("thread", "this thread"))
@@ -417,7 +417,7 @@ class CrossDeviceEngine:
 
     # ── Ambient Bar Label ──
 
-    def build_ambient_label(self, thread_ctx: Dict) -> Optional[str]:
+    def build_ambient_label(self, thread_ctx: dict) -> str | None:
         """Build cross-device ambient bar label if applicable.
 
         Format: anion · workspace · thread-name · ↔ device
@@ -453,7 +453,7 @@ class CrossDeviceEngine:
     # ── Internal Helpers ──
 
     def _compute_confidence(
-        self, context: Dict, other_activity: Dict, time_diff: float
+        self, context: dict, other_activity: dict, time_diff: float
     ) -> float:
         """Compute cross-device confidence score.
 
@@ -509,7 +509,7 @@ class CrossDeviceEngine:
 
     # ── Cross-Device Context for Prompt Builder ──
 
-    def get_cross_device_prompt_context(self, thread_id: str) -> Optional[str]:
+    def get_cross_device_prompt_context(self, thread_id: str) -> str | None:
         """Build a compact cross-device context block for the prompt builder.
 
         Returns a single line like:
@@ -536,36 +536,117 @@ class CrossDeviceEngine:
 
         return f"Thread also active on {device_name} {time_ago} ago{file_str}"
 
+    # ── Cross-Device Data Plane (Tier 1, Step 6) ──
+    # The detectors above only *observe* divergence. These two methods are the
+    # actual state transfer: export this device's thread state to ship to a
+    # peer, and apply a peer's state into the local table with a last-writer-
+    # wins merge (the cheap, honest default; CRDT is a deferred Tier-3 choice).
+
+    def export_state_items(self) -> list[dict[str, Any]]:
+        """This device's thread-activity rows, ready to ship to a peer."""
+        if not self._conn:
+            return []
+        try:
+            cur = self._conn.cursor()
+            cur.execute(
+                "SELECT thread_id, device_id, last_active, files, actions, confidence, workspace "
+                "FROM cross_device_activity WHERE device_id = ?",
+                (self.device_id,),
+            )
+            return [
+                {
+                    "thread_id": r[0], "device_id": r[1], "last_active": r[2],
+                    "files": json.loads(r[3]) if r[3] else [],
+                    "actions": json.loads(r[4]) if r[4] else [],
+                    "confidence": r[5], "workspace": r[6] if len(r) > 6 else "",
+                }
+                for r in cur.fetchall()
+            ]
+        except Exception as e:
+            logger.debug("export_state_items failed: %s", e)
+            return []
+
+    def apply_state_items(self, items: list[dict[str, Any]]) -> dict[str, int]:
+        """Apply peer state via last-writer-wins on (thread_id, device_id).
+
+        A newer local row is never clobbered by a staler incoming one.
+        Returns ``{"applied": n, "skipped": m}``.
+        """
+        applied = skipped = 0
+        if not self._conn or not items:
+            return {"applied": 0, "skipped": 0}
+        for it in items:
+            tid = it.get("thread_id")
+            did = it.get("device_id")
+            if not tid or not did:
+                skipped += 1
+                continue
+            try:
+                last_active = float(it.get("last_active", 0) or 0)
+                cur = self._conn.cursor()
+                row = cur.execute(
+                    "SELECT last_active FROM cross_device_activity "
+                    "WHERE thread_id=? AND device_id=?",
+                    (tid, did),
+                ).fetchone()
+                if row is not None and float(row[0] or 0) >= last_active:
+                    skipped += 1               # local copy is newer or equal — keep it
+                    continue
+                with self._conn:
+                    self._conn.execute(
+                        """INSERT INTO cross_device_activity
+                               (thread_id, device_id, last_active, files, actions, confidence, workspace)
+                           VALUES (?,?,?,?,?,?,?)
+                           ON CONFLICT(thread_id, device_id) DO UPDATE SET
+                               last_active=excluded.last_active,
+                               files=excluded.files,
+                               actions=excluded.actions,
+                               confidence=excluded.confidence,
+                               workspace=excluded.workspace""",
+                        (
+                            tid, did, last_active,
+                            json.dumps(it.get("files", [])),
+                            json.dumps(it.get("actions", [])),
+                            float(it.get("confidence", 1.0) or 0),
+                            it.get("workspace", "") or "",
+                        ),
+                    )
+                applied += 1
+            except Exception as e:
+                logger.debug("apply_state_items row failed: %s", e)
+                skipped += 1
+        return {"applied": applied, "skipped": skipped}
+
 
 # ── Module-level convenience functions ──
 # These avoid reinstantiating engine per call by accepting a pre-built engine.
 
 def record_thread_activity(
-    thread_id: str, context: Dict[str, Any], conn: sqlite3.Connection
+    thread_id: str, context: dict[str, Any], conn: sqlite3.Connection
 ):
     engine = CrossDeviceEngine(conn)
     engine.record_thread_activity(thread_id, context)
 
 
-def get_thread_activity(thread_id: str, conn: sqlite3.Connection) -> List[Dict]:
+def get_thread_activity(thread_id: str, conn: sqlite3.Connection) -> list[dict]:
     engine = CrossDeviceEngine(conn)
     return engine.get_thread_activity(thread_id)
 
 
 def detect_cross_device_resume(
-    context: Dict[str, Any], conn: sqlite3.Connection
-) -> Optional[Dict]:
+    context: dict[str, Any], conn: sqlite3.Connection
+) -> dict | None:
     engine = CrossDeviceEngine(conn)
     return engine.detect_cross_device_resume(context)
 
 
 def detect_cross_device_conflict(
     thread_id: str, conn: sqlite3.Connection
-) -> Optional[Dict]:
+) -> dict | None:
     engine = CrossDeviceEngine(conn)
     return engine.detect_cross_device_conflict(thread_id)
 
 
-def build_cross_device_suggestion(thread: Dict, activity: Dict) -> Dict:
+def build_cross_device_suggestion(thread: dict, activity: dict) -> dict:
     engine = CrossDeviceEngine(None)
     return engine.build_cross_device_suggestion(thread, activity)

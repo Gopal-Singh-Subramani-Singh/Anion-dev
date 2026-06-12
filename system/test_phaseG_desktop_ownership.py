@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-import json
-import pytest
 from unittest.mock import MagicMock, patch
 
-from anion_desktop import WindowManager, DesktopState, WindowInfo, WorkspaceInfo
-from anion_desktop_actions import ActionValidator, DesktopActionExecutor, ActionType
+import pytest
+from anion_desktop import DesktopState, WindowInfo, WindowManager, WorkspaceInfo
+from anion_desktop_actions import ActionType, ActionValidator, DesktopActionExecutor
 from assistant.request_router import RequestRouter
 from assistant.suggestions import SuggestionEngine
+
 
 class MockEventLogger:
     def log_event(self, *args, **kwargs):
@@ -55,10 +55,10 @@ def test_executor_focus_mode_plan():
 
     executor = DesktopActionExecutor(wm=wm, event_logger=MockEventLogger())
     plan = executor.create_plan("Focus Mode", "Entering focus mode", [{"action_type": ActionType.FOCUS_MODE_ENTER, "params": {}}])
-    
+
     executor.approve_plan(plan.plan_id)
     results = executor.execute_plan(plan.plan_id)
-    
+
     assert len(results) == 1
     assert results[0].success
     assert executor.in_focus_mode
@@ -79,7 +79,7 @@ def test_suggestion_engine_focus_mode():
         },
         "window_switch_count": 6
     }
-    
+
     # Should suggest focus mode because of high clutter and switches
     chip = engine.generate(ctx, {}, [], None)
     assert chip is not None
@@ -106,7 +106,7 @@ def test_request_router_environment_intent():
     )
 
     ctx = {"desktop": {"desktop_available": True}}
-    
+
     with patch("assistant.request_router.classify_request") as mock_classify:
         # Mock classification as environment execution
         from assistant.request_router import RequestClass

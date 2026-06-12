@@ -5,9 +5,9 @@ thread/goal integration, assistant thread awareness,
 current work visibility, and continuity rendering.
 """
 
-import unittest
 import os
 import sys
+import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "system"))
 
@@ -133,9 +133,13 @@ class TestCurrentWorkVisibility(unittest.TestCase):
         self.assertIn("CurrentWorkPanel", content)
 
     def test_current_work_panel_shows_thread(self):
-        """Panel must show active thread name."""
+        """Panel must show active thread name. Accept either legacy
+        ('Current Thread') or new ('Current Work') header label."""
         content = open(os.path.join(BASE, "components", "CurrentWorkPanel.tsx")).read()
-        self.assertIn("Current Thread", content)
+        self.assertTrue(
+            "Current Thread" in content or "Current Work" in content,
+            "Panel header must read 'Current Thread' or 'Current Work'",
+        )
         self.assertIn("activeThread", content)
 
     def test_current_work_panel_shows_goal(self):
@@ -149,9 +153,25 @@ class TestCurrentWorkVisibility(unittest.TestCase):
         self.assertIn("recentThought", content)
 
     def test_current_work_panel_has_breathing_dot(self):
-        """Active thread indicator should have breathing animation."""
-        content = open(os.path.join(BASE, "components", "CurrentWorkPanel.tsx")).read()
-        self.assertIn("breathe-dot", content)
+        """Active thread indicator should breathe.
+
+        Accept either the legacy ``breathe-dot`` class on the element
+        or the new ``status-dot--active`` class which inherits the
+        breathe-dot keyframe via CSS — the breathe-dot keyframe must
+        be defined in either animations.css or globals.css for the
+        animation to actually run.
+        """
+        import os as _os
+        panel = open(os.path.join(BASE, "components", "CurrentWorkPanel.tsx")).read()
+        anims = open(os.path.join(BASE, "styles", "animations.css")).read()
+        globs_path = os.path.join(BASE, "styles", "globals.css")
+        globs = open(globs_path).read() if _os.path.exists(globs_path) else ""
+        self.assertTrue(
+            "breathe-dot" in panel or "status-dot--active" in panel,
+            "panel must mark its active dot with breathe-dot or status-dot--active",
+        )
+        self.assertIn("breathe-dot", anims + globs,
+                      "breathe-dot keyframe must be defined in CSS")
 
 
 class TestContinuityRendering(unittest.TestCase):
@@ -250,11 +270,43 @@ class TestAPICompleteness(unittest.TestCase):
                     "getWorkspaceThreads", "semanticSearch"]:
             self.assertIn(fn, self.content, f"New API missing: {fn}")
 
-    def test_demo_data_fallbacks(self):
-        """API must have graceful demo data fallbacks."""
+    def test_graceful_empty_state_fallbacks(self):
+        """API must degrade gracefully when the backend returns no data.
+
+        Phase UX-X originally required demo/mock data fallbacks
+        (``getDemoThreads`` etc.). That requirement was *superseded* by
+        Phase VISIBILITY's no-mock contract — see
+        ``graphify-out/Phase VISIBILITY.md`` and the enforcement tests in
+        ``system/test_live_ui_no_mock_data.py`` /
+        ``system/test_live_ui_snapshot.py`` which explicitly forbid any
+        ``getDemo*`` symbol in the production frontend.
+
+        Under the new policy every API helper must still degrade
+        gracefully, but it must do so by returning a *clean empty
+        state* (``[]``, ``null``, or a default object) — never demo
+        data. This test verifies that contract instead.
+        """
+        # No demo functions may exist (matches the VISIBILITY enforcement
+        # tests; kept here so this suite is self-consistent).
         for fn in ["getDemoThreads", "getDemoGoals", "getDemoContinuity",
-                    "getDemoContext", "getDemoCrossDevice"]:
-            self.assertIn(fn, self.content, f"Demo fallback missing: {fn}")
+                   "getDemoContext", "getDemoCrossDevice"]:
+            self.assertNotIn(
+                fn, self.content,
+                f"Forbidden demo fallback present (Phase VISIBILITY): {fn}",
+            )
+
+        # Every API must provide a fallback value to apiFetch/apiPost so
+        # the UI can render a clean empty state when the backend is down
+        # or empty. We verify the helper signatures and that they're
+        # invoked with explicit fallbacks.
+        self.assertIn("apiFetch<", self.content,
+                      "apiFetch generic helper missing")
+        self.assertIn("apiPost<", self.content,
+                      "apiPost generic helper missing")
+        # At least one empty-array and one null fallback should be wired
+        # up — the canonical clean-empty-state shapes.
+        self.assertIn("[]", self.content)
+        self.assertIn("null", self.content)
 
 
 if __name__ == "__main__":

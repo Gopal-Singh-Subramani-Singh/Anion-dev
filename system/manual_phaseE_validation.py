@@ -25,12 +25,12 @@ import time
 sys.path.insert(0, os.path.dirname(__file__))
 
 from assistant.presence_formatter import (
-    format_session_duration,
-    format_focus_context,
-    format_workspace_label,
-    format_nudge_preview,
     format_anion_status,
+    format_focus_context,
+    format_nudge_preview,
+    format_session_duration,
     format_status_emoji,
+    format_workspace_label,
 )
 
 PASS = "✅"
@@ -261,7 +261,7 @@ for s in scenarios:
 section("8. Presence Engine Integration")
 
 try:
-    from anion_presence import PresenceEngine, PresenceState, VISUAL_TOKENS
+    from anion_presence import VISUAL_TOKENS, PresenceEngine, PresenceState
 
     engine = PresenceEngine()
     check("presence engine importable", True)

@@ -6,14 +6,13 @@ Transforms dry step-by-step plans into collaborative natural language
 while preserving the underlying structured plan for execution/safety.
 """
 
-import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-plan-formatter")
 
 
-def format_plan_conversational(plan_data: Dict[str, Any]) -> str:
+def format_plan_conversational(plan_data: dict[str, Any]) -> str:
     """Convert a structured execution plan into conversational wording.
 
     The underlying plan structure remains unchanged — this only produces
@@ -90,7 +89,7 @@ def format_plan_conversational(plan_data: Dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def format_plan_for_llm(plan_data: Dict[str, Any], gateway=None) -> str:
+def format_plan_for_llm(plan_data: dict[str, Any], gateway=None) -> str:
     """Use LLM to rephrase a plan in natural language.
 
     Falls back to deterministic formatting if LLM is unavailable.

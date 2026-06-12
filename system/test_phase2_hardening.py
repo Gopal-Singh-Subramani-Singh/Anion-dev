@@ -17,33 +17,29 @@ Comprehensive test suite validating:
   - Structured result objects
   - Observability event emission
 """
-import math
 import os
-import sys
-import json
-import time
 import shutil
+import sys
 import tempfile
 import threading
+import time
 import unittest
-from unittest.mock import MagicMock, patch, PropertyMock
+from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from anion_exec import (
+    ConfidenceRouter,
     ExecutionEngine,
     ExecutionResult,
-    ConfidenceRouter,
     ExplainabilityStore,
     ProcessTagger,
     RollbackManager,
-    validate_path,
-    sanitize_path,
+    assert_not_root,
     check_dangerous_command,
     classify_action_risk,
-    assert_not_root,
-    DEFAULT_BLOCKED_PATHS,
-    _SAFE_COMMANDS_SET,
+    sanitize_path,
+    validate_path,
 )
 
 

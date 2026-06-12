@@ -20,12 +20,12 @@ Design rules:
 """
 
 import datetime as dt
-import json
 import os
 import sys
-import time
 import threading
-from typing import Any, Callable, Dict, List, Optional, Tuple
+import time
+from collections.abc import Callable
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from anion_ct import EventLogger
@@ -91,7 +91,7 @@ class CircuitBreaker:
                 self._state = STATE_HALF_OPEN
                 self._half_open_calls = 0
 
-    def call(self, fn: Callable, *args, **kwargs) -> Tuple[Any, bool]:
+    def call(self, fn: Callable, *args, **kwargs) -> tuple[Any, bool]:
         """Execute a function through the circuit breaker.
 
         Args:
@@ -125,7 +125,7 @@ class CircuitBreaker:
             result = fn(*args, **kwargs)
             self.record_success()
             return result, True
-        except Exception as e:
+        except Exception:
             self.record_failure()
             raise
 
@@ -164,7 +164,7 @@ class CircuitBreaker:
             self._failure_count = 0
             self._half_open_calls = 0
 
-    def get_stats(self) -> Dict:
+    def get_stats(self) -> dict:
         """Return circuit breaker statistics."""
         with self._lock:
             self._maybe_transition_to_half_open()
@@ -254,7 +254,7 @@ class ComponentGuard:
                 })
             self._last_state = current
 
-    def get_health(self) -> Dict:
+    def get_health(self) -> dict:
         """Return component health status."""
         stats = self.breaker.get_stats()
         state = stats["state"]
@@ -282,7 +282,7 @@ class SystemHealthRegistry:
         with cls._init_lock:
             if cls._instance is None:
                 cls._instance = super().__new__(cls)
-                cls._instance._guards: Dict[str, ComponentGuard] = {}
+                cls._instance._guards: dict[str, ComponentGuard] = {}
                 cls._instance._lock = threading.Lock()
             return cls._instance
 
@@ -296,12 +296,12 @@ class SystemHealthRegistry:
         with self._lock:
             self._guards.pop(name, None)
 
-    def get_guard(self, name: str) -> Optional[ComponentGuard]:
+    def get_guard(self, name: str) -> ComponentGuard | None:
         """Get a registered guard by name."""
         with self._lock:
             return self._guards.get(name)
 
-    def get_system_health(self) -> Dict:
+    def get_system_health(self) -> dict:
         """Return aggregated health map for all registered components.
 
         Returns:

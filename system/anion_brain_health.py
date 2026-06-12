@@ -18,13 +18,12 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sqlite3
 import time
-import socket
-import subprocess
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from anion_neural_activity import get_engine
 
@@ -51,9 +50,9 @@ class StorageNode:
     rows: int = 0
     size_bytes: int = 0
     wal_enabled: bool = False
-    used_by: List[str] = field(default_factory=list)
+    used_by: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -69,13 +68,13 @@ class SubsystemNode:
     current_task: str = ""
     last_event: str = ""
     last_event_ago: str = ""
-    feeds: List[str] = field(default_factory=list)
-    uses_storage: List[str] = field(default_factory=list)
+    feeds: list[str] = field(default_factory=list)
+    uses_storage: list[str] = field(default_factory=list)
     error_reason: str = ""
     recovery_action: str = ""
     events_per_min: int = 0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -86,7 +85,7 @@ class BrainEdge:
     target: str
     edge_type: str = "dependency"  # dependency, data_flow, storage_link
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -98,9 +97,9 @@ class BrainEvent:
     pulse_type: str  # assistant, semantic, resource, triage, time_travel
     label: str
     timestamp: float = 0.0
-    path: List[Dict[str, Any]] = field(default_factory=list)
+    path: list[dict[str, Any]] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -111,8 +110,8 @@ DEFAULT_SOCK = os.path.expanduser(
 )
 
 
-def _daemon_call(op: str, payload: Optional[Dict] = None,
-                 timeout: float = 5.0) -> Dict[str, Any]:
+def _daemon_call(op: str, payload: dict | None = None,
+                 timeout: float = 5.0) -> dict[str, Any]:
     """Quick RPC to aniond."""
     req = {"op": op, "payload": payload or {}}
     raw = json.dumps(req, ensure_ascii=False).encode("utf-8")
@@ -162,7 +161,7 @@ STORAGE_DEFS = [
 ]
 
 
-def _inspect_db(path: str) -> Dict[str, Any]:
+def _inspect_db(path: str) -> dict[str, Any]:
     """Get stats for a SQLite database file."""
     result = {"exists": False, "rows": 0, "size_bytes": 0, "wal_enabled": False, "status": "down"}
     if not os.path.exists(path):
@@ -194,7 +193,7 @@ def _inspect_db(path: str) -> Dict[str, Any]:
             result["status"] = "degraded"
     elif path.endswith(".json"):
         try:
-            with open(path, "r") as f:
+            with open(path) as f:
                 data = json.load(f)
             result["rows"] = len(data) if isinstance(data, (list, dict)) else 1
         except Exception:
@@ -203,7 +202,7 @@ def _inspect_db(path: str) -> Dict[str, Any]:
     return result
 
 
-def get_storage_nodes() -> List[StorageNode]:
+def get_storage_nodes() -> list[StorageNode]:
     """Inspect all known storage locations."""
     nodes = []
     for sdef in STORAGE_DEFS:
@@ -259,7 +258,7 @@ def _time_ago(ts: float) -> str:
     return f"{int(diff / 86400)}d ago"
 
 
-def get_subsystem_nodes() -> List[SubsystemNode]:
+def get_subsystem_nodes() -> list[SubsystemNode]:
     """Build the full set of subsystem nodes with real health data."""
 
     daemon_alive = _check_daemon_alive()
@@ -283,7 +282,7 @@ def get_subsystem_nodes() -> List[SubsystemNode]:
             elif isinstance(data, list):
                 recent_events = data
 
-    def _last_event_for(source_key: str) -> Tuple[str, str]:
+    def _last_event_for(source_key: str) -> tuple[str, str]:
         """Find last event matching a source."""
         for ev in recent_events:
             src = ev.get("source", "")
@@ -473,7 +472,7 @@ def get_subsystem_nodes() -> List[SubsystemNode]:
     return nodes
 
 
-def get_edges() -> List[BrainEdge]:
+def get_edges() -> list[BrainEdge]:
     """Return the full dependency graph."""
     return [
         BrainEdge("window", "awareness"),
@@ -503,7 +502,7 @@ def get_edges() -> List[BrainEdge]:
     ]
 
 
-def get_storage_edges(storage_nodes: List[StorageNode]) -> List[BrainEdge]:
+def get_storage_edges(storage_nodes: list[StorageNode]) -> list[BrainEdge]:
     """Build edges from subsystems to their storage nodes."""
     edges = []
     for sn in storage_nodes:
@@ -512,7 +511,7 @@ def get_storage_edges(storage_nodes: List[StorageNode]) -> List[BrainEdge]:
     return edges
 
 
-def get_recent_events(n: int = 10) -> List[BrainEvent]:
+def get_recent_events(n: int = 10) -> list[BrainEvent]:
     """Convert real daemon events into pulse-ready BrainEvents."""
     global _last_processed_ts
     events = []
@@ -551,13 +550,13 @@ def get_recent_events(n: int = 10) -> List[BrainEvent]:
             ts = float(ev.get("timestamp", 0))
         except ValueError:
             ts = 0.0
-            
+
         if ts <= _last_processed_ts:
             continue
-            
+
         src = ev.get("source", "")
         action = ev.get("action", "")
-        
+
         mapping = SOURCE_MAP.get(src)
         if mapping:
             src_node, tgt_node, pulse_type, eng_type = mapping
@@ -570,7 +569,7 @@ def get_recent_events(n: int = 10) -> List[BrainEvent]:
     # Get recent pulses from engine
     _engine.decay_activity()
     pulses = _engine.get_recent_pulses(limit=n)
-    
+
     for p in pulses:
         # map back to BrainEvent
         events.append(BrainEvent(
@@ -585,7 +584,7 @@ def get_recent_events(n: int = 10) -> List[BrainEvent]:
     return events
 
 
-def check_subsystem(subsystem_id: str) -> Optional[Dict[str, Any]]:
+def check_subsystem(subsystem_id: str) -> dict[str, Any] | None:
     """Deep inspection of a single subsystem."""
     nodes = get_subsystem_nodes()
     node = None
@@ -616,7 +615,7 @@ def check_subsystem(subsystem_id: str) -> Optional[Dict[str, Any]]:
     return result
 
 
-def get_brain_snapshot() -> Dict[str, Any]:
+def get_brain_snapshot() -> dict[str, Any]:
     """
     Complete brain snapshot for the Neural Atlas UI.
     This is the primary API called by the frontend.

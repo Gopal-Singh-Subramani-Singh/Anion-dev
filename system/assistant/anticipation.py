@@ -1,5 +1,6 @@
-import time
 import logging
+import time
+
 
 class AnticipationEngine:
     def __init__(self):
@@ -11,12 +12,12 @@ class AnticipationEngine:
         """Determines if a prediction should be surfaced based on confidence and timing."""
         if confidence < 0.6:
             return False
-            
+
         # Suppress weak anticipation if user is typing or in strong flow
         desktop = context.get("desktop_state", {})
         if desktop.get("is_typing", False) and confidence < 0.8:
              return False
-             
+
         if desktop.get("flow_state", "none") == "strong" and confidence < 0.9:
              return False
 
@@ -35,7 +36,7 @@ class AnticipationEngine:
             desktop_state = {}
 
         combined_context = {**context, "desktop_state": desktop_state}
-        
+
         # 1. Resume unfinished work
         resume_pred = self._predict_resume_flow(combined_context, memory)
         if resume_pred and self.should_surface_prediction_now(resume_pred["prediction_kind"], resume_pred["confidence"], combined_context):
@@ -47,13 +48,13 @@ class AnticipationEngine:
         if debug_pred and self.should_surface_prediction_now(debug_pred["prediction_kind"], debug_pred["confidence"], combined_context):
             self._record_prediction(debug_pred["prediction_kind"])
             return debug_pred
-            
+
         # 3. App sequence prediction
         app_pred = self._predict_app_sequence(combined_context, memory)
         if app_pred and self.should_surface_prediction_now(app_pred["prediction_kind"], app_pred["confidence"], combined_context):
             self._record_prediction(app_pred["prediction_kind"])
             return app_pred
-            
+
         # 4. Idle resume suggestion
         idle_pred = self._predict_idle_resume(combined_context, memory)
         if idle_pred and self.should_surface_prediction_now(idle_pred["prediction_kind"], idle_pred["confidence"], combined_context):
@@ -65,7 +66,7 @@ class AnticipationEngine:
         if build_pred and self.should_surface_prediction_now(build_pred["prediction_kind"], build_pred["confidence"], combined_context):
             self._record_prediction(build_pred["prediction_kind"])
             return build_pred
-            
+
         # 6. Focus mode anticipation
         focus_pred = self._predict_focus_mode(combined_context, memory)
         if focus_pred and self.should_surface_prediction_now(focus_pred["prediction_kind"], focus_pred["confidence"], combined_context):
@@ -89,7 +90,7 @@ class AnticipationEngine:
     def _predict_resume_flow(self, context: dict, memory: dict) -> dict | None:
         desktop = context.get("desktop_state", {})
         active_ws = desktop.get("workspace", "")
-        
+
         recent_session = memory.get("recent_session", {})
         last_ws = recent_session.get("workspace", "")
         unfinished = recent_session.get("unfinished_work", False)
@@ -118,7 +119,7 @@ class AnticipationEngine:
         desktop = context.get("desktop_state", {})
         recent_errors = memory.get("recent_errors", [])
         active_file = context.get("active_file")
-        
+
         if recent_errors and active_file and active_file == memory.get("last_error_file"):
             return {
                 "prediction_kind": "debugging_continuation",
@@ -135,11 +136,11 @@ class AnticipationEngine:
                 ]
             }
         return None
-        
+
     def _predict_app_sequence(self, context: dict, memory: dict) -> dict | None:
         patterns = memory.get("app_patterns", [])
         current_app = context.get("desktop_state", {}).get("active_app", "")
-        
+
         for pattern in patterns:
             if pattern.get("from") == current_app and pattern.get("confidence", 0) > 0.7:
                 next_app = pattern.get("to")

@@ -148,7 +148,7 @@ class TestAwarenessEngine(unittest.TestCase):
         self.assertEqual(count, 8)
 
     def test_window_switch_old_timestamps_excluded(self):
-        from anion_awareness import AwarenessEngine, RAPID_SWITCH_WINDOW
+        from anion_awareness import RAPID_SWITCH_WINDOW, AwarenessEngine
         engine = AwarenessEngine(event_logger=None)
         now = time.time()
         engine._window_switch_timestamps = [
@@ -196,7 +196,6 @@ class TestSQLiteWAL(unittest.TestCase):
     """Verify WAL mode is enabled."""
 
     def test_wal_mode_enabled(self):
-        import sqlite3
         tmpdir = tempfile.mkdtemp()
         db_path = os.path.join(tmpdir, "test_wal.db")
         try:
@@ -625,14 +624,14 @@ class TestServiceConfig(unittest.TestCase):
 
     def test_setup_script_has_awareness(self):
         script = os.path.join(os.path.dirname(__file__), "setup_services.sh")
-        with open(script, "r") as f:
+        with open(script) as f:
             content = f.read()
         self.assertIn("anion_awareness", content)
         self.assertIn("Restart=always", content)
 
     def test_setup_script_has_resume_service(self):
         script = os.path.join(os.path.dirname(__file__), "setup_services.sh")
-        with open(script, "r") as f:
+        with open(script) as f:
             content = f.read()
         self.assertIn("anion-resume", content)
         self.assertIn("suspend", content)

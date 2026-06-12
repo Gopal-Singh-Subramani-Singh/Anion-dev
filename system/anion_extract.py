@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-import os
-import sys
-import time
-import json
 import hashlib
-import sqlite3
-import subprocess
-from pathlib import Path
+import json
 import mimetypes
+import os
+import subprocess
+import time
 
 from anion_ct import EventLogger, _iso_now
 
@@ -42,7 +39,7 @@ class ExtractionService:
                 return ""
         # Assume text for others in this basic version
         try:
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
+            with open(path, encoding="utf-8", errors="replace") as f:
                 return f.read()
         except Exception:
             return ""
@@ -51,11 +48,11 @@ class ExtractionService:
         path = os.path.realpath(os.path.expanduser(path))
         if not os.path.exists(path):
             return
-        
+
         stat = os.stat(path)
         mtime = stat.st_mtime
         size = stat.st_size
-        
+
         # Check files table
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -65,7 +62,7 @@ class ExtractionService:
         sha256 = self._get_sha256(path)
         if not sha256:
             return # Empty or unreadable
-            
+
         file_id = None
         if row:
             if row["mtime"] == mtime and row["sha256"] == sha256:
@@ -73,7 +70,7 @@ class ExtractionService:
             file_id = row["id"]
             with self.logger._lock:
                 cur = self.logger._conn.cursor()
-                cur.execute("UPDATE files SET sha256=?, mtime=?, size=?, last_indexed=? WHERE id=?", 
+                cur.execute("UPDATE files SET sha256=?, mtime=?, size=?, last_indexed=? WHERE id=?",
                             (sha256, mtime, size, _iso_now(), file_id))
                 self.logger._conn.commit()
         else:
@@ -89,14 +86,14 @@ class ExtractionService:
         text = self._extract_text(path, mime)
         if not text.strip():
             return
-            
+
         text_length = len(text)
-        
+
         # Save to cache for embedder
         cache_path = os.path.join(CACHE_DIR, f"{file_id}.txt")
         with open(cache_path, "w", encoding="utf-8") as f:
             f.write(text)
-            
+
         self.logger.log_event("system", "fs.extracted", {
             "subsystem": "extract",
             "file_id": file_id,
@@ -113,13 +110,13 @@ class ExtractionService:
             if not row:
                 return
             file_id = row["id"]
-            
+
             # Cascading cleanup
             cur.execute("DELETE FROM embeddings WHERE chunk_id IN (SELECT id FROM chunks WHERE file_id = ?)", (file_id,))
             cur.execute("DELETE FROM chunks WHERE file_id = ?", (file_id,))
             cur.execute("DELETE FROM files WHERE id = ?", (file_id,))
             self.logger._conn.commit()
-            
+
         # Clean up cache
         cache_path = os.path.join(CACHE_DIR, f"{file_id}.txt")
         if os.path.exists(cache_path):
@@ -127,7 +124,7 @@ class ExtractionService:
                 os.remove(cache_path)
             except OSError:
                 pass
-                
+
         self.logger.log_event("system", "fs.unindexed", {
             "subsystem": "extract",
             "path": path,
@@ -150,7 +147,7 @@ class ExtractionService:
                 cur = self.logger._conn.cursor()
                 cur.execute("SELECT id, event, metadata FROM events WHERE id > ? AND source = 'system' AND event IN ('fs.created', 'fs.modified', 'fs.deleted') ORDER BY id ASC LIMIT 100", (self.last_event_id,))
                 rows = cur.fetchall()
-                
+
                 cur.execute("SELECT MAX(id) FROM (SELECT id FROM events WHERE id > ? ORDER BY id ASC LIMIT 500)", (self.last_event_id,))
                 max_id_row = cur.fetchone()
                 current_max_in_history = max_id_row[0] if max_id_row and max_id_row[0] else self.last_event_id
@@ -161,7 +158,7 @@ class ExtractionService:
                     path = meta.get("path")
                     if not path:
                         continue
-                        
+
                     event_type = r["event"]
                     if event_type == "fs.deleted":
                         self.process_deletion(path)
@@ -169,7 +166,7 @@ class ExtractionService:
                         # created or modified
                         if not os.path.exists(path):
                             continue
-                        
+
                         stat = os.stat(path)
                         if stat.st_size > MAX_FILE_SIZE:
                             self.logger.log_event("system", "indexing_skipped", {
@@ -179,7 +176,7 @@ class ExtractionService:
                                 "size": stat.st_size
                             })
                             continue
-                            
+
                         self.process_event(r["id"], event_type, path)
                 except Exception as e:
                     print(f"Error processing event {r['id']}: {e}", flush=True)

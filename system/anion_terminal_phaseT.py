@@ -14,16 +14,13 @@ Usage (in anion_terminal1.py):
 
 import os
 import sys
-import time
-import threading
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from anion_super_terminal import (
-    SuperTerminal,
     IntentType,
-    looks_like_shell_command,
+    SuperTerminal,
 )
 
 # ANSI
@@ -80,12 +77,12 @@ class PhaseTMixin:
         parts = []
         if thread:
             parts.append(f"{_CYAN}{thread}{_RESET}")
-        
+
         parts.append(f"{_GREEN}{ws}{_RESET}")
-        
+
         if device != "local":
             parts.append(f"{_MAGENTA}{device}{_RESET}")
-            
+
         return " · ".join(parts) + " · " + f"{_BOLD}anion{_RESET} > "
 
     @staticmethod
@@ -106,7 +103,7 @@ class PhaseTMixin:
                 _printc(f"    [{i}] {label}", _DIM + _MAGENTA)
 
     @staticmethod
-    def try_handle_suggestion(shell, user_input: str) -> Optional[str]:
+    def try_handle_suggestion(shell, user_input: str) -> str | None:
         """Check if input is a suggestion shortcut (e.g. '1' or '2')."""
         if not getattr(shell, '_phaseT_enabled', False):
             return None
@@ -121,7 +118,7 @@ class PhaseTMixin:
         return None
 
     @staticmethod
-    def try_intent_route(shell, user_input: str) -> Optional[Dict[str, Any]]:
+    def try_intent_route(shell, user_input: str) -> dict[str, Any] | None:
         """Try to route input through intent system.
         Returns result dict if handled, None to fall through to normal shell.
         """
@@ -134,9 +131,9 @@ class PhaseTMixin:
         # Shell commands execute instantly, bypassing all heavy AI logic
         if intent == IntentType.SHELL:
             return {
-                "intent": intent, 
-                "ok": True, 
-                "execute": user_input, 
+                "intent": intent,
+                "ok": True,
+                "execute": user_input,
                 "auto_execute": True
             }
 
@@ -183,7 +180,7 @@ class PhaseTMixin:
         return base_prompt
 
     @staticmethod
-    def post_execute(shell, cmd: str, result: Dict):
+    def post_execute(shell, cmd: str, result: dict):
         """Called after command execution to update state."""
         if not getattr(shell, '_phaseT_enabled', False):
             return
@@ -297,12 +294,12 @@ def register_super_terminal_routes(bridge_state):
     """
     st = SuperTerminal()
 
-    def handle_classify(payload: Dict) -> Dict:
+    def handle_classify(payload: dict) -> dict:
         text = payload.get("text", "")
         intent, params = st.classify(text)
         return {"ok": True, "data": {"intent": intent, "params": params}}
 
-    def handle_intent(payload: Dict) -> Dict:
+    def handle_intent(payload: dict) -> dict:
         text = payload.get("text", "")
         intent, params = st.classify(text)
         if intent in (IntentType.SHELL, IntentType.GENERAL_NL):
@@ -310,15 +307,15 @@ def register_super_terminal_routes(bridge_state):
         result = st.handle(intent, params)
         return {"ok": True, "data": result}
 
-    def handle_suggestions(payload: Dict) -> Dict:
+    def handle_suggestions(payload: dict) -> dict:
         suggs = st.get_suggestions()
         return {"ok": True, "data": {"suggestions": suggs}}
 
-    def handle_context(payload: Dict) -> Dict:
+    def handle_context(payload: dict) -> dict:
         ctx = st.context.build_full_context()
         return {"ok": True, "data": ctx}
 
-    def handle_thread(payload: Dict) -> Dict:
+    def handle_thread(payload: dict) -> dict:
         thread = st.context.get_active_thread()
         return {"ok": True, "data": {"thread": thread}}
 

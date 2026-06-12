@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 from collections import deque
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -89,7 +89,7 @@ class FocusSignals:
         self.file_access_rate = file_access_rate
         self.ts = ts or time.time()
 
-    def to_dict(self) -> Dict:
+    def to_dict(self) -> dict:
         return {
             "typing_events_per_min": round(self.typing_events_per_min, 2),
             "window_switch_rate": round(self.window_switch_rate, 2),
@@ -106,7 +106,7 @@ class FocusDetector:
     Hysteresis prevents rapid oscillation between states.
     """
 
-    def __init__(self, thresholds: Optional[Dict] = None):
+    def __init__(self, thresholds: dict | None = None):
         self._thresholds = dict(THRESHOLDS)
         if thresholds:
             self._thresholds.update(thresholds)
@@ -164,7 +164,7 @@ class FocusDetector:
 
         return self._current_state
 
-    def classify_with_event(self, signals: FocusSignals) -> Optional[Dict]:
+    def classify_with_event(self, signals: FocusSignals) -> dict | None:
         """Classify and return a transition event if state changed."""
         previous = self._current_state
         new_state = self.classify(signals)
@@ -308,7 +308,7 @@ class SuppressedItem:
 
     __slots__ = ("suggestion", "priority", "queued_at", "focus_state")
 
-    def __init__(self, suggestion: Dict, priority: int, focus_state: str):
+    def __init__(self, suggestion: dict, priority: int, focus_state: str):
         self.suggestion = suggestion
         self.priority = priority
         self.queued_at = time.time()
@@ -342,9 +342,9 @@ class InterruptionController:
 
     def filter_suggestions(
         self,
-        suggestions: List[Dict],
+        suggestions: list[dict],
         focus_state: str,
-    ) -> Tuple[List[Dict], List[Dict]]:
+    ) -> tuple[list[dict], list[dict]]:
         """Filter suggestions based on current focus state.
 
         Returns (allowed, suppressed) lists.
@@ -373,7 +373,7 @@ class InterruptionController:
         self,
         previous_state: str,
         new_state: str,
-    ) -> List[Dict]:
+    ) -> list[dict]:
         """Release queued items when focus state transitions to a less restrictive state.
 
         Returns list of released suggestions (max MAX_RELEASE_PER_CYCLE).
@@ -420,7 +420,7 @@ class InterruptionController:
 
         return released
 
-    def get_queue_snapshot(self) -> List[Dict]:
+    def get_queue_snapshot(self) -> list[dict]:
         """Get a snapshot of the current suppression queue (for debugging/UI)."""
         with self._lock:
             now = time.time()
@@ -443,7 +443,7 @@ class InterruptionController:
             self._queue.clear()
         return count
 
-    def _enqueue(self, suggestion: Dict, priority: int, focus_state: str) -> None:
+    def _enqueue(self, suggestion: dict, priority: int, focus_state: str) -> None:
         """Add an item to the suppression queue."""
         with self._lock:
             self._queue.append(SuppressedItem(suggestion, priority, focus_state))
@@ -494,7 +494,7 @@ class UserModelEngine:
         pattern_key: str,
         value: Any,
         source: str = "system",
-    ) -> Optional[Dict]:
+    ) -> dict | None:
         """Learn or update a user pattern.
 
         Deterministic: same input → same stored pattern.
@@ -598,10 +598,10 @@ class UserModelEngine:
 
     def get_patterns(
         self,
-        pattern_type: Optional[str] = None,
+        pattern_type: str | None = None,
         min_confidence: float = 0.0,
         limit: int = 50,
-    ) -> List[Dict]:
+    ) -> list[dict]:
         """Retrieve stored patterns, optionally filtered."""
         limit = max(1, min(limit, 200))
         try:
@@ -627,7 +627,7 @@ class UserModelEngine:
         except Exception:
             return []
 
-    def get_pattern(self, pattern_type: str, pattern_key: str) -> Optional[Dict]:
+    def get_pattern(self, pattern_type: str, pattern_key: str) -> dict | None:
         """Get a specific pattern."""
         try:
             with self._lock:
@@ -778,7 +778,7 @@ class ProceduralAdapter:
         adjustment = ADAPTATION_CONFIDENCE_BOOST * min(1.0, conf)
         return round(adjustment, 4)
 
-    def suggest_file_groups(self, limit: int = 5) -> List[Dict]:
+    def suggest_file_groups(self, limit: int = 5) -> list[dict]:
         """Suggest file groups based on learned co-access patterns."""
         patterns = self.model.get_patterns(
             pattern_type="file_group",
@@ -796,7 +796,7 @@ class ProceduralAdapter:
             if p.get("frequency", 0) >= ADAPTATION_MIN_FREQUENCY
         ]
 
-    def suggest_next_actions(self, limit: int = 3) -> List[Dict]:
+    def suggest_next_actions(self, limit: int = 3) -> list[dict]:
         """Suggest likely next actions based on workflow patterns."""
         patterns = self.model.get_patterns(
             pattern_type="workflow",
@@ -849,7 +849,7 @@ class BehaviorEngine:
       - Fail-safe: any error → pass all suggestions through
     """
 
-    def __init__(self, logger, thresholds: Optional[Dict] = None):
+    def __init__(self, logger, thresholds: dict | None = None):
         self.logger = logger
         self.focus = FocusDetector(thresholds)
         self.interruption = InterruptionController()
@@ -859,7 +859,7 @@ class BehaviorEngine:
 
     # ── Public API ──
 
-    def detect_focus(self) -> Dict:
+    def detect_focus(self) -> dict:
         """Detect current focus state from event stream.
 
         Returns {state, signals, transition_event (if state changed)}.
@@ -894,9 +894,9 @@ class BehaviorEngine:
 
     def filter_suggestions(
         self,
-        suggestions: List[Dict],
-        focus_state: Optional[str] = None,
-    ) -> Tuple[List[Dict], List[Dict]]:
+        suggestions: list[dict],
+        focus_state: str | None = None,
+    ) -> tuple[list[dict], list[dict]]:
         """Filter suggestions based on focus state and behavior policy.
 
         Returns (visible, suppressed).
@@ -928,7 +928,7 @@ class BehaviorEngine:
         self,
         previous_state: str,
         new_state: str,
-    ) -> List[Dict]:
+    ) -> list[dict]:
         """Release queued suggestions on focus state transition.
 
         Returns released suggestions.
@@ -951,7 +951,7 @@ class BehaviorEngine:
         except Exception:
             return []
 
-    def apply_adaptation(self, suggestions: List[Dict]) -> List[Dict]:
+    def apply_adaptation(self, suggestions: list[dict]) -> list[dict]:
         """Apply procedural adaptation to suggestion scores.
 
         Safe: never modifies destructive suggestion types.
@@ -974,7 +974,7 @@ class BehaviorEngine:
         except Exception:
             return suggestions
 
-    def learn_from_event(self, event_type: str, metadata: Dict) -> None:
+    def learn_from_event(self, event_type: str, metadata: dict) -> None:
         """Learn user patterns from events (called during coordinator tick).
 
         Processes at most a bounded set of pattern types per call.
@@ -1012,7 +1012,7 @@ class BehaviorEngine:
         except Exception:
             pass
 
-    def get_behavior_state(self) -> Dict:
+    def get_behavior_state(self) -> dict:
         """Get complete behavior state (for D-Bus / UI)."""
         return {
             "focus_state": self.focus.current_state,
@@ -1022,7 +1022,7 @@ class BehaviorEngine:
             "ts": _iso_now(),
         }
 
-    def tick(self, suggestions: List[Dict]) -> Dict:
+    def tick(self, suggestions: list[dict]) -> dict:
         """Full behavior tick: detect → adapt → filter → release.
 
         Called by CoordinatorEngine.tick().

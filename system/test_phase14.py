@@ -4,7 +4,6 @@ Validates the Phase 14 design system, layout consistency, visual hierarchy,
 and interaction patterns. Tests are deterministic and do not require a running UI.
 """
 
-import os
 import re
 import unittest
 from pathlib import Path

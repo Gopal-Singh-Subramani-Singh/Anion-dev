@@ -13,15 +13,14 @@ Tests for the Model Hub backend (model_hub.py):
 import json
 import os
 import sys
-import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from model_hub import (
-    ModelHub,
-    ROLE_DEFINITIONS,
     REGISTRY_PATH,
+    ROLE_DEFINITIONS,
+    ModelHub,
     classify_model_for_hardware,
     get_system_hardware,
 )
@@ -34,13 +33,13 @@ class TestRegistry(unittest.TestCase):
         self.assertTrue(os.path.exists(REGISTRY_PATH), "models_registry.json must exist")
 
     def test_registry_loads_valid_json(self):
-        with open(REGISTRY_PATH, "r") as f:
+        with open(REGISTRY_PATH) as f:
             data = json.load(f)
         self.assertIsInstance(data, list)
         self.assertGreater(len(data), 0, "Registry should have at least one model")
 
     def test_registry_entry_schema(self):
-        with open(REGISTRY_PATH, "r") as f:
+        with open(REGISTRY_PATH) as f:
             data = json.load(f)
         required_fields = [
             "id", "display_name", "family", "purpose_tags",
@@ -52,13 +51,13 @@ class TestRegistry(unittest.TestCase):
                 self.assertIn(field, entry, f"Entry {entry.get('id','?')} missing field: {field}")
 
     def test_registry_has_embedding_model(self):
-        with open(REGISTRY_PATH, "r") as f:
+        with open(REGISTRY_PATH) as f:
             data = json.load(f)
         has_embed = any("embeddings" in e.get("purpose_tags", []) for e in data)
         self.assertTrue(has_embed, "Registry must have at least one embedding model")
 
     def test_registry_has_coding_model(self):
-        with open(REGISTRY_PATH, "r") as f:
+        with open(REGISTRY_PATH) as f:
             data = json.load(f)
         has_code = any("code" in e.get("purpose_tags", []) for e in data)
         self.assertTrue(has_code, "Registry must have at least one coding model")

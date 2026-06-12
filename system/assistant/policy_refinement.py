@@ -21,8 +21,8 @@ RULE: System must become smarter over time without manual tuning.
 
 import logging
 import time
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any
 
 logger = logging.getLogger("anion-policy-refinement")
 
@@ -37,7 +37,7 @@ class RefinementAction:
     new_value: float = 0.0
     timestamp: float = 0.0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "action_type": self.action_type,
             "target": self.target,
@@ -71,16 +71,16 @@ class PolicyRefinementEngine:
     """
 
     def __init__(self):
-        self._actions: List[RefinementAction] = []
+        self._actions: list[RefinementAction] = []
         self._last_refinement_time: float = 0.0
-        self._suppressed_types: Dict[str, float] = {}  # type → suppression factor
-        self._boosted_types: Dict[str, float] = {}      # type → boost factor
+        self._suppressed_types: dict[str, float] = {}  # type → suppression factor
+        self._boosted_types: dict[str, float] = {}      # type → boost factor
         self._global_aggression: float = 1.0             # 1.0 = normal
         self._suggestion_threshold: float = 0.6          # minimum score to show
         self._nudge_threshold: float = 0.7
 
     @property
-    def actions_log(self) -> List[Dict]:
+    def actions_log(self) -> list[dict]:
         return [a.to_dict() for a in self._actions[-20:]]
 
     @property
@@ -97,9 +97,9 @@ class PolicyRefinementEngine:
 
     def refine(
         self,
-        validation_metrics: Dict[str, Any],
-        feedback_stats: Optional[Dict[str, Any]] = None,
-    ) -> List[RefinementAction]:
+        validation_metrics: dict[str, Any],
+        feedback_stats: dict[str, Any] | None = None,
+    ) -> list[RefinementAction]:
         """Run a refinement cycle based on current metrics.
 
         Args:
@@ -171,7 +171,7 @@ class PolicyRefinementEngine:
         boosted = self._boosted_types.get(content_type, 1.0)
         return suppressed * boosted * self._global_aggression
 
-    def get_state(self) -> Dict[str, Any]:
+    def get_state(self) -> dict[str, Any]:
         """Get current refinement state for inspection."""
         return {
             "global_aggression": self._global_aggression,
@@ -185,7 +185,7 @@ class PolicyRefinementEngine:
 
     # ── Internal refinement actions ──
 
-    def _increase_suggestion_threshold(self, rate: float) -> Optional[RefinementAction]:
+    def _increase_suggestion_threshold(self, rate: float) -> RefinementAction | None:
         old = self._suggestion_threshold
         new = min(MAX_THRESHOLD, old + 0.05)
         if new == old:
@@ -197,7 +197,7 @@ class PolicyRefinementEngine:
             reason=f"acceptance_rate={rate:.2f} < {SUPPRESS_ACCEPTANCE_THRESHOLD}",
             old_value=old, new_value=new, timestamp=time.time())
 
-    def _decrease_suggestion_threshold(self, rate: float) -> Optional[RefinementAction]:
+    def _decrease_suggestion_threshold(self, rate: float) -> RefinementAction | None:
         old = self._suggestion_threshold
         new = max(MIN_THRESHOLD, old - 0.03)
         if new == old:
@@ -209,7 +209,7 @@ class PolicyRefinementEngine:
             reason=f"acceptance_rate={rate:.2f} > {BOOST_ACCEPTANCE_THRESHOLD}",
             old_value=old, new_value=new, timestamp=time.time())
 
-    def _increase_nudge_threshold(self, rate: float) -> Optional[RefinementAction]:
+    def _increase_nudge_threshold(self, rate: float) -> RefinementAction | None:
         old = self._nudge_threshold
         new = min(MAX_THRESHOLD, old + 0.05)
         if new == old:
@@ -221,7 +221,7 @@ class PolicyRefinementEngine:
             reason=f"effectiveness={rate:.2f} < {SUPPRESS_ACCEPTANCE_THRESHOLD}",
             old_value=old, new_value=new, timestamp=time.time())
 
-    def _reduce_global_aggression(self, breaks: int) -> Optional[RefinementAction]:
+    def _reduce_global_aggression(self, breaks: int) -> RefinementAction | None:
         old = self._global_aggression
         new = max(0.5, old * AGGRESSION_REDUCE_FACTOR)
         if abs(new - old) < 0.01:
@@ -233,7 +233,7 @@ class PolicyRefinementEngine:
             reason=f"trust_breaks={breaks} >= {TRUST_BREAK_ALARM_THRESHOLD}",
             old_value=old, new_value=new, timestamp=time.time())
 
-    def _refine_per_type(self, feedback_stats: Dict) -> List[RefinementAction]:
+    def _refine_per_type(self, feedback_stats: dict) -> list[RefinementAction]:
         actions = []
         type_stats = feedback_stats.get("type_stats", {})
 

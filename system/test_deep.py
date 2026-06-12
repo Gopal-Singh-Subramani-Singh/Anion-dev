@@ -5,6 +5,7 @@ start = time.time()
 
 # 1. show_suggestions -> generate() -> build_full_context()
 from anion_super_terminal import SuperTerminal
+
 st = SuperTerminal()
 t1 = time.time()
 suggs = st.get_suggestions()

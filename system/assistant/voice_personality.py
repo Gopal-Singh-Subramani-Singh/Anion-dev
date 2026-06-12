@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 
 class EmotionalTone(Enum):
@@ -58,13 +58,13 @@ class VoiceConfig:
     pitch: float = 1.0          # pitch adjustment
     energy: float = 0.7         # 0.0 = whisper, 1.0 = full
     pause_factor: float = 1.0   # multiplier for pause lengths
-    emphasis_words: List[str] = None
+    emphasis_words: list[str] = None
 
     def __post_init__(self):
         if self.emphasis_words is None:
             self.emphasis_words = []
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "speed": self.speed,
             "pitch": self.pitch,
@@ -123,7 +123,7 @@ class VoiceDynamics:
         "thread", "goal", "blocker",
     }
 
-    def apply_emotion(self, text: str, context: Dict[str, Any]) -> Tuple[str, VoiceConfig]:
+    def apply_emotion(self, text: str, context: dict[str, Any]) -> tuple[str, VoiceConfig]:
         """
         Apply emotional modulation to text based on context.
         
@@ -163,7 +163,7 @@ class VoiceDynamics:
 
         return result
 
-    def adjust_pacing(self, text: str, intent_type: str) -> Tuple[str, float]:
+    def adjust_pacing(self, text: str, intent_type: str) -> tuple[str, float]:
         """
         Adjust pacing based on the type of content being spoken.
         
@@ -186,7 +186,7 @@ class VoiceDynamics:
 
         return text, speed
 
-    def detect_emphasis_words(self, text: str, context: Dict[str, Any]) -> List[str]:
+    def detect_emphasis_words(self, text: str, context: dict[str, Any]) -> list[str]:
         """Detect words that should receive vocal emphasis."""
         words = text.lower().split()
         emphasis = []
@@ -203,7 +203,7 @@ class VoiceDynamics:
 
         return emphasis[:5]  # Max 5 emphasis points
 
-    def format_for_speech(self, text: str, context: Dict[str, Any]) -> Dict[str, Any]:
+    def format_for_speech(self, text: str, context: dict[str, Any]) -> dict[str, Any]:
         """
         Full voice processing pipeline.
         

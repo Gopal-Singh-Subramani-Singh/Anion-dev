@@ -24,7 +24,7 @@ import threading
 import time
 import unicodedata
 from collections import Counter, OrderedDict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Constants
@@ -115,7 +115,7 @@ def is_sensitive_path(path: str) -> bool:
     return False
 
 
-def deterministic_fallback_embed(text: str) -> List[float]:
+def deterministic_fallback_embed(text: str) -> list[float]:
     """Produce a deterministic 64-dim vector from text using word-frequency hashing.
 
     Same input always produces the same output. No external dependencies.
@@ -133,7 +133,7 @@ def deterministic_fallback_embed(text: str) -> List[float]:
 
     for word, count in word_counts.items():
         # Hash each word to a bucket
-        h = int(hashlib.md5(word.encode("utf-8")).hexdigest(), 16)
+        h = int(hashlib.md5(word.encode("utf-8"), usedforsecurity=False).hexdigest(), 16)
         for dim in range(FALLBACK_VECTOR_DIM):
             # Use different bits of the hash for each dimension
             bit = (h >> dim) & 1
@@ -193,7 +193,7 @@ class SemanticMemory:
             self._conn.commit()
 
     def embed(self, text: str, source_type: str = "event",
-              source_id: str = "") -> Optional[Dict[str, Any]]:
+              source_id: str = "") -> dict[str, Any] | None:
         """Embed text and store with dedup. Returns embedding record or None."""
         # Sanitize
         clean = sanitize_text(text)
@@ -283,7 +283,7 @@ class SemanticMemory:
         return self._get_embedding(embed_id)
 
     def update_source(self, source_type: str, source_id: str,
-                      new_text: str) -> Optional[Dict[str, Any]]:
+                      new_text: str) -> dict[str, Any] | None:
         """Update embedding when source content changes.
 
         Removes old embedding for this source, creates new one.
@@ -323,7 +323,7 @@ class SemanticMemory:
             self._conn.commit()
         return removed
 
-    def get_all_vectors(self) -> List[Dict[str, Any]]:
+    def get_all_vectors(self) -> list[dict[str, Any]]:
         """Get all stored embeddings for retrieval."""
         with self._lock:
             cur = self._conn.cursor()
@@ -342,7 +342,7 @@ class SemanticMemory:
             cur.execute("SELECT COUNT(*) FROM semantic_embeddings")
             return cur.fetchone()[0]
 
-    def _generate_vector(self, text: str) -> Optional[List[float]]:
+    def _generate_vector(self, text: str) -> list[float] | None:
         """Generate embedding vector. Falls back to deterministic hash if Ollama unavailable.
 
         Phase 4: Routes through centralized OllamaGateway first.
@@ -370,14 +370,14 @@ class SemanticMemory:
         # Deterministic fallback (always works, always deterministic)
         return deterministic_fallback_embed(text)
 
-    def _get_embedding(self, embed_id: int) -> Optional[Dict[str, Any]]:
+    def _get_embedding(self, embed_id: int) -> dict[str, Any] | None:
         with self._lock:
             cur = self._conn.cursor()
             cur.execute("SELECT * FROM semantic_embeddings WHERE id=?", (embed_id,))
             row = cur.fetchone()
         return dict(row) if row else None
 
-    def _emit(self, event: str, meta: Dict[str, Any]):
+    def _emit(self, event: str, meta: dict[str, Any]):
         if self.event_logger:
             try:
                 self.event_logger.log_event("system", event, meta)
@@ -435,7 +435,7 @@ class ProceduralMemory:
             """)
             self._conn.commit()
 
-    def detect_patterns(self) -> List[Dict[str, Any]]:
+    def detect_patterns(self) -> list[dict[str, Any]]:
         """Scan event history and detect recurring patterns.
 
         Returns list of newly created/updated patterns.
@@ -447,7 +447,7 @@ class ProceduralMemory:
         detected.extend(self._detect_workspace_switches())
         return detected
 
-    def _detect_file_groups(self) -> List[Dict[str, Any]]:
+    def _detect_file_groups(self) -> list[dict[str, Any]]:
         """Detect files frequently opened together."""
         results = []
         with self._lock:
@@ -490,7 +490,7 @@ class ProceduralMemory:
 
         return results
 
-    def _detect_app_sequences(self) -> List[Dict[str, Any]]:
+    def _detect_app_sequences(self) -> list[dict[str, Any]]:
         """Detect recurring app launch sequences."""
         results = []
         try:
@@ -542,7 +542,7 @@ class ProceduralMemory:
 
         return results
 
-    def _detect_workspace_switches(self) -> List[Dict[str, Any]]:
+    def _detect_workspace_switches(self) -> list[dict[str, Any]]:
         """Detect workspace switching patterns."""
         results = []
         try:
@@ -582,7 +582,7 @@ class ProceduralMemory:
 
     def _upsert_pattern(self, pattern_type: str, pattern_hash: str,
                         frequency: int, confidence: float,
-                        data: Dict) -> Optional[Dict[str, Any]]:
+                        data: dict) -> dict[str, Any] | None:
         """Insert or update a pattern. Returns the pattern record."""
         now = time.time()
         with self._lock:
@@ -655,7 +655,7 @@ class ProceduralMemory:
             self._conn.commit()
         return affected
 
-    def get_active_patterns(self, pattern_type: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_active_patterns(self, pattern_type: str | None = None) -> list[dict[str, Any]]:
         """Get all active patterns, optionally filtered by type."""
         with self._lock:
             cur = self._conn.cursor()
@@ -673,14 +673,14 @@ class ProceduralMemory:
                 """)
             return [dict(r) for r in cur.fetchall()]
 
-    def _get_pattern(self, pat_id: int) -> Optional[Dict[str, Any]]:
+    def _get_pattern(self, pat_id: int) -> dict[str, Any] | None:
         with self._lock:
             cur = self._conn.cursor()
             cur.execute("SELECT * FROM procedural_patterns WHERE id=?", (pat_id,))
             row = cur.fetchone()
         return dict(row) if row else None
 
-    def _emit(self, event: str, meta: Dict[str, Any]):
+    def _emit(self, event: str, meta: dict[str, Any]):
         if self.event_logger:
             try:
                 self.event_logger.log_event("system", event, meta)
@@ -759,7 +759,7 @@ class WorkingMemory:
         self._emit("memory.working_updated", {"key": key})
         return True
 
-    def get(self, key: str) -> Optional[Any]:
+    def get(self, key: str) -> Any | None:
         """Get an entry by key. Returns None if expired or not found."""
         if not key:
             return None
@@ -796,7 +796,7 @@ class WorkingMemory:
         except Exception:
             return row[0]
 
-    def get_all(self) -> List[Dict[str, Any]]:
+    def get_all(self) -> list[dict[str, Any]]:
         """Get all non-expired entries."""
         self.cleanup()
         with self._lock:
@@ -884,7 +884,7 @@ class WorkingMemory:
                 """, (excess,))
                 self._conn.commit()
 
-    def _emit(self, event: str, meta: Dict[str, Any]):
+    def _emit(self, event: str, meta: dict[str, Any]):
         if self.event_logger:
             try:
                 self.event_logger.log_event("system", event, meta)
@@ -896,7 +896,7 @@ class WorkingMemory:
 # PART 4: Retrieval Engine
 # ═══════════════════════════════════════════════════════════════════════════
 
-def _cosine_sim(a: List[float], b: List[float]) -> float:
+def _cosine_sim(a: list[float], b: list[float]) -> float:
     """Cosine similarity between two vectors."""
     if not a or not b or len(a) != len(b):
         return 0.0
@@ -925,7 +925,7 @@ class RetrievalEngine:
         self.event_logger = event_logger
 
     def retrieve(self, query_text: str, k: int = RETRIEVAL_DEFAULT_K,
-                 source_type_filter: Optional[str] = None) -> List[Dict[str, Any]]:
+                 source_type_filter: str | None = None) -> list[dict[str, Any]]:
         """Retrieve top-K relevant memory items for the given query.
 
         Returns list of scored results, never raises.
@@ -949,7 +949,7 @@ class RetrievalEngine:
         return results
 
     def _retrieve_inner(self, query_text: str, k: int,
-                        source_type_filter: Optional[str]) -> List[Dict[str, Any]]:
+                        source_type_filter: str | None) -> list[dict[str, Any]]:
         if not query_text or not query_text.strip():
             return []
 
@@ -968,7 +968,7 @@ class RetrievalEngine:
         # Get active patterns for pattern scoring
         active_patterns = self.procedural.get_active_patterns()
         pattern_sources = set()
-        pattern_confidence_map: Dict[str, float] = {}
+        pattern_confidence_map: dict[str, float] = {}
         for p in active_patterns:
             try:
                 data = json.loads(p.get("data_json", "{}"))
@@ -1034,7 +1034,7 @@ class RetrievalEngine:
 
         return scored_results[:k]
 
-    def _emit(self, event: str, meta: Dict[str, Any]):
+    def _emit(self, event: str, meta: dict[str, Any]):
         if self.event_logger:
             try:
                 self.event_logger.log_event("system", event, meta)
@@ -1061,7 +1061,7 @@ class MemoryCache:
         self.ttl_seconds = ttl_seconds
         self.event_logger = event_logger
 
-    def get(self, query: str) -> Optional[List[Dict]]:
+    def get(self, query: str) -> list[dict] | None:
         """Get cached results for a query. Returns None on miss."""
         key = self._key(query)
         with self._lock:
@@ -1081,7 +1081,7 @@ class MemoryCache:
             self._emit("memory.cache_hit", {"query": query[:100]})
             return entry["results"]
 
-    def put(self, query: str, results: List[Dict]):
+    def put(self, query: str, results: list[dict]):
         """Cache results for a query."""
         key = self._key(query)
         with self._lock:
@@ -1107,7 +1107,7 @@ class MemoryCache:
     def _key(self, query: str) -> str:
         return hashlib.sha256(query.encode("utf-8", errors="replace")).hexdigest()[:32]
 
-    def _emit(self, event: str, meta: Dict[str, Any]):
+    def _emit(self, event: str, meta: dict[str, Any]):
         if self.event_logger:
             try:
                 self.event_logger.log_event("system", event, meta)
@@ -1143,10 +1143,10 @@ class HardenedMemorySystem:
 
         # Background processing
         self._bg_lock = threading.Lock()
-        self._pending_embeds: List[Tuple[str, str, str]] = []  # (text, source_type, source_id)
+        self._pending_embeds: list[tuple[str, str, str]] = []  # (text, source_type, source_id)
 
     def ingest(self, text: str, source_type: str = "event",
-               source_id: str = "") -> Optional[Dict[str, Any]]:
+               source_id: str = "") -> dict[str, Any] | None:
         """Ingest text into semantic memory. Thread-safe."""
         result = self.semantic.embed(text, source_type, source_id)
         if result:
@@ -1160,7 +1160,7 @@ class HardenedMemorySystem:
             }, ttl_seconds=600)
         return result
 
-    def ingest_batch(self, items: List[Tuple[str, str, str]]) -> int:
+    def ingest_batch(self, items: list[tuple[str, str, str]]) -> int:
         """Batch ingest with rate limiting. Returns count of successful embeds."""
         count = 0
         batch = items[:MAX_BATCH_SIZE]  # Cap batch size
@@ -1174,7 +1174,7 @@ class HardenedMemorySystem:
         return count
 
     def query(self, query_text: str, k: int = RETRIEVAL_DEFAULT_K,
-              use_cache: bool = True) -> List[Dict[str, Any]]:
+              use_cache: bool = True) -> list[dict[str, Any]]:
         """Query memory with hybrid retrieval. Returns scored results."""
         # Check cache
         if use_cache:
@@ -1191,7 +1191,7 @@ class HardenedMemorySystem:
 
         return results
 
-    def detect_patterns(self) -> List[Dict[str, Any]]:
+    def detect_patterns(self) -> list[dict[str, Any]]:
         """Run pattern detection. Thread-safe."""
         patterns = self.procedural.detect_patterns()
         if patterns:
@@ -1202,14 +1202,14 @@ class HardenedMemorySystem:
         """Apply decay to procedural patterns."""
         return self.procedural.apply_decay()
 
-    def cleanup(self) -> Dict[str, int]:
+    def cleanup(self) -> dict[str, int]:
         """Run all cleanup operations."""
         return {
             "working_expired": self.working.cleanup(),
             "patterns_decayed": self.procedural.apply_decay(),
         }
 
-    def get_stats(self) -> Dict[str, Any]:
+    def get_stats(self) -> dict[str, Any]:
         """Get system-wide statistics."""
         return {
             "semantic_count": self.semantic.count(),

@@ -6,8 +6,9 @@ End-to-end tests for the full companion pipeline including model routing,
 privacy gating, voice system, and suggestion generation.
 """
 
-import sys
 import os
+import sys
+
 sys.path.insert(0, os.path.dirname(__file__))
 
 import pytest

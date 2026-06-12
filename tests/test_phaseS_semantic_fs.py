@@ -12,26 +12,28 @@ Tests:
   7. HTTP bridge — endpoint availability
 """
 
-import json
 import os
 import sqlite3
 import sys
-import tempfile
 import threading
 import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'system'))
 
-from semantic_ranker import (
-    SemanticRanker, recency_score, keyword_score,
-    repeated_access_score, thread_centrality_score,
-    workspace_fit_score, file_importance_score,
-)
-from semantic_threads import SemanticThreadEngine, _slugify, _generate_thread_id
-from semantic_time_views import TemporalViewEngine
 from semantic_activation import SemanticActivationLayer
+from semantic_ranker import (
+    SemanticRanker,
+    file_importance_score,
+    keyword_score,
+    recency_score,
+    repeated_access_score,
+    thread_centrality_score,
+    workspace_fit_score,
+)
 from semantic_thread_ux import SemanticThreadUX
+from semantic_threads import SemanticThreadEngine, _generate_thread_id, _slugify
+from semantic_time_views import TemporalViewEngine
 
 
 class TestSemanticRanker(unittest.TestCase):
@@ -405,16 +407,16 @@ class TestFUSESafety(unittest.TestCase):
         from anion_fuse import AnionSemanticFS
         fs = AnionSemanticFS("/tmp/test_mount")
         # getattr should raise on traversal
-        import errno as e
         from fuse import FuseOSError
         with self.assertRaises(FuseOSError):
             fs.getattr("/../../../etc/passwd")
 
     def test_write_operations_blocked(self):
         """All write ops must return EROFS."""
+        import errno as e
+
         from anion_fuse import AnionSemanticFS
         from fuse import FuseOSError
-        import errno as e
         fs = AnionSemanticFS("/tmp/test_mount")
         write_ops = [
             lambda: fs.chmod("/test", 0o777),

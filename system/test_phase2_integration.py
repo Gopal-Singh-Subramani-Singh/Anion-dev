@@ -4,20 +4,19 @@ i am gopal, naam toh suna hoga
 Phase 2.2 Integration Tests — D-Bus Service, Routing, Process Tagging
 """
 
-import os
-import sys
 import json
-import time
+import os
 import shutil
+import sys
 import tempfile
-import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from anion_exec import ExecutionEngine
 from anion_intent import AnionIntentService
+
 
 class MockBus:
     """Mock D-Bus for testing intent service."""
@@ -37,7 +36,7 @@ class IntentServiceIntegrationTest(unittest.TestCase):
         self.tmpdir = tempfile.mkdtemp()
         self.db_path = os.path.join(self.tmpdir, "anion_intents.db")
         os.environ["ANION_MODEL"] = "test-model"
-        
+
         # Patch db path to point to temp file
         import anion_intent
         self.original_db_path = anion_intent.DB_PATH
@@ -45,7 +44,7 @@ class IntentServiceIntegrationTest(unittest.TestCase):
 
         self.bus = MockBus()
         self.service = AnionIntentService(self.bus)
-        
+
         # Capture events
         self.captured_events = []
         mock_logger = MagicMock()
@@ -126,7 +125,7 @@ class IntentServiceIntegrationTest(unittest.TestCase):
         # Check intent events
         started_events = [e for e in self.captured_events if e["event"] == "intent.execution_started"]
         self.assertEqual(len(started_events), 1)
-        
+
         finished_events = [e for e in self.captured_events if e["event"] == "intent.execution_finished"]
         self.assertEqual(len(finished_events), 1)
         self.assertEqual(finished_events[0]["meta"]["plan_id"], plan_id)
@@ -148,10 +147,10 @@ class IntentServiceIntegrationTest(unittest.TestCase):
         """RollbackAction DBus method should revert action."""
         action_id = "act-rollback-1"
         test_dir = os.path.join(self.tmpdir, "rb_test")
-        
+
         self.service.executor.rollback_manager.capture_pre_state(action_id, "fs.create_dir", {"path": test_dir})
         os.makedirs(test_dir, exist_ok=True)
-        
+
         res_json = self.service.RollbackAction(action_id)
         res = json.loads(res_json)
 
@@ -162,7 +161,7 @@ class IntentServiceIntegrationTest(unittest.TestCase):
         """GetProcessContext DBus method should return mapped PID."""
         plan_id = "test-plan"
         action_id = "test-action"
-        
+
         # Tag a dummy PID
         self.service.executor.process_tagger.tag(999999, plan_id, action_id)
 
@@ -176,10 +175,10 @@ class IntentServiceIntegrationTest(unittest.TestCase):
         """Invalid Action ID in API calls should return handled errors."""
         explain_res = json.loads(self.service.ExplainAction("unknown"))
         self.assertTrue(explain_res["incomplete"])
-        
+
         rollback_res = json.loads(self.service.RollbackAction("unknown"))
         self.assertFalse(rollback_res["ok"])
-        
+
         process_res = json.loads(self.service.GetProcessContext(-1))
         self.assertFalse(process_res["found"])
 

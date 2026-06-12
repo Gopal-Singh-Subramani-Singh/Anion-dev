@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-import os
-import sys
-import time
 import json
-import sqlite3
+import os
+import time
 
-from anion_ct import EventLogger, Embedder
+from anion_ct import Embedder, EventLogger
 
 CACHE_DIR = os.path.expanduser("~/.anion/extract_cache")
 CHUNK_SIZE = 500
@@ -31,12 +29,12 @@ class EmbedService:
         if not os.path.exists(cache_path):
             print(f"[anion-embed] Cache miss for {file_id}.txt")
             return
-            
-        with open(cache_path, "r", encoding="utf-8") as f:
+
+        with open(cache_path, encoding="utf-8") as f:
             text = f.read()
 
         chunks = self.chunk_text(text)
-        
+
         # Clean up old chunks
         with self.logger._lock:
             cur = self.logger._conn.cursor()
@@ -59,7 +57,7 @@ class EmbedService:
                             (chunk_id, v_str))
                 self.logger._conn.commit()
             chunk_count += 1
-            
+
         # Clean up cache text if we don't want it permanently
         # os.remove(cache_path)
 
@@ -87,7 +85,7 @@ class EmbedService:
                 # Find both target events AND the max ID in this range to advance pointer
                 cur.execute("SELECT id, event, metadata FROM events WHERE id > ? AND source = 'system' AND event = 'fs.extracted' ORDER BY id ASC LIMIT 100", (self.last_event_id,))
                 rows = cur.fetchall()
-                
+
                 # Also get the max ID in the next 500 events to jump the pointer if no extracted events found
                 cur.execute("SELECT MAX(id) FROM (SELECT id FROM events WHERE id > ? ORDER BY id ASC LIMIT 500)", (self.last_event_id,))
                 max_id_row = cur.fetchone()

@@ -21,10 +21,10 @@ HARD RULE: Every session must produce these metrics.
 import json
 import logging
 import os
-import time
 import threading
+import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-session-metrics")
 
@@ -62,10 +62,10 @@ class SessionSnapshot:
     trust_score: float = 1.0  # starts at 1.0, degrades on bad events
 
     # Performance signals
-    suggestion_latencies_ms: List[float] = field(default_factory=list)
+    suggestion_latencies_ms: list[float] = field(default_factory=list)
     avg_suggestion_latency_ms: float = 0.0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "session_id": self.session_id,
             "session_start": self.session_start,
@@ -117,18 +117,18 @@ class SessionMetrics:
         snapshot = metrics.get_snapshot()
     """
 
-    def __init__(self, persist_dir: Optional[str] = None):
+    def __init__(self, persist_dir: str | None = None):
         self._lock = threading.Lock()
         self._persist_dir = os.path.expanduser(persist_dir) if persist_dir else None
         self._current = SessionSnapshot()
         self._session_active = False
 
         # Tracking state for pending suggestions/nudges
-        self._pending_suggestions: Dict[str, float] = {}  # label → shown_time
-        self._pending_nudges: Dict[str, float] = {}  # nudge_type → shown_time
+        self._pending_suggestions: dict[str, float] = {}  # label → shown_time
+        self._pending_nudges: dict[str, float] = {}  # nudge_type → shown_time
 
         # Historical snapshots (last N sessions)
-        self._history: List[SessionSnapshot] = []
+        self._history: list[SessionSnapshot] = []
         self._max_history = 50
 
         if self._persist_dir:
@@ -289,19 +289,19 @@ class SessionMetrics:
             if self._session_active:
                 self._close_session()
 
-    def get_snapshot(self) -> Dict[str, Any]:
+    def get_snapshot(self) -> dict[str, Any]:
         """Get current session metrics snapshot."""
         with self._lock:
             if self._current.session_start > 0:
                 self._current.session_duration_sec = time.time() - self._current.session_start
             return self._current.to_dict()
 
-    def get_history(self, limit: int = 10) -> List[Dict[str, Any]]:
+    def get_history(self, limit: int = 10) -> list[dict[str, Any]]:
         """Get historical session metrics."""
         with self._lock:
             return [s.to_dict() for s in self._history[-limit:]]
 
-    def get_aggregate_health(self) -> Dict[str, Any]:
+    def get_aggregate_health(self) -> dict[str, Any]:
         """Get aggregate health metrics across recent sessions.
 
         This is the "Would I click this suggestion right now?" metric.
@@ -368,7 +368,7 @@ class SessionMetrics:
 
     # ── Persona-Specific Risk Assessment ──────────────────────────────────────
 
-    def get_persona_risks(self) -> Dict[str, Any]:
+    def get_persona_risks(self) -> dict[str, Any]:
         """Assess risk for each of the 5 user personas.
 
         Returns per-persona retention risk based on current metrics.

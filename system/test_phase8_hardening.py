@@ -12,30 +12,36 @@ Tests covering:
 Target: 150+ assertions, 0 failures
 """
 
-import json
 import os
-import sqlite3
 import sys
-import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from anion_ct import EventLogger
-from anion_recovery import RecoveryEngine, VALID_SCOPES, MAX_CHECKPOINTS_PER_SCOPE
-from anion_resource_monitor import (
-    ResourceMonitor, LOAD_NOMINAL, LOAD_ELEVATED, LOAD_CRITICAL,
-    PRIORITY_LOW, PRIORITY_MEDIUM, PRIORITY_HIGH, PRIORITY_CRITICAL,
-)
 from anion_circuit_breaker import (
-    CircuitBreaker, CircuitOpenError, ComponentGuard, SystemHealthRegistry,
-    STATE_CLOSED, STATE_OPEN, STATE_HALF_OPEN,
+    STATE_CLOSED,
+    STATE_HALF_OPEN,
+    STATE_OPEN,
+    CircuitBreaker,
+    CircuitOpenError,
+    ComponentGuard,
+    SystemHealthRegistry,
 )
+from anion_ct import EventLogger
 from anion_perf import PerfTracer, RingBuffer, _percentile, reset_global_tracer
-
+from anion_recovery import MAX_CHECKPOINTS_PER_SCOPE, VALID_SCOPES, RecoveryEngine
+from anion_resource_monitor import (
+    LOAD_CRITICAL,
+    LOAD_ELEVATED,
+    LOAD_NOMINAL,
+    PRIORITY_CRITICAL,
+    PRIORITY_HIGH,
+    PRIORITY_LOW,
+    PRIORITY_MEDIUM,
+    ResourceMonitor,
+)
 
 # ══════════════════════════════════════════════════════════════════════════
 # Test Helpers

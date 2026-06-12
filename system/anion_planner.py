@@ -24,8 +24,7 @@ import dataclasses
 import json
 import re
 import sys
-import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # PlanStep
@@ -44,12 +43,12 @@ class PlanStep:
     result:           str = ""       # filled in after execution
 
 
-def plan_to_dict(steps: List[PlanStep]) -> List[Dict[str, Any]]:
+def plan_to_dict(steps: list[PlanStep]) -> list[dict[str, Any]]:
     """Serialize plan steps to JSON-safe dicts for DB storage / RPC transport."""
     return [dataclasses.asdict(s) for s in steps]
 
 
-def dict_to_step(d: Dict[str, Any]) -> PlanStep:
+def dict_to_step(d: dict[str, Any]) -> PlanStep:
     """Deserialise a DB/RPC dict back to a PlanStep."""
     return PlanStep(**{k: d[k] for k in dataclasses.fields(PlanStep) if k in d})
 
@@ -373,7 +372,7 @@ def _is_compound_goal(text: str) -> bool:
     return bool(_COMPOUND_KEYWORDS.search(text)) or text.count(",") >= 2
 
 
-def _ollama_decompose(goal_text: str, context: str, model: str) -> Optional[List[Dict]]:
+def _ollama_decompose(goal_text: str, context: str, model: str) -> list[dict] | None:
     """
     Call Ollama to decompose the goal into steps.
     Returns a list of step dicts or None if Ollama is unavailable / returns bad JSON.
@@ -417,7 +416,7 @@ def decompose_goal(
     goal_text: str,
     context: str = "",
     model: str = "llama3.2:3b",
-) -> List[PlanStep]:
+) -> list[PlanStep]:
     """
     Decompose a free-form goal into an ordered list of PlanSteps.
 

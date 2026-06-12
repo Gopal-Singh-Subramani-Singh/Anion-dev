@@ -12,7 +12,6 @@ Stores all data as memory_items via assistant/retrieval.py.
 No separate memory system — extends existing infrastructure.
 """
 
-import hashlib
 import json
 import logging
 import os
@@ -20,7 +19,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -44,8 +43,8 @@ MEMORY_LIST_DEFAULT_LIMIT = 50
 # ═══════════════════════════════════════════════════════════════════════════
 
 def generate_session_summary_deterministic(
-    events: List[Dict],
-    context: Dict[str, Any],
+    events: list[dict],
+    context: dict[str, Any],
 ) -> str:
     """Generate a deterministic session summary from events and context.
 
@@ -62,8 +61,8 @@ def generate_session_summary_deterministic(
     # Extract signals from events
     files_touched: Counter = Counter()
     apps_used: Counter = Counter()
-    intents: List[str] = []
-    errors: List[str] = []
+    intents: list[str] = []
+    errors: list[str] = []
     workspaces: Counter = Counter()
 
     for ev in events[:SUMMARY_MAX_EVENTS]:
@@ -197,7 +196,7 @@ def validate_summary(text: str) -> bool:
     return True
 
 
-def fallback_summary(events: List[Dict], context: Dict[str, Any]) -> str:
+def fallback_summary(events: list[dict], context: dict[str, Any]) -> str:
     """Phase R: Generate a minimal fallback summary from raw event signals.
 
     Used when LLM output fails validation. Extracts files and apps directly.
@@ -252,10 +251,10 @@ def fallback_summary(events: List[Dict], context: Dict[str, Any]) -> str:
 
 
 def generate_session_summary_llm(
-    events: List[Dict],
-    context: Dict[str, Any],
+    events: list[dict],
+    context: dict[str, Any],
     gateway=None,
-) -> Optional[str]:
+) -> str | None:
     """Generate a session summary using the LLM. Returns None on failure."""
     if not gateway:
         return None
@@ -325,8 +324,8 @@ def generate_session_summary_llm(
 
 
 def generate_session_summary(
-    events: List[Dict],
-    context: Dict[str, Any],
+    events: list[dict],
+    context: dict[str, Any],
     gateway=None,
 ) -> str:
     """Generate session summary with Phase R validation pipeline.
@@ -368,7 +367,7 @@ class BehavioralPatternEngine:
     def __init__(self, event_logger=None):
         self._logger = event_logger
 
-    def get_top_repeated_files(self, window_hours: int = PATTERN_WINDOW_HOURS) -> List[Dict]:
+    def get_top_repeated_files(self, window_hours: int = PATTERN_WINDOW_HOURS) -> list[dict]:
         """Get files accessed most frequently in the last N hours."""
         if not self._logger:
             return []
@@ -405,7 +404,7 @@ class BehavioralPatternEngine:
                 })
         return results
 
-    def get_frequent_workspace_by_time(self, hour: Optional[int] = None) -> List[Dict]:
+    def get_frequent_workspace_by_time(self, hour: int | None = None) -> list[dict]:
         """Get workspaces most used around the given hour."""
         if not self._logger:
             return []
@@ -448,7 +447,7 @@ class BehavioralPatternEngine:
                 results.append({"workspace": ws, "count": count, "hour": hour})
         return results
 
-    def get_recent_intents(self, limit: int = INTENT_TRACK_LIMIT) -> List[Dict]:
+    def get_recent_intents(self, limit: int = INTENT_TRACK_LIMIT) -> list[dict]:
         """Track last N intents, group similar ones, count repetitions."""
         if not self._logger:
             return []
@@ -483,7 +482,7 @@ class BehavioralPatternEngine:
             results.append({"intent": intent, "count": count})
         return results
 
-    def get_all_patterns(self) -> Dict[str, Any]:
+    def get_all_patterns(self) -> dict[str, Any]:
         """Collect all behavioral patterns into a single dict."""
         return {
             "repeated_files": self.get_top_repeated_files(),
@@ -491,7 +490,7 @@ class BehavioralPatternEngine:
             "recent_intents": self.get_recent_intents(),
         }
 
-    def get_pattern_summaries(self) -> List[str]:
+    def get_pattern_summaries(self) -> list[str]:
         """Get human-readable pattern summaries for prompt injection."""
         summaries = []
         patterns = self.get_all_patterns()
@@ -544,7 +543,7 @@ class ContinuityEngine:
 
     # ── Session Lifecycle ──
 
-    def on_session_end(self, reason: str = "idle") -> Optional[str]:
+    def on_session_end(self, reason: str = "idle") -> str | None:
         """Generate and store a session summary. Called on idle/shutdown."""
         now = time.time()
         with self._lock:
@@ -611,7 +610,7 @@ class ContinuityEngine:
 
         return summary
 
-    def on_session_start(self) -> Dict[str, Any]:
+    def on_session_start(self) -> dict[str, Any]:
         """Retrieve relevant memories for session resume.
 
         Returns dict with:
@@ -697,7 +696,7 @@ class ContinuityEngine:
 
     # ── Memory API ──
 
-    def get_memory_summary(self) -> Dict[str, Any]:
+    def get_memory_summary(self) -> dict[str, Any]:
         """Get a summary of stored memory."""
         if not self._retrieval:
             return {"total_items": 0, "kinds": {}, "patterns": []}
@@ -721,7 +720,7 @@ class ContinuityEngine:
             "patterns": patterns,
         }
 
-    def list_memory_items(self, limit: int = MEMORY_LIST_DEFAULT_LIMIT) -> List[Dict]:
+    def list_memory_items(self, limit: int = MEMORY_LIST_DEFAULT_LIMIT) -> list[dict]:
         """List stored memory items."""
         if not self._retrieval:
             return []
@@ -789,7 +788,7 @@ class ContinuityEngine:
     def patterns(self) -> BehavioralPatternEngine:
         return self._patterns
 
-    def get_continuity_context(self) -> Dict[str, Any]:
+    def get_continuity_context(self) -> dict[str, Any]:
         """Get memory + patterns for prompt builder integration."""
         resume = self.on_session_start()
         return {

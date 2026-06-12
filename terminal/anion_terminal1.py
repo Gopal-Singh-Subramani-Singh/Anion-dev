@@ -2,27 +2,36 @@
 # ANION — AI Shell Wrapper (Local-Only, Smarter Install + Self-Heal)
 SUPPRESS_RAW_IF_FILE_TABLE = True   # hide raw lines when table is shown
 MAX_TABLE_ROWS = 200                # cap rows (for speed/clarity)
-import os, re, json, time, signal, getpass, subprocess
+import difflib
+import getpass
+import glob
+import importlib.util
+import json
+import mimetypes
+import multiprocessing as mp
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import time
+import traceback
 from datetime import datetime
-from typing import Dict, Any, Optional, List
+from datetime import datetime as _dt
+from pathlib import Path
+from typing import Any
+
+import psutil
 import requests
-import glob, pathlib, mimetypes, shutil, threading
+from rich import box
+from rich.align import Align
+from rich.console import Console
+from rich.layout import Layout
 from rich.live import Live
 from rich.panel import Panel
-from rich.layout import Layout
-from rich.progress import Progress
-from rich.align import Align
 from rich.table import Table
-from rich import box
-import psutil
-import difflib
-import importlib.util, traceback, multiprocessing as mp, uuid, textwrap
-from pathlib import Path
-from rich.console import Console
-from rich.table import Table
-from rich import box
-from datetime import datetime as _dt
-import mimetypes, pathlib, shutil
+
 try:
     from anion_ct import EventLogger
 except ImportError:
@@ -153,7 +162,7 @@ def _view_file_inline(path: str, max_bytes: int = 200_000):
     try:
         if os.path.getsize(path) > max_bytes:
             _console.print("[yellow]file too large to view inline[/yellow]"); return
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             content = f.read()
         _console.rule(f"[dim]{path}[/dim]")
         _console.print(content)
@@ -180,15 +189,15 @@ ANSI = {"reset":"\033[0m","dim":"\033[2m","red":"\033[31m","green":"\033[32m","y
 def printc(text, color="reset", end="\n"): print(f"{ANSI.get(color,'')}{text}{ANSI['reset']}", end=end)
 def now_iso(): return datetime.now().isoformat(timespec="seconds")
 
-def append_history(entry: Dict[str, Any]):
+def append_history(entry: dict[str, Any]):
     with open(HISTORY_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 def load_history(n: int = 15):
     if not os.path.exists(HISTORY_PATH): return []
     rows = []
-    with open(HISTORY_PATH, "r", encoding="utf-8") as f:
-        for line in f: 
+    with open(HISTORY_PATH, encoding="utf-8") as f:
+        for line in f:
             line=line.strip()
             if line: rows.append(json.loads(line))
     return rows[-n:]
@@ -213,7 +222,10 @@ def monitor_live(refresh=0.5, exit_key="q"):
     Live Rich dashboard. Exit by pressing 'q' (default).
     We temporarily ignore Ctrl-C (SIGINT) while in monitor so ANION isn't killed.
     """
-    import sys, select, termios, tty, signal
+    import select
+    import sys
+    import termios
+    import tty
 
     # set terminal to cbreak so we can read single chars without Enter
     fd = sys.stdin.fileno()
@@ -251,7 +263,7 @@ def monitor_live(refresh=0.5, exit_key="q"):
             procs.sort(key=lambda t: t[0], reverse=True)
             for _, p in procs[:20]:
                 info = p.as_dict(attrs=["pid","name","cpu_percent","memory_percent"])
-                table.add_row(str(info["pid"]), info.get("name") or "?", 
+                table.add_row(str(info["pid"]), info.get("name") or "?",
                               f"{(info.get('cpu_percent') or 0):.1f}", f"{(info.get('memory_percent') or 0):.1f}")
             return table
 
@@ -399,10 +411,11 @@ def render_file_listing_or_stdout(stdout: str, stderr: str):
     if stderr:
         printc(stderr.rstrip(), "red")
 
-def sh(command: str, timeout: int = 300) -> Dict[str, Any]:
+def sh(command: str, timeout: int = 300) -> dict[str, Any]:
     start = time.time()
     try:
-        proc = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=timeout)
+        import shlex
+        proc = subprocess.run(shlex.split(command), shell=False, check=False, capture_output=True, text=True, timeout=timeout)
         return {
             "returncode": proc.returncode,
             "stdout": proc.stdout,
@@ -417,7 +430,7 @@ def have(cmd: str) -> bool:
 
 def distro() -> str:
     try:
-        data = open("/etc/os-release","r",encoding="utf-8").read().lower()
+        data = open("/etc/os-release",encoding="utf-8").read().lower()
         if "ubuntu" in data or "debian" in data or "mint" in data: return "debian"
         if "fedora" in data: return "fedora"
         if "centos" in data or "rhel" in data: return "rhel"
@@ -473,7 +486,7 @@ class SmartPackageOps:
         self.distro = distro()
         self.pm_order = self.detect_pm_order()
 
-    def detect_pm_order(self) -> List[str]:
+    def detect_pm_order(self) -> list[str]:
         order = []
         if self.distro == "debian":
             if have("apt"): order.append("apt")
@@ -498,7 +511,7 @@ class SmartPackageOps:
         # quick check of cache age; here we simply ensure lists exist then update on 404 errors later
         return
 
-    def apt_search(self, query: str) -> List[str]:
+    def apt_search(self, query: str) -> list[str]:
         res = sh(f"apt-cache search -n '^{query}$' || true")
         names = []
         for line in res["stdout"].splitlines():
@@ -515,7 +528,7 @@ class SmartPackageOps:
                 names.append(pkg)
         return names[:5]
 
-    def apt_install(self, pkg: str) -> Dict[str, Any]:
+    def apt_install(self, pkg: str) -> dict[str, Any]:
         # Try without sudo first; if permission errors, retry with sudo
         cmds = [f"apt-get install -y {shlex_escape(pkg)}"]
         for c in cmds:
@@ -532,7 +545,7 @@ class SmartPackageOps:
                 return r2
         return r
 
-    def apt_remove(self, pkg: str) -> Dict[str, Any]:
+    def apt_remove(self, pkg: str) -> dict[str, Any]:
         r = sh(f"sudo apt-get remove -y {shlex_escape(pkg)}")
         if r["returncode"] != 0 and "Could not open lock file" in r["stderr"]:
             time.sleep(3)
@@ -540,7 +553,7 @@ class SmartPackageOps:
         return r
 
     # --- SNAP helpers ---
-    def snap_search(self, query: str) -> List[str]:
+    def snap_search(self, query: str) -> list[str]:
         r = sh(f"snap find {shlex_escape(query)} || true", timeout=120)
         names = []
         for line in r["stdout"].splitlines()[1:]:
@@ -548,23 +561,23 @@ class SmartPackageOps:
             if parts: names.append(parts[0])
         return names[:5]
 
-    def snap_install(self, pkg: str, classic: bool=False) -> Dict[str, Any]:
+    def snap_install(self, pkg: str, classic: bool=False) -> dict[str, Any]:
         flag = " --classic" if classic else ""
         return sh(f"sudo snap install {shlex_escape(pkg)}{flag}", timeout=600)
 
-    def snap_remove(self, pkg: str) -> Dict[str, Any]:
+    def snap_remove(self, pkg: str) -> dict[str, Any]:
         return sh(f"sudo snap remove {shlex_escape(pkg)}")
 
     # --- FLATPAK helpers ---
-    def flatpak_search(self, query: str) -> List[str]:
+    def flatpak_search(self, query: str) -> list[str]:
         r = sh(f"flatpak search --columns=application {shlex_escape(query)} || true")
         names = [ln.strip() for ln in r["stdout"].splitlines() if ln.strip()]
         return names[:5]
 
-    def flatpak_install(self, app_id: str) -> Dict[str, Any]:
+    def flatpak_install(self, app_id: str) -> dict[str, Any]:
         return sh(f"flatpak install -y flathub {shlex_escape(app_id)}", timeout=600)
 
-    def flatpak_remove(self, app_id: str) -> Dict[str, Any]:
+    def flatpak_remove(self, app_id: str) -> dict[str, Any]:
         return sh(f"flatpak uninstall -y {shlex_escape(app_id)}")
 
     # --- DNF/PACMAN/YAY minimal helpers (best-effort) ---
@@ -576,7 +589,7 @@ class SmartPackageOps:
     def yay_remove(self, pkg: str): return sh(f"yay -R --noconfirm {shlex_escape(pkg)}")
 
     # --- Public API ---
-    def smart_install(self, raw: str) -> Dict[str, Any]:
+    def smart_install(self, raw: str) -> dict[str, Any]:
         """
         Try to install by discovering the correct package across available managers.
         No static map; we probe locally (search) and choose a viable path.
@@ -649,7 +662,7 @@ class SmartPackageOps:
         # If we reach here, nothing succeeded
         return {"returncode": 2, "stdout":"", "stderr":"No viable package candidate found across available managers.", "duration":0.0}
 
-    def smart_remove(self, raw: str) -> Dict[str, Any]:
+    def smart_remove(self, raw: str) -> dict[str, Any]:
         q = raw.strip().lower()
         candidate_names = [q] + list(dict.fromkeys(re.split(r"[^a-z0-9+.-]+", q)))
         for pm in self.pm_order:
@@ -793,7 +806,7 @@ class PluginManager:
                 return
             out = mod.run(args, ctx) if mod.run.__code__.co_argcount >= 2 else mod.run(args)  # backward compat
             q.put(("[ok]", out if out is not None else ""))
-        except Exception as e:
+        except Exception:
             q.put(("[error]", f"{plugin_name} crashed:\n{traceback.format_exc()}"))
 
     def call(self, name: str, args: list[str], timeout=180):
@@ -882,7 +895,6 @@ def shlex_escape(s: str) -> str:
         return "'" + s.replace("'", "'\"'\"'") + "'"
     return s
 
-import math
 import shlex
 
 TIME_RE = re.compile(
@@ -902,7 +914,7 @@ TIME_RE = re.compile(
     """
 )
 
-def deterministic_nl_to_find(nl: str) -> Optional[str]:
+def deterministic_nl_to_find(nl: str) -> str | None:
     """
     Handles common 'find files modified ...' intents deterministically to avoid LLM mistakes.
     Returns a shell command string or None to fall back to the model.
@@ -963,7 +975,7 @@ class AnionShell:
         self.model = model
         self.safe = True
         self.dryrun = False
-        self.last_cmd: Optional[str] = None
+        self.last_cmd: str | None = None
         self.pkg = SmartPackageOps()
         self.plugins = PluginManager(self)
 
@@ -1059,11 +1071,11 @@ class AnionShell:
 
         return False
 
-    def run_shell(self, command: str) -> Dict[str, Any]:
+    def run_shell(self, command: str) -> dict[str, Any]:
         return sh(command)
 
     # --------- Intelligent intent handlers ----------
-    def maybe_handle_install_intent(self, line: str) -> Optional[Dict[str, Any]]:
+    def maybe_handle_install_intent(self, line: str) -> dict[str, Any] | None:
         m = re.match(r"^(install|add|setup)\s+(.+)$", line.strip(), re.I)
         if not m: return None
         target = m.group(2).strip()
@@ -1074,7 +1086,7 @@ class AnionShell:
         r = self.pkg.smart_install(target)
         return r
 
-    def maybe_handle_remove_intent(self, line: str) -> Optional[Dict[str, Any]]:
+    def maybe_handle_remove_intent(self, line: str) -> dict[str, Any] | None:
         m = re.match(r"^(uninstall|remove|delete)\s+(.+)$", line.strip(), re.I)
         if not m: return None
         target = m.group(2).strip()
@@ -1091,10 +1103,10 @@ class AnionShell:
         while True:
             try:
                 line = input("ANION > ").strip()
-                if not line: 
+                if not line:
                     continue
                 if line.startswith(":"):
-                    if self.handle_internal(line): 
+                    if self.handle_internal(line):
                         continue
                 if line.startswith("plugin "):
                         _, pname, *pargs = line.split()
@@ -1111,14 +1123,14 @@ class AnionShell:
                     rc = smart_result.get("returncode", 1)
                     stdout = smart_result.get("stdout","")
                     stderr = smart_result.get("stderr","")
-                    if rc == 0: 
+                    if rc == 0:
                         printc("✓ smart operation succeeded", "green")
-                    if stdout: 
+                    if stdout:
                         print(stdout.rstrip())
-                    if stderr: 
+                    if stderr:
                         printc(stderr.rstrip(), "red")
 
-                    
+
 
 
                     # 🎨 Try file UI
@@ -1235,7 +1247,7 @@ class AnionShell:
 
                 cmd = nl_to_command(self.model, line, history_tail)
                 if cmd.startswith("__ERR_AI__"):
-                    printc(cmd,"red"); 
+                    printc(cmd,"red")
                     continue
 
                 self.last_cmd = cmd

@@ -15,7 +15,7 @@ import os
 import sys
 import time
 import unittest
-from unittest.mock import MagicMock, patch, PropertyMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "anion_ui_qt"))
@@ -381,11 +381,11 @@ class TestUpdateChurnPrevention(unittest.TestCase):
     def test_formatter_pure_functions(self):
         """All formatters are pure — no side effects, no state."""
         from assistant.presence_formatter import (
-            format_session_duration,
-            format_focus_context,
-            format_workspace_label,
-            format_nudge_preview,
             format_anion_status,
+            format_focus_context,
+            format_nudge_preview,
+            format_session_duration,
+            format_workspace_label,
         )
         # Call multiple times with same inputs — should always return same result
         for _ in range(100):
@@ -475,10 +475,9 @@ class TestEdgeCases(unittest.TestCase):
 
     def test_empty_string_handling(self):
         from assistant.presence_formatter import (
-            format_session_duration,
             format_focus_context,
-            format_workspace_label,
             format_nudge_preview,
+            format_workspace_label,
         )
         # None and empty should not crash
         self.assertEqual(format_focus_context(None), "")
@@ -518,11 +517,11 @@ class TestDataFlowContracts(unittest.TestCase):
         """Backend can import the Phase E formatters."""
         try:
             from assistant.presence_formatter import (
-                format_session_duration,
-                format_focus_context,
-                format_workspace_label,
-                format_nudge_preview,
                 format_anion_status,
+                format_focus_context,
+                format_nudge_preview,
+                format_session_duration,
+                format_workspace_label,
             )
             self.assertTrue(True)
         except ImportError as e:
@@ -531,12 +530,12 @@ class TestDataFlowContracts(unittest.TestCase):
     def test_format_outputs_are_strings(self):
         """All formatters return strings."""
         from assistant.presence_formatter import (
-            format_session_duration,
-            format_focus_context,
-            format_workspace_label,
-            format_nudge_preview,
             format_anion_status,
+            format_focus_context,
+            format_nudge_preview,
+            format_session_duration,
             format_status_emoji,
+            format_workspace_label,
         )
         self.assertIsInstance(format_session_duration(0), str)
         self.assertIsInstance(format_focus_context("test"), str)

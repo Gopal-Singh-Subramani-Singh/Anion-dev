@@ -17,8 +17,7 @@ import os
 import sys
 import threading
 import time
-import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from anion_ct import EventLogger
@@ -45,12 +44,12 @@ def _iso_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def load_deep_context_settings() -> Dict:
+def load_deep_context_settings() -> dict:
     """Load deep context settings, falling back to defaults."""
     settings = dict(DEFAULT_DEEP_CONTEXT_SETTINGS)
     try:
         if os.path.exists(SETTINGS_PATH):
-            with open(SETTINGS_PATH, "r") as f:
+            with open(SETTINGS_PATH) as f:
                 user_settings = json.load(f)
             settings.update(user_settings)
     except Exception:
@@ -58,7 +57,7 @@ def load_deep_context_settings() -> Dict:
     return settings
 
 
-def save_deep_context_settings(settings: Dict) -> bool:
+def save_deep_context_settings(settings: dict) -> bool:
     """Persist deep context settings."""
     try:
         os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
@@ -81,7 +80,7 @@ class ATSPIProvider:
     """
 
     def __init__(self):
-        self._available: Optional[bool] = None
+        self._available: bool | None = None
         self._atspi = None
 
     def is_available(self) -> bool:
@@ -98,7 +97,7 @@ class ATSPIProvider:
             self._available = False
         return self._available
 
-    def get_focused_app(self) -> Dict[str, Any]:
+    def get_focused_app(self) -> dict[str, Any]:
         """Get focused application and its accessible context."""
         result = {
             "source": "atspi",
@@ -176,12 +175,12 @@ class ATSPIProvider:
 
         return result
 
-    def get_selected_text(self) -> Optional[str]:
+    def get_selected_text(self) -> str | None:
         """Get currently selected text, if available."""
         ctx = self.get_focused_app()
         return ctx.get("selected_text")
 
-    def _find_focused_child(self, obj) -> Optional[Any]:
+    def _find_focused_child(self, obj) -> Any | None:
         """Recursively find the focused accessible element."""
         try:
             state_set = obj.get_state_set()
@@ -211,23 +210,21 @@ class OCRVisionProvider:
     """
 
     def __init__(self):
-        self._ocr_available: Optional[bool] = None
+        self._ocr_available: bool | None = None
 
     def is_ocr_available(self) -> bool:
-        """Check if OCR tools are available."""
+        """Check if vision capabilities are available."""
         if self._ocr_available is not None:
             return self._ocr_available
         try:
-            import subprocess
-            proc = subprocess.run(["which", "tesseract"],
-                                  capture_output=True, timeout=3)
-            self._ocr_available = proc.returncode == 0
-        except Exception:
+            import anion_ui_qt.anion_vision
+            self._ocr_available = True
+        except ImportError:
             self._ocr_available = False
         return self._ocr_available
 
-    def capture_and_ocr(self) -> Dict[str, Any]:
-        """Capture active window screenshot, run OCR, return text summary.
+    def capture_and_ocr(self) -> dict[str, Any]:
+        """Capture active window screenshot, query vision model, return text summary.
 
         NEVER persists the screenshot. Only stores text summary.
         """
@@ -242,57 +239,37 @@ class OCRVisionProvider:
         if not self.is_ocr_available():
             return result
 
-        import subprocess
-        import tempfile
-
-        tmp_path = None
         try:
-            # Capture active window (low resolution)
-            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-                tmp_path = tmp.name
-
-            # Use import (ImageMagick) to grab active window
-            proc = subprocess.run(
-                ["import", "-window", "root", "-resize", "800x600",
-                 "-quality", "50", tmp_path],
-                capture_output=True, timeout=10,
-            )
-            if proc.returncode != 0:
+            from anion_ui_qt import anion_vision
+            image_b64 = anion_vision.capture_screen_base64()
+            if not image_b64:
                 return result
 
-            # Run OCR
-            proc = subprocess.run(
-                ["tesseract", tmp_path, "stdout", "--psm", "6"],
-                capture_output=True, text=True, timeout=15,
-            )
-            if proc.returncode != 0:
-                return result
+            # Use vision model to extract text/context
+            prompt = "Please extract any readable text from this screenshot, focusing on terminal commands, errors, or code. Do not describe the UI, just output the relevant text."
 
-            text = proc.stdout.strip()
+            # Use remote by default for this feature via ollamafreeapi
+            try:
+                text = anion_vision._ask_remote(prompt, image_b64)
+            except Exception:
+                # Fallback to local if remote fails
+                text = anion_vision.ask_vision_api(prompt)
+
             if text:
                 result["available"] = True
                 result["text_excerpt"] = text[:500]
-                # Generate short summary (first meaningful line)
                 lines = [l.strip() for l in text.split("\n") if l.strip() and len(l.strip()) > 3]
                 result["summary"] = " ".join(lines[:3])[:200] if lines else ""
-                result["confidence"] = min(0.75, 0.3 + len(lines) * 0.05)
-
+                result["confidence"] = 0.85
         except Exception:
             pass
-        finally:
-            # NEVER persist the screenshot
-            if tmp_path and os.path.exists(tmp_path):
-                try:
-                    os.unlink(tmp_path)
-                except Exception:
-                    pass
 
         return result
 
 
 # ── Context Compression ──
 
-def compress_deep_context(raw_context: Dict[str, Any]) -> Dict[str, Any]:
+def compress_deep_context(raw_context: dict[str, Any]) -> dict[str, Any]:
     """Compress raw deep context into a clean, prompt-safe summary.
 
     Never dumps raw app text into prompts.
@@ -370,17 +347,17 @@ class DeepContextEngine:
     Orchestrates AT-SPI, OCR/vision, privacy, and compression.
     """
 
-    def __init__(self, logger: Optional[EventLogger] = None):
+    def __init__(self, logger: EventLogger | None = None):
         self.logger = logger
         self.settings = load_deep_context_settings()
         self._atspi = ATSPIProvider()
         self._ocr = OCRVisionProvider()
         self._lock = threading.Lock()
-        self._last_snapshot: Dict = {}
+        self._last_snapshot: dict = {}
         self._last_snapshot_ts: float = 0.0
         self._snapshot_ttl: float = 5.0  # Cache for 5 seconds
 
-    def snapshot(self) -> Dict[str, Any]:
+    def snapshot(self) -> dict[str, Any]:
         """Take a full deep context snapshot.
 
         Returns raw context dict with atspi and ocr sub-dicts.
@@ -443,7 +420,7 @@ class DeepContextEngine:
 
         return result
 
-    def get_accessibility_context(self) -> Dict[str, Any]:
+    def get_accessibility_context(self) -> dict[str, Any]:
         """Get just the AT-SPI accessibility context."""
         if not self.settings.get("accessibility_text_enabled", True):
             return {"available": False, "reason": "disabled"}
@@ -453,7 +430,7 @@ class DeepContextEngine:
             return {"available": True, "excluded": True, "app": ctx.get("app", "")}
         return ctx
 
-    def get_selected_text(self) -> Optional[str]:
+    def get_selected_text(self) -> str | None:
         """Get currently selected text, respecting privacy."""
         if not self.settings.get("accessibility_text_enabled", True):
             return None
@@ -463,18 +440,18 @@ class DeepContextEngine:
             return None
         return atspi_ctx.get("selected_text")
 
-    def get_window_text_summary(self) -> Dict[str, Any]:
+    def get_window_text_summary(self) -> dict[str, Any]:
         """Get a summary of visible window text."""
         ctx = self.snapshot()
         return compress_deep_context(ctx)
 
-    def get_visual_context(self) -> Optional[Dict[str, Any]]:
+    def get_visual_context(self) -> dict[str, Any] | None:
         """Get OCR/vision context if enabled."""
         if not self.settings.get("ocr_enabled", False):
             return None
         return self._ocr.capture_and_ocr()
 
-    def build_context_card(self) -> Dict[str, Any]:
+    def build_context_card(self) -> dict[str, Any]:
         """Build a compressed context card for UI display and prompt injection."""
         raw = self.snapshot()
         compressed = compress_deep_context(raw)
@@ -509,7 +486,7 @@ class DeepContextEngine:
 
         return "Deep context:\n" + "\n".join(f"- {l}" for l in lines)
 
-    def update_settings(self, new_settings: Dict) -> bool:
+    def update_settings(self, new_settings: dict) -> bool:
         """Update deep context settings."""
         self.settings.update(new_settings)
         return save_deep_context_settings(self.settings)

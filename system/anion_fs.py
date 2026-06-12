@@ -13,11 +13,12 @@ Design goals:
 """
 
 from __future__ import annotations
-import subprocess
-import os
-from typing import Any, Dict, List
+
 import fnmatch
+import os
+import subprocess
 import time
+from typing import Any
 
 FALLBACK_ROOT = os.path.realpath(os.path.expanduser(os.environ.get("ANION_FS_FALLBACK_ROOT", "~/anion")))
 FALLBACK_MAX_HITS = 50
@@ -29,7 +30,7 @@ SNIFF_MAX_FILE_BYTES = 2_000_000  # only sniff small-ish files
 MAX_OPEN_BYTES = 500_000
 MAX_OPEN_LINES = 400
 
-def _fallback_find(query: str, root: str, k: int) -> List[Dict[str, Any]]:
+def _fallback_find(query: str, root: str, k: int) -> list[dict[str, Any]]:
     q = (query or "").strip()
     if not q:
         return []
@@ -39,7 +40,7 @@ def _fallback_find(query: str, root: str, k: int) -> List[Dict[str, Any]]:
     ql = q.lower()
 
     t0 = time.time()
-    hits: List[Dict[str, Any]] = []
+    hits: list[dict[str, Any]] = []
     scanned = 0
 
     for dirpath, dirnames, filenames in os.walk(root):
@@ -106,7 +107,7 @@ def _name_boost(query: str, path: str) -> float:
     return 0.0
 
 
-def _infer_role_language(path: str) -> Dict[str, str]:
+def _infer_role_language(path: str) -> dict[str, str]:
     name = os.path.basename(path).lower()
     ext = os.path.splitext(name)[1].lower()
 
@@ -155,8 +156,7 @@ def _norm_mode(mode: str) -> str:
     }
     return aliases.get(m, m)
 
-import os, time
-from typing import Any, Dict, List, Tuple, Optional
+import os
 
 # ----------------------------
 # v1 semantic awareness
@@ -215,7 +215,7 @@ _LOG_EXT = {
 }
 
 
-def _infer_role_language_from_content(path: str, preview: str) -> Dict[str, str]:
+def _infer_role_language_from_content(path: str, preview: str) -> dict[str, str]:
     s = (preview or "").lstrip()
     sl = s.lower()
     name = os.path.basename(path).lower()
@@ -261,18 +261,18 @@ def _infer_role_language_from_content(path: str, preview: str) -> Dict[str, str]
 
 
 
-def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1.5) -> Dict[str, Any]:
+def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1.5) -> dict[str, Any]:
     TOP_DIRS_N = 8
-    top_dirs_counter: Dict[str, int] = {}
-    signals: List[str] = []
+    top_dirs_counter: dict[str, int] = {}
+    signals: list[str] = []
     EXCLUDE_DIRS = {".git", ".venv", "__pycache__", ".mypy_cache", ".pytest_cache", "node_modules", "dist", "build", ".anion", "trash", "snapshots", ".anion_trash"}
     EXCLUDE_EXTS = {".pyc", ".pyo", ".so", ".o", ".a", ".bin"}
     t0 = time.time()
-    by_role: Dict[str, int] = {}
-    by_lang: Dict[str, int] = {}
+    by_role: dict[str, int] = {}
+    by_lang: dict[str, int] = {}
     file_count = 0
     newest_mtime, newest_path = 0.0, ""
-    recent: List[tuple[float, str]] = []
+    recent: list[tuple[float, str]] = []
 
     RECENT_N = 12
     def _exists(root: str, name: str) -> bool:
@@ -359,27 +359,27 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
         desc = "Likely a logs/output folder."
     else:
         desc = f"Mixed folder (top role: {top_role}, top language: {top_lang})."
-    
+
     top_dirs = [{"name": k, "files": v} for k, v in sorted(top_dirs_counter.items(), key=lambda kv: kv[1], reverse=True)[:TOP_DIRS_N]]
 
     # Phase 4 semantic FS: Quick dependency graph extraction for Python
-    dep_graph: Dict[str, List[str]] = {}
+    dep_graph: dict[str, list[str]] = {}
     import re
     # Match `import X`, `import X, Y`, `from X import Y`
     re_import = re.compile(r"^(?:from\s+([a-zA-Z0-9_.]+)\s+import|import\s+([a-zA-Z0-9_., ]+))")
-    
+
     # We only scan the most recent/important files for the graph if under caps
     MAX_GRAPH_HITS = 100
     graph_hits = 0
     t_start_graph = time.time()
-    
+
     for _, p in recent:
         if graph_hits >= MAX_GRAPH_HITS or (time.time() - t_start_graph) > 0.5:
             break
         if p.endswith(".py") and os.path.isfile(p):
             try:
                 deps = set()
-                with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                with open(p, encoding="utf-8", errors="ignore") as f:
                     # just read top 100 lines
                     for _ in range(100):
                         line = f.readline()
@@ -418,7 +418,7 @@ def folder_summary(dir_path: str, max_files: int = 50000, max_seconds: float = 1
         "capped": (file_count >= max_files) or ((time.time() - t0) > max_seconds),
     }
 
-def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[str, Any]:
+def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> dict[str, Any]:
     if os.environ.get("ANION_FS_DEBUG") == "1":
         print("FS allowed roots:", allowed_roots())
 
@@ -457,7 +457,7 @@ def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[
 
 
     # --- Primary: CT index search ---
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     try:
         if m in ("keyword", "name"):
             rows = logger.search_files_keyword(q, k=k)
@@ -467,7 +467,7 @@ def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[
                 from anion_dbus_bridge import DBusBridge
                 bridge = DBusBridge()
                 dbus_hits = bridge.search(q, k)
-                
+
                 # Transform dbus hits to match expected RPC schema
                 rows = []
                 for h in dbus_hits:
@@ -483,7 +483,7 @@ def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[
         rows = []
 
     # normalize + enforce allowed roots + semantic metadata + name boost
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     seen = set()
     for r in rows or []:
         p = (r.get("path") or "").strip()
@@ -573,7 +573,7 @@ def files_search(logger, query: str, k: int = 12, mode: str = "hybrid") -> Dict[
 
     return {"ok": True, "data": {"rows": out, "results": out, "query": q, "mode": m}}
 
-def allowed_roots() -> List[str]:
+def allowed_roots() -> list[str]:
     """
     Allowed roots for reading files.
 
@@ -581,7 +581,7 @@ def allowed_roots() -> List[str]:
     1) ANION_FS_ROOTS (colon-separated) if set
     2) Home directory + XDG user directories
     """
-    roots: List[str] = []
+    roots: list[str] = []
 
     # 1) Explicit override via env var
     env = (os.environ.get("ANION_FS_ROOTS") or "").strip()
@@ -598,7 +598,7 @@ def allowed_roots() -> List[str]:
         xdg_file = os.path.join(home, ".config", "user-dirs.dirs")
         if os.path.isfile(xdg_file):
             try:
-                with open(xdg_file, "r", encoding="utf-8") as f:
+                with open(xdg_file, encoding="utf-8") as f:
                     for line in f:
                         line = line.strip()
                         if not line or line.startswith("#"):
@@ -614,7 +614,7 @@ def allowed_roots() -> List[str]:
                 pass
 
     # De-duplicate and normalize
-    out: List[str] = []
+    out: list[str] = []
     seen = set()
     for r in roots:
         if r not in seen and os.path.isdir(r):
@@ -648,7 +648,7 @@ def is_allowed_path(path: str) -> bool:
     return False
 
 
-def open_snippet(path: str, start_line: int = 1, n_lines: int = 120) -> Dict[str, Any]:
+def open_snippet(path: str, start_line: int = 1, n_lines: int = 120) -> dict[str, Any]:
     """
     Safe, bounded snippet open.
     Returns: {"ok": bool, "data": {...}} or {"ok": False, "error": "..."}
@@ -711,12 +711,12 @@ def open_snippet(path: str, start_line: int = 1, n_lines: int = 120) -> Dict[str
 # Phase 4: AI File System Layer (Snapshots & Semantic Diffing)
 # ---------------------------------------------------------------------------
 
-import shutil
 import datetime
+import shutil
 
 SNAPSHOT_DIR = os.path.expanduser("~/.anion/snapshots")
 
-def create_snapshot(path: str) -> Dict[str, Any]:
+def create_snapshot(path: str) -> dict[str, Any]:
     """
     Safely copy a file to the snapshots directory.
     Returns: {"ok": True, "data": {"snapshot_path": "..."}}
@@ -739,11 +739,10 @@ def create_snapshot(path: str) -> Dict[str, Any]:
     except Exception as e:
         return {"ok": False, "error": f"Failed to create snapshot: {e}"}
 
-import urllib.request
-import json
 import difflib
 
-def semantic_diff(old_path: str, new_path: str, model: str = "llama3.2:3b") -> Dict[str, Any]:
+
+def semantic_diff(old_path: str, new_path: str, model: str = "llama3.2:3b") -> dict[str, Any]:
     """
     Create a unified diff between two files, then optionally summarize it using Ollama.
     Returns the raw diff and the AI summary.
@@ -758,9 +757,9 @@ def semantic_diff(old_path: str, new_path: str, model: str = "llama3.2:3b") -> D
          return {"ok": False, "error": f"New path denied: {np}"}
 
     try:
-        with open(op, "r", encoding="utf-8", errors="replace") as f1:
+        with open(op, encoding="utf-8", errors="replace") as f1:
             old_lines = f1.readlines()
-        with open(np, "r", encoding="utf-8", errors="replace") as f2:
+        with open(np, encoding="utf-8", errors="replace") as f2:
             new_lines = f2.readlines()
     except Exception as e:
         return {"ok": False, "error": f"Failed to read files: {e}"}

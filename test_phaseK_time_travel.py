@@ -116,7 +116,7 @@ class TestTimeTravelEngine(unittest.TestCase):
         self.assertIsNotNone(restore_result.get("backup_id"))
 
         # Verify file is restored
-        with open(file_path, "r") as f:
+        with open(file_path) as f:
             content = f.read()
         self.assertEqual(content, "Hello World")
 
@@ -139,37 +139,37 @@ class TestTimeTravelIntentClassification(unittest.TestCase):
     """Test time travel intent classification."""
 
     def test_classify_create_snapshot(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("take a snapshot of this")
         self.assertEqual(cls, RequestClass.TIME_TRAVEL_INTENT)
         self.assertEqual(sub, "create_snapshot")
 
     def test_classify_list_snapshots(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("show my snapshots")
         self.assertEqual(cls, RequestClass.TIME_TRAVEL_INTENT)
         self.assertEqual(sub, "list_snapshots")
 
     def test_classify_restore(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("restore snapshot from yesterday")
         self.assertEqual(cls, RequestClass.TIME_TRAVEL_INTENT)
         self.assertEqual(sub, "restore_snapshot")
 
     def test_classify_diff(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("diff snapshot against current state")
         self.assertEqual(cls, RequestClass.TIME_TRAVEL_INTENT)
         self.assertEqual(sub, "diff_snapshot")
 
     def test_classify_snapshot_thread(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("snapshot thread")
         self.assertEqual(cls, RequestClass.TIME_TRAVEL_INTENT)
         self.assertEqual(sub, "snapshot_thread")
 
     def test_classify_undo_changes(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("undo changes to this project")
         self.assertEqual(cls, RequestClass.TIME_TRAVEL_INTENT)
         self.assertEqual(sub, "restore_snapshot")

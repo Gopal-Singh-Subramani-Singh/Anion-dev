@@ -23,8 +23,9 @@ Only one nudge active at a time.
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-nudge")
 
@@ -38,7 +39,7 @@ class NudgeEvent:
     confidence: float = 0.7
     timestamp: float = 0.0
     context_ref: str = ""
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 # Cooldown settings (seconds)
@@ -68,21 +69,21 @@ class NudgeEngine:
 
     def __init__(
         self,
-        on_nudge: Optional[Callable[[NudgeEvent], None]] = None,
+        on_nudge: Callable[[NudgeEvent], None] | None = None,
         event_logger=None,
     ):
         self._on_nudge = on_nudge
         self._event_logger = event_logger
 
         # Cooldown tracking: nudge_type → last_fired_timestamp
-        self._last_fired: Dict[str, float] = {}
+        self._last_fired: dict[str, float] = {}
         self._last_any_nudge: float = 0.0
 
         # Suppression: don't nudge during active typing
         self._last_user_input_time: float = 0.0
 
         # Active nudge tracking
-        self._active_nudge: Optional[NudgeEvent] = None
+        self._active_nudge: NudgeEvent | None = None
 
         # Phase B: State tracking for signal-based nudges
         self._was_idle: bool = False
@@ -92,7 +93,7 @@ class NudgeEngine:
         """Signal that the user is actively typing/interacting."""
         self._last_user_input_time = time.time()
 
-    def evaluate(self, context: Dict[str, Any]) -> Optional[NudgeEvent]:
+    def evaluate(self, context: dict[str, Any]) -> NudgeEvent | None:
         """Evaluate all nudge triggers against current context.
 
         Returns the nudge event if one fires, None otherwise.
@@ -129,7 +130,7 @@ class NudgeEngine:
 
     # ── Phase A nudge checks ──
 
-    def _check_long_session(self, ctx: Dict, now: float) -> Optional[NudgeEvent]:
+    def _check_long_session(self, ctx: dict, now: float) -> NudgeEvent | None:
         """Trigger when session exceeds 2 hours."""
         if not self._can_fire("long_session", now):
             return None
@@ -151,7 +152,7 @@ class NudgeEngine:
             metadata={"duration_minutes": duration},
         )
 
-    def _check_repeated_file(self, ctx: Dict, now: float) -> Optional[NudgeEvent]:
+    def _check_repeated_file(self, ctx: dict, now: float) -> NudgeEvent | None:
         """Trigger when same file accessed 5+ times recently."""
         if not self._can_fire("repeated_file", now):
             return None
@@ -161,7 +162,7 @@ class NudgeEngine:
             # Try to derive from recent_files
             recent = ctx.get("recent_files") or ctx.get("files", [])
             if recent:
-                counts: Dict[str, int] = {}
+                counts: dict[str, int] = {}
                 for f in recent:
                     path = f.get("path") if isinstance(f, dict) else str(f)
                     if path:
@@ -189,7 +190,7 @@ class NudgeEngine:
             metadata={"file": top_file, "count": count},
         )
 
-    def _check_workspace_pattern(self, ctx: Dict, now: float) -> Optional[NudgeEvent]:
+    def _check_workspace_pattern(self, ctx: dict, now: float) -> NudgeEvent | None:
         """Trigger if user often uses a workspace around the current time."""
         if not self._can_fire("workspace_pattern", now):
             return None
@@ -218,7 +219,7 @@ class NudgeEngine:
 
         return None
 
-    def _check_idle_timeout(self, ctx: Dict, now: float) -> Optional[NudgeEvent]:
+    def _check_idle_timeout(self, ctx: dict, now: float) -> NudgeEvent | None:
         """Trigger if idle > 20 minutes during an active session."""
         if not self._can_fire("idle_timeout", now):
             return None
@@ -249,7 +250,7 @@ class NudgeEngine:
 
     # ── Phase B nudge checks (real system signals) ──
 
-    def _check_cpu_spike(self, ctx: Dict, now: float) -> Optional[NudgeEvent]:
+    def _check_cpu_spike(self, ctx: dict, now: float) -> NudgeEvent | None:
         """Trigger on high CPU usage spike."""
         if not self._can_fire("cpu_spike", now):
             return None
@@ -282,7 +283,7 @@ class NudgeEngine:
             metadata={"cpu": cpu, "active_window": active_window, "is_build_context": is_build_context},
         )
 
-    def _check_idle_recovery(self, ctx: Dict, now: float) -> Optional[NudgeEvent]:
+    def _check_idle_recovery(self, ctx: dict, now: float) -> NudgeEvent | None:
         """Trigger when user returns from a long idle period."""
         if not self._can_fire("idle_recovery", now):
             return None
@@ -322,7 +323,7 @@ class NudgeEngine:
 
         return None
 
-    def _check_rapid_switching(self, ctx: Dict, now: float) -> Optional[NudgeEvent]:
+    def _check_rapid_switching(self, ctx: dict, now: float) -> NudgeEvent | None:
         """Trigger when user is rapidly switching between windows."""
         if not self._can_fire("rapid_switching", now):
             return None
@@ -341,7 +342,7 @@ class NudgeEngine:
 
     # ── Phase C nudge checks (cross-session memory) ──
 
-    def _check_stuck_file(self, ctx: Dict, now: float) -> Optional[NudgeEvent]:
+    def _check_stuck_file(self, ctx: dict, now: float) -> NudgeEvent | None:
         """Trigger when user is working on a file that had errors last session."""
         if not self._can_fire("stuck_file", now):
             return None
@@ -376,7 +377,7 @@ class NudgeEngine:
             )
         return None
 
-    def _check_similar_work(self, ctx: Dict, now: float) -> Optional[NudgeEvent]:
+    def _check_similar_work(self, ctx: dict, now: float) -> NudgeEvent | None:
         """Trigger when current work looks similar to a past session."""
         if not self._can_fire("similar_work", now):
             return None
@@ -438,10 +439,10 @@ class NudgeEngine:
         self._active_nudge = None
 
     @property
-    def active_nudge(self) -> Optional[NudgeEvent]:
+    def active_nudge(self) -> NudgeEvent | None:
         return self._active_nudge
 
-    def get_cooldown_state(self) -> Dict[str, float]:
+    def get_cooldown_state(self) -> dict[str, float]:
         """Return remaining cooldown seconds per nudge type."""
         now = time.time()
         return {

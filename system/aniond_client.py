@@ -4,8 +4,7 @@ from __future__ import annotations
 import json
 import os
 import socket
-from typing import Any, Dict, Optional, List
-
+from typing import Any
 
 DEFAULT_SOCK = os.path.expanduser(os.environ.get("ANIOND_SOCK", "~/.anion/aniond.sock"))
 
@@ -16,10 +15,10 @@ class AnionDError(RuntimeError):
 
 def call(
     op: str,
-    payload: Optional[Dict[str, Any]] = None,
-    sock_path: Optional[str] = None,
+    payload: dict[str, Any] | None = None,
+    sock_path: str | None = None,
     timeout: float = 5.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Simple UNIX-socket RPC call.
 
@@ -50,7 +49,7 @@ def call(
             return {"ok": False, "error": "empty response from daemon"}
 
         return json.loads(resp_bytes.decode("utf-8", errors="replace"))
-    except socket.timeout:
+    except TimeoutError:
         return {"ok": False, "error": "timeout calling daemon"}
     except FileNotFoundError:
         return {"ok": False, "error": f"socket not found: {sock}"}
@@ -78,14 +77,14 @@ class AnionDClient:
         resp = call("ping", payload={}, sock_path=self.sock_path, timeout=self.timeout)
         return bool(resp.get("ok"))
 
-    def rpc(self, op: str, payload: Optional[Dict[str, Any]] = None) -> Any:
+    def rpc(self, op: str, payload: dict[str, Any] | None = None) -> Any:
         resp = call(op, payload=payload or {}, sock_path=self.sock_path, timeout=self.timeout)
         if resp.get("ok") is True:
             return resp.get("data")
         raise AnionDError(resp.get("error") or "daemon error")
 
     # Common ops matching your current aniond.py
-    def log_event(self, source: str, event: str, meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def log_event(self, source: str, event: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
         return call(
             "log_event",
             payload={"source": source, "event": event, "meta": meta or {}},
@@ -93,7 +92,7 @@ class AnionDClient:
             timeout=self.timeout,
         )
 
-    def search(self, query: str, k: int = 8, mode: str = "hybrid") -> List[Dict[str, Any]]:
+    def search(self, query: str, k: int = 8, mode: str = "hybrid") -> list[dict[str, Any]]:
         resp = call(
             "search",
             payload={"query": query, "k": int(k), "mode": mode},
@@ -168,14 +167,14 @@ class AnionDLoggerAdapter:
             pass
         return []
 
-    def log_ai_query(self, query: str, tool: Optional[str] = None, context: Optional[Dict[str, Any]] = None):
+    def log_ai_query(self, query: str, tool: str | None = None, context: dict[str, Any] | None = None):
         meta = {"tool": tool, "context": context or {}}
         try:
             return call("log_event", payload={"source": "ai", "event": query, "meta": meta}, sock_path=self.sock_path, timeout=4.0)
         except Exception:
             return None
 
-    def log_terminal(self, command: str, cwd: Optional[str] = None, exit_code: Optional[int] = None):
+    def log_terminal(self, command: str, cwd: str | None = None, exit_code: int | None = None):
         meta = {"cwd": cwd, "exit_code": exit_code}
         try:
             return call("log_event", payload={"source": "terminal", "event": command, "meta": meta}, sock_path=self.sock_path, timeout=4.0)
@@ -202,12 +201,12 @@ class MemoryClient:
 
     # ---- Goals ----
 
-    def goal_add(self, title: str, description: str = "", priority: int = 5) -> Optional[dict]:
+    def goal_add(self, title: str, description: str = "", priority: int = 5) -> dict | None:
         """Create a new goal. Returns the goal dict or None on failure."""
         r = self._call("goal_add", {"title": title, "description": description, "priority": priority})
         return (r.get("data") or {}).get("goal") if r.get("ok") else None
 
-    def goal_update(self, goal_id: int, status: Optional[str] = None, notes: Optional[str] = None) -> bool:
+    def goal_update(self, goal_id: int, status: str | None = None, notes: str | None = None) -> bool:
         """Update a goal. Returns True if updated."""
         payload: dict = {"goal_id": goal_id}
         if status is not None:
@@ -217,7 +216,7 @@ class MemoryClient:
         r = self._call("goal_update", payload)
         return bool((r.get("data") or {}).get("updated")) if r.get("ok") else False
 
-    def goals_list(self, status: Optional[str] = None, limit: int = 50) -> List[dict]:
+    def goals_list(self, status: str | None = None, limit: int = 50) -> list[dict]:
         """List goals, optionally filtered by status."""
         payload: dict = {"limit": limit}
         if status:
@@ -227,12 +226,12 @@ class MemoryClient:
 
     # ---- Key-Value Memory ----
 
-    def memory_write(self, key: str, value: str, category: str = "general") -> Optional[dict]:
+    def memory_write(self, key: str, value: str, category: str = "general") -> dict | None:
         """Write (upsert) a memory key. Returns the stored row or None on failure."""
         r = self._call("memory_write", {"key": key, "value": value, "category": category})
         return (r.get("data") or {}).get("memory") if r.get("ok") else None
 
-    def memory_recall(self, key: Optional[str] = None, category: Optional[str] = None, limit: int = 50) -> List[dict]:
+    def memory_recall(self, key: str | None = None, category: str | None = None, limit: int = 50) -> list[dict]:
         """Recall memory entries. Filter by exact key or category."""
         payload: dict = {"limit": limit}
         if key:

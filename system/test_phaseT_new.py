@@ -1,5 +1,7 @@
 import unittest
-from anion_super_terminal import SuperTerminal, IntentType
+
+from anion_super_terminal import IntentType, SuperTerminal
+
 
 class TestNewHandlers(unittest.TestCase):
     def test_run_tests_intent(self):

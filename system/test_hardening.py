@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 import os
-import sys
-import time
-import json
 import sqlite3
 import subprocess
-import urllib.parse
+import time
+
 from pydbus import SessionBus
 
 # Configuration
@@ -15,7 +13,8 @@ DB_PATH = os.path.expanduser("~/.anion/context/events.db")
 
 def run_cmd(cmd):
     try:
-        return subprocess.run(cmd, shell=True, capture_output=True, text=True)
+        import shlex
+        return subprocess.run(shlex.split(cmd), shell=False, check=False, capture_output=True, text=True)
     except Exception as e:
         return str(e)
 
@@ -57,12 +56,12 @@ def test_indexing_pipeline():
     # 1. Create a file
     with open(TEST_FILE, "w") as f:
         f.write("This is a hardening test file for Anion semantic search.")
-    
+
     print(f"  Wait for indexing of {TEST_FILE}...")
     time.sleep(20) # Give it time to watch, extract, embed
-    
+
     # Check if indexed
-    count = get_db_count("file_meta", f"path LIKE '%test_hardening_file.txt'")
+    count = get_db_count("file_meta", "path LIKE '%test_hardening_file.txt'")
     if count > 0:
         print("  [OK] File indexed successfully")
     else:
@@ -84,14 +83,14 @@ def test_indexing_pipeline():
     os.remove(TEST_FILE)
     print("  Wait for deletion event processing...")
     time.sleep(5)
-    
-    count = get_db_count("file_meta", f"path LIKE '%test_hardening_file.txt'")
+
+    count = get_db_count("file_meta", "path LIKE '%test_hardening_file.txt'")
     if count == 0:
         print("  [OK] File metadata cleaned up from DB")
     else:
         print(f"  [FAIL] File still present in DB after deletion ({count} rows)")
-        
-    chunk_count = get_db_count("chunks", f"snippet LIKE '%hardening test%'")
+
+    chunk_count = get_db_count("chunks", "snippet LIKE '%hardening test%'")
     if chunk_count == 0:
         print("  [OK] Chunks cleaned up from DB")
     else:
@@ -101,17 +100,17 @@ def test_caching():
     print("[TEST] Verifying caching and invalidation...")
     bus = SessionBus()
     search = bus.get("org.anion.v1.Search", "/org/anion/v1/Search")
-    
+
     # Trigger a query
     t1_start = time.time()
     search.Search("anion", 5)
     t1_end = time.time()
-    
+
     # Second call should be faster (cached)
     t2_start = time.time()
     search.Search("anion", 5)
     t2_end = time.time()
-    
+
     dur1 = (t1_end - t1_start) * 1000
     dur2 = (t2_end - t2_start) * 1000
     print(f"  Query 1: {dur1:.2f}ms, Query 2: {dur2:.2f}ms")

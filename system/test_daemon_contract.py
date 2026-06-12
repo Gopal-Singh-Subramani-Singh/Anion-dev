@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-import os, json
+import os
+
 from aniond_client import call
+
 
 def must(ok: bool, msg: str):
     if not ok:

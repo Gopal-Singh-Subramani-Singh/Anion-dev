@@ -6,10 +6,9 @@ Validates both the frontend file system structure and the
 backend API endpoints that the UI depends on.
 """
 
+import json
 import os
 import sys
-import json
-import time
 
 # ═══════════════════════════════════════════════════════
 # Color output helpers
@@ -327,6 +326,7 @@ except ImportError:
 section("10. TypeScript Compilation")
 
 import subprocess
+
 shell_dir = os.path.join(os.path.dirname(__file__), "ui", "anion-shell")
 result = subprocess.run(
     ["npx", "tsc", "--noEmit"],

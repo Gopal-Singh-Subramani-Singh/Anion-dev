@@ -17,36 +17,33 @@ Tests cover:
 All tests use mocking — no live Ollama required.
 """
 
-import hashlib
 import json
 import os
 import sys
 import threading
 import time
 import unittest
-from unittest.mock import MagicMock, patch, PropertyMock
-from typing import Any, Dict, List, Optional
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 # Ensure system/ is on path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from anion_ollama import (
-    OllamaGateway,
+    FALLBACK_VECTOR_DIM,
+    InferenceResult,
+    ModelInfo,
     ModelManager,
     ModelState,
-    ModelInfo,
-    InferenceResult,
+    OllamaGateway,
     TTLLRUCache,
-    SecurityError,
-    sanitize_input,
+    _validate_localhost_url,
     deterministic_fallback_embed,
     deterministic_fallback_generate,
-    _validate_localhost_url,
     get_gateway,
     reset_gateway,
-    FALLBACK_VECTOR_DIM,
+    sanitize_input,
 )
-
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Helpers
@@ -55,10 +52,10 @@ from anion_ollama import (
 class MockEventLogger:
     """Captures events for assertion."""
     def __init__(self):
-        self.events: List[Dict[str, Any]] = []
+        self.events: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 
-    def log_event(self, source: str, event: str, metadata: Optional[Dict] = None):
+    def log_event(self, source: str, event: str, metadata: dict | None = None):
         with self._lock:
             self.events.append({
                 "source": source,
@@ -66,7 +63,7 @@ class MockEventLogger:
                 "metadata": metadata or {},
             })
 
-    def get_events(self, event_name: str) -> List[Dict]:
+    def get_events(self, event_name: str) -> list[dict]:
         with self._lock:
             return [e for e in self.events if e["event"] == event_name]
 

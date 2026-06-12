@@ -16,7 +16,6 @@ import sqlite3
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("anion-retrieval")
 
@@ -51,7 +50,7 @@ class MemoryRetrieval:
     def __init__(self, gateway=None, db_path: str = DB_PATH):
         self._gateway = gateway
         self._db_path = db_path
-        self._conn: Optional[sqlite3.Connection] = None
+        self._conn: sqlite3.Connection | None = None
         self._lock = threading.RLock()
 
     def _get_conn(self) -> sqlite3.Connection:
@@ -59,7 +58,7 @@ class MemoryRetrieval:
             self._conn = _ensure_db(self._db_path)
         return self._conn
 
-    def embed_text(self, text: str) -> List[float]:
+    def embed_text(self, text: str) -> list[float]:
         """Generate embedding using nomic-embed-text via gateway."""
         if self._gateway:
             try:
@@ -71,8 +70,8 @@ class MemoryRetrieval:
         return _deterministic_embed(text)
 
     def store_memory_item(self, kind: str, text: str,
-                          workspace: Optional[str] = None,
-                          metadata: Optional[Dict] = None) -> str:
+                          workspace: str | None = None,
+                          metadata: dict | None = None) -> str:
         """Embed and persist a memory item. Skips if unchanged."""
         text = (text or "").strip()
         if not text:
@@ -102,8 +101,8 @@ class MemoryRetrieval:
         return item_id
 
     def retrieve_relevant_memories(self, query_text: str,
-                                   workspace: Optional[str] = None,
-                                   limit: int = 5) -> List[Dict]:
+                                   workspace: str | None = None,
+                                   limit: int = 5) -> list[dict]:
         """Return top relevant memory items using cosine similarity."""
         if not query_text:
             return []
@@ -145,7 +144,7 @@ class MemoryRetrieval:
         return results
 
     def build_retrieval_context(self, user_input: str,
-                                current_context: Dict) -> Dict:
+                                current_context: dict) -> dict:
         """Build retrieval query and return relevant memories."""
         parts = []
         if user_input:
@@ -174,7 +173,7 @@ class MemoryRetrieval:
                 self._conn = None
 
 
-def _deterministic_embed(text: str) -> List[float]:
+def _deterministic_embed(text: str) -> list[float]:
     """Deterministic fallback embedding (hash-based, 64-dim)."""
     if not text:
         return [0.0] * FALLBACK_DIM
@@ -184,7 +183,7 @@ def _deterministic_embed(text: str) -> List[float]:
     from collections import Counter
     vec = [0.0] * FALLBACK_DIM
     for word, count in Counter(words).items():
-        h = int(hashlib.md5(word.encode("utf-8")).hexdigest(), 16)
+        h = int(hashlib.md5(word.encode("utf-8"), usedforsecurity=False).hexdigest(), 16)
         for d in range(FALLBACK_DIM):
             sign = 1.0 if ((h >> d) & 1) else -1.0
             vec[d] += sign * count
@@ -194,7 +193,7 @@ def _deterministic_embed(text: str) -> List[float]:
     return vec
 
 
-def _cosine_similarity(a: List[float], b: List[float]) -> float:
+def _cosine_similarity(a: list[float], b: list[float]) -> float:
     """Compute cosine similarity between two vectors."""
     if len(a) != len(b) or not a:
         return 0.0

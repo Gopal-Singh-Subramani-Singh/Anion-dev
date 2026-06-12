@@ -10,7 +10,6 @@ Tests:
 - Intent integration (snapshot tools in prompt)
 """
 
-import json
 import os
 import shutil
 import sys
@@ -163,8 +162,9 @@ def test_suggestion_idle_workspace():
     }
 
     # Mock the LLM having caught this state
-    from anion_coordinator import Suggestion
     import uuid
+
+    from anion_coordinator import Suggestion
     with engine._ai_lock:
         engine._ai_candidates.append(Suggestion(
             id=str(uuid.uuid4()),
@@ -205,10 +205,11 @@ def test_suggestion_repeated_switching():
             "memory_usage": 60.0,
             "recent_activity_level": 20,
         }
-        
+
         # Mock the LLM having caught this state
-        from anion_coordinator import Suggestion
         import uuid
+
+        from anion_coordinator import Suggestion
         with engine._ai_lock:
             engine._ai_candidates.append(Suggestion(
                 id=str(uuid.uuid4()),
@@ -219,7 +220,7 @@ def test_suggestion_repeated_switching():
                 created_at=state["ts"],
                 metadata={}
             ))
-            
+
         suggestions = engine.evaluate_suggestions(state)
         assert any(s["type"] == "repeated_switching" for s in suggestions), \
             "Expected repeated_switching suggestion"
@@ -250,7 +251,7 @@ def test_qos_system_stats():
 
 def test_qos_config_loading():
     """Test QoS config loading with defaults."""
-    from anion_qos import load_qos_config, DEFAULT_CONFIG
+    from anion_qos import DEFAULT_CONFIG, load_qos_config
 
     config = load_qos_config()
     assert config["enabled"] == DEFAULT_CONFIG["enabled"]
@@ -261,7 +262,7 @@ def test_qos_config_loading():
 
 def test_qos_safety_constraints():
     """Test that QoS never targets protected PIDs."""
-    from anion_qos import PROTECTED_PIDS, MIN_PID
+    from anion_qos import MIN_PID, PROTECTED_PIDS
 
     # Protected PIDs should include init
     assert 0 in PROTECTED_PIDS, "PID 0 should be protected"
@@ -433,7 +434,7 @@ def test_snapshot_preview():
         assert preview["total_changes"] > 0, "Should detect changes"
 
         # Verify original is NOT modified by preview
-        with open(main_file, "r") as f:
+        with open(main_file) as f:
             assert f.read() == "v2 modified\n", "Preview should not modify files"
     finally:
         shutil.rmtree(tmp_dir)
@@ -473,7 +474,7 @@ def test_snapshot_restore_creates_backup():
         assert restore_result.get("backup_id") is not None, "Restore should create a backup"
 
         # Verify content is restored
-        with open(main_file, "r") as f:
+        with open(main_file) as f:
             content = f.read()
         assert content == "original\n", f"Content not restored, got: {content}"
 

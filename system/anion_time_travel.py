@@ -21,10 +21,8 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 import uuid
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from anion_ct import EventLogger
@@ -94,17 +92,17 @@ class SnapshotBackend:
     def available(self) -> bool:
         return False
 
-    def create_snapshot(self, scope: Dict, label: str) -> Dict:
+    def create_snapshot(self, scope: dict, label: str) -> dict:
         raise NotImplementedError
 
-    def list_snapshots(self, scope: Optional[Dict] = None) -> List[Dict]:
+    def list_snapshots(self, scope: dict | None = None) -> list[dict]:
         raise NotImplementedError
 
-    def diff_snapshot(self, snapshot_id: str) -> Dict:
+    def diff_snapshot(self, snapshot_id: str) -> dict:
         raise NotImplementedError
 
     def restore_snapshot(self, snapshot_id: str,
-                         targets: Optional[List[str]] = None) -> Dict:
+                         targets: list[str] | None = None) -> dict:
         raise NotImplementedError
 
 
@@ -242,7 +240,7 @@ class TimeTravelEngine:
 
     # ── Create Snapshot ──
 
-    def create_snapshot(self, scope: Dict[str, Any], label: str = "") -> Dict[str, Any]:
+    def create_snapshot(self, scope: dict[str, Any], label: str = "") -> dict[str, Any]:
         """Create a snapshot with scope and label.
 
         scope dict:
@@ -361,7 +359,7 @@ class TimeTravelEngine:
 
     # ── List Snapshots ──
 
-    def list_snapshots(self, scope: Optional[Dict] = None) -> List[Dict]:
+    def list_snapshots(self, scope: dict | None = None) -> list[dict]:
         """List snapshots, optionally filtered by scope."""
         try:
             with self.logger._lock:
@@ -391,7 +389,7 @@ class TimeTravelEngine:
         except Exception:
             return []
 
-    def get_snapshot(self, snapshot_id: str) -> Optional[Dict]:
+    def get_snapshot(self, snapshot_id: str) -> dict | None:
         """Get a single snapshot by ID."""
         try:
             with self.logger._lock:
@@ -404,7 +402,7 @@ class TimeTravelEngine:
 
     # ── Diff / Preview ──
 
-    def diff_snapshot(self, snapshot_id: str) -> Dict[str, Any]:
+    def diff_snapshot(self, snapshot_id: str) -> dict[str, Any]:
         """Show what changed since the snapshot was taken."""
         snap = self.get_snapshot(snapshot_id)
         if not snap:
@@ -458,7 +456,7 @@ class TimeTravelEngine:
     # ── Restore ──
 
     def restore_snapshot(self, snapshot_id: str,
-                         targets: Optional[List[str]] = None) -> Dict[str, Any]:
+                         targets: list[str] | None = None) -> dict[str, Any]:
         """Restore from a snapshot.
 
         ALWAYS creates a backup of current state first.
@@ -547,7 +545,7 @@ class TimeTravelEngine:
     # ── Thread Snapshot ──
 
     def snapshot_thread(self, thread_slug: str, label: str = "",
-                        trigger: str = "manual") -> Dict[str, Any]:
+                        trigger: str = "manual") -> dict[str, Any]:
         """Snapshot all key files in a semantic thread."""
         # Get thread files from semantic thread engine
         thread_paths = self._get_thread_paths(thread_slug)
@@ -570,7 +568,7 @@ class TimeTravelEngine:
     # ── Workspace Snapshot ──
 
     def snapshot_workspace(self, workspace_name: str, label: str = "",
-                           trigger: str = "manual") -> Dict[str, Any]:
+                           trigger: str = "manual") -> dict[str, Any]:
         """Snapshot key files in a workspace."""
         ws_paths = self._get_workspace_paths(workspace_name)
         if not ws_paths:
@@ -592,7 +590,7 @@ class TimeTravelEngine:
     # ── Pre-Action Triggers ──
 
     def snapshot_before_action(self, action_type: str,
-                                paths: List[str]) -> Dict[str, Any]:
+                                paths: list[str]) -> dict[str, Any]:
         """Create a snapshot before a risky action (cleanup, move, delete)."""
         label = f"before-{action_type}-{_date_slug()}"
         return self.create_snapshot(
@@ -623,7 +621,7 @@ class TimeTravelEngine:
         else:
             return f"{scope_type}-{scope_id or 'snapshot'}-{date}"
 
-    def _diff_directory(self, snap_dir: str, orig_dir: str, results: Dict):
+    def _diff_directory(self, snap_dir: str, orig_dir: str, results: dict):
         """Diff a directory snapshot against the original."""
         snap_files = set()
         for root, dirs, files in os.walk(snap_dir):
@@ -659,7 +657,7 @@ class TimeTravelEngine:
             except Exception:
                 results["modified"].append(rel)
 
-    def _diff_file(self, snap_file: str, orig_file: str, results: Dict):
+    def _diff_file(self, snap_file: str, orig_file: str, results: dict):
         """Diff a single file snapshot."""
         basename = os.path.basename(orig_file)
         if not os.path.exists(orig_file):
@@ -701,7 +699,7 @@ class TimeTravelEngine:
             pass
         return total
 
-    def _get_thread_paths(self, thread_slug: str) -> List[str]:
+    def _get_thread_paths(self, thread_slug: str) -> list[str]:
         """Get file paths for a semantic thread."""
         try:
             from semantic_threads import SemanticThreadEngine
@@ -717,7 +715,7 @@ class TimeTravelEngine:
         except Exception:
             return []
 
-    def _get_workspace_paths(self, workspace_name: str) -> List[str]:
+    def _get_workspace_paths(self, workspace_name: str) -> list[str]:
         """Get file paths for a workspace."""
         try:
             with self.logger._lock:
@@ -744,7 +742,7 @@ class TimeTravelEngine:
         except Exception:
             return []
 
-    def _db_store_snapshot(self, snap_id: str, meta: Dict, snap_dir: str) -> Optional[int]:
+    def _db_store_snapshot(self, snap_id: str, meta: dict, snap_dir: str) -> int | None:
         """Store snapshot in DB."""
         meta["snapshot_dir"] = snap_dir
         try:

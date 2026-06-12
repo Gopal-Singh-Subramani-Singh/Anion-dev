@@ -12,8 +12,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'system'))
 
-from semantic_threads import SemanticThreadEngine
 from semantic_thread_audit import SemanticThreadAudit
+from semantic_threads import SemanticThreadEngine
+
 
 class TestSemanticThreadAudit(unittest.TestCase):
     def setUp(self):
@@ -41,7 +42,7 @@ class TestSemanticThreadAudit(unittest.TestCase):
         ]
         score = self.audit.compute_coherence("t1", files)
         self.assertGreater(score, 0.7)
-        
+
         # Weak coherence (single weak file, or diverse directories)
         weak_files = [
             {"canonical_path": "/src/a.py", "membership_strength": 0.1},
@@ -69,7 +70,7 @@ class TestSemanticThreadAudit(unittest.TestCase):
         # Using two distinct initial file sets to bypass _create_thread_from_files exact dedup
         tid1 = self.engine._create_thread_from_files(["f1", "f2"], {"f1": "/a.py", "f2": "/b.py"}, {}, now)
         tid2 = self.engine._create_thread_from_files(["f1", "f3"], {"f1": "/a.py", "f3": "/b.py"}, {}, now)
-        
+
         # Force them to be identical in DB
         with self.lock:
             cur = self.conn.cursor()
@@ -80,7 +81,7 @@ class TestSemanticThreadAudit(unittest.TestCase):
 
         # Run audit which should detect and merge duplicates
         self.audit.run_thread_audit()
-        
+
         # Should be merged
         threads = self.engine.list_threads(status="active")
         self.assertEqual(len(threads), 1)
@@ -89,9 +90,9 @@ class TestSemanticThreadAudit(unittest.TestCase):
         now = time.time()
         # Create an old thread that has poor naming and no usage
         tid = self.engine._create_thread_from_files(["f1"], {"f1": "/a.py"}, {}, now - (20 * 86400))
-        
+
         self.audit.run_thread_audit()
-        
+
         t = self.engine.get_thread(tid)
         self.assertEqual(t["status"], "archived")
 

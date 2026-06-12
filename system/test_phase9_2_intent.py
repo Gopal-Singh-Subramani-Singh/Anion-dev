@@ -1,9 +1,9 @@
 import json
-import sqlite3
-import pytest
 from unittest.mock import MagicMock, patch
 
+import pytest
 from anion_intent import AnionIntentService
+
 
 class DummyBus:
     def get(self, name):
@@ -30,7 +30,7 @@ def test_normalization_and_mapping(intent_service):
     # Testing "open vs code" -> "open code" via mapping and fast path
     plan_json = intent_service.CreatePlan("open vs code")
     plan = json.loads(plan_json)
-    
+
     # Due to APP_MAPPING, "vs code" becomes "code"
     # Fast path matches "open code" -> app_name="code"
     assert "code" in plan["intent"]

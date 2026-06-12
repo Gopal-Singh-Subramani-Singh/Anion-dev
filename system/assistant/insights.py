@@ -26,7 +26,7 @@ Rules:
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-insights")
 
@@ -37,11 +37,11 @@ class Insight:
     kind: str                  # stuck_debugging, build_pressure, context_switching, flow, resume_ready
     text: str                  # human-readable insight message
     confidence: float          # 0.0-1.0
-    signals: List[str] = field(default_factory=list)  # what signals contributed
+    signals: list[str] = field(default_factory=list)  # what signals contributed
     timestamp: float = 0.0
     suppress_nudges: bool = False  # if True, suppress weak nudges
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "kind": self.kind,
             "text": self.text,
@@ -75,19 +75,19 @@ class InsightEngine:
 
     def __init__(self, event_logger=None):
         self._event_logger = event_logger
-        self._last_insight: Optional[Insight] = None
-        self._last_insight_times: Dict[str, float] = {}
+        self._last_insight: Insight | None = None
+        self._last_insight_times: dict[str, float] = {}
 
     @property
-    def last_insight(self) -> Optional[Insight]:
+    def last_insight(self) -> Insight | None:
         return self._last_insight
 
     def synthesize(
         self,
-        context: Dict[str, Any],
-        continuity: Optional[Dict[str, Any]] = None,
-        memory: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Insight]:
+        context: dict[str, Any],
+        continuity: dict[str, Any] | None = None,
+        memory: dict[str, Any] | None = None,
+    ) -> Insight | None:
         """Synthesize at most one insight from combined signals.
 
         Returns the highest-confidence applicable insight, or None.
@@ -133,8 +133,8 @@ class InsightEngine:
     # ── Pattern Checks ──────────────────────────────────────────────────────
 
     def _check_stuck_debugging(
-        self, ctx: Dict, cont: Optional[Dict], mem: Optional[Dict], now: float
-    ) -> Optional[Insight]:
+        self, ctx: dict, cont: dict | None, mem: dict | None, now: float
+    ) -> Insight | None:
         """Detect: repeated same file + recent errors + long session."""
         signals = []
         confidence = 0.0
@@ -146,7 +146,7 @@ class InsightEngine:
         # Derive from recent files if counts not directly available
         if not file_counts:
             recent = ctx.get("recent_files") or []
-            counts: Dict[str, int] = {}
+            counts: dict[str, int] = {}
             for f in recent:
                 path = f.get("path", f) if isinstance(f, dict) else str(f)
                 if path:
@@ -199,8 +199,8 @@ class InsightEngine:
         )
 
     def _check_build_pressure(
-        self, ctx: Dict, cont: Optional[Dict], mem: Optional[Dict], now: float
-    ) -> Optional[Insight]:
+        self, ctx: dict, cont: dict | None, mem: dict | None, now: float
+    ) -> Insight | None:
         """Detect: high CPU + terminal/build tool active + code file modifications."""
         signals = []
         confidence = 0.0
@@ -242,8 +242,8 @@ class InsightEngine:
         )
 
     def _check_context_switching(
-        self, ctx: Dict, cont: Optional[Dict], mem: Optional[Dict], now: float
-    ) -> Optional[Insight]:
+        self, ctx: dict, cont: dict | None, mem: dict | None, now: float
+    ) -> Insight | None:
         """Detect: rapid window switching + many recent files/apps."""
         signals = []
         confidence = 0.0
@@ -277,8 +277,8 @@ class InsightEngine:
         )
 
     def _check_flow_state(
-        self, ctx: Dict, cont: Optional[Dict], mem: Optional[Dict], now: float
-    ) -> Optional[Insight]:
+        self, ctx: dict, cont: dict | None, mem: dict | None, now: float
+    ) -> Insight | None:
         """Detect: strong focus pattern — suppress weak nudges."""
         signals = []
         confidence = 0.0
@@ -320,8 +320,8 @@ class InsightEngine:
         )
 
     def _check_resume_ready(
-        self, ctx: Dict, cont: Optional[Dict], mem: Optional[Dict], now: float
-    ) -> Optional[Insight]:
+        self, ctx: dict, cont: dict | None, mem: dict | None, now: float
+    ) -> Insight | None:
         """Detect: workspace match + continuity summary + repeated file from last session."""
         if not cont:
             return None
@@ -383,8 +383,8 @@ class InsightEngine:
     # ── Phase G: Environment Insights ──
 
     def _check_layout_pressure(
-        self, ctx: Dict, cont: Optional[Dict], mem: Optional[Dict], now: float
-    ) -> Optional[Insight]:
+        self, ctx: dict, cont: dict | None, mem: dict | None, now: float
+    ) -> Insight | None:
         """Detect: too many windows on one workspace causing clutter."""
         desktop = ctx.get("desktop", {})
         if not desktop or not desktop.get("desktop_available"):

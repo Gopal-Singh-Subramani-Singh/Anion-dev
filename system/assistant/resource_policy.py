@@ -9,7 +9,7 @@ Provides resource management capabilities to the assistant:
 """
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-resource-policy")
 
@@ -22,7 +22,7 @@ class ResourcePolicyAssistant:
         self._policy = policy_engine
         self._tracker = policy_tracker
 
-    def handle_resource_query(self, context: Dict, memory: Dict) -> Dict[str, Any]:
+    def handle_resource_query(self, context: dict, memory: dict) -> dict[str, Any]:
         """Handle 'why is system slow' / 'what is using CPU' queries."""
         if not self._monitor:
             return {
@@ -75,13 +75,13 @@ class ResourcePolicyAssistant:
             "pressure": pressure,
         }
 
-    def build_focus_plan(self, context: Dict) -> Optional[Dict[str, Any]]:
+    def build_focus_plan(self, context: dict) -> dict[str, Any] | None:
         """Build a resource focus plan if applicable."""
         if not self._policy:
             return None
         return self._policy.suggest_policy(context)
 
-    def get_ambient_resource_status(self) -> Optional[str]:
+    def get_ambient_resource_status(self) -> str | None:
         """Get a compact resource status for the ambient bar."""
         if not self._tracker:
             return None

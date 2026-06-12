@@ -104,25 +104,25 @@ class TestResourceIntentClassification(unittest.TestCase):
     """Test resource control intent classification."""
 
     def test_classify_focus_compute(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("focus compute on my build")
         self.assertEqual(cls, RequestClass.RESOURCE_CONTROL_INTENT)
         self.assertEqual(sub, "focus_compute")
 
     def test_classify_throttle_background(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("throttle background apps")
         self.assertEqual(cls, RequestClass.RESOURCE_CONTROL_INTENT)
         self.assertEqual(sub, "throttle_background")
 
     def test_classify_top_processes(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("show top processes")
         self.assertEqual(cls, RequestClass.RESOURCE_CONTROL_INTENT)
         self.assertEqual(sub, "top_processes")
 
     def test_classify_reset_policies(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         cls, sub, _ = classify_request("stop throttling")
         self.assertEqual(cls, RequestClass.RESOURCE_CONTROL_INTENT)
         self.assertEqual(sub, "reset_policies")

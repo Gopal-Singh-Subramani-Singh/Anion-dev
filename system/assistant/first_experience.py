@@ -23,9 +23,8 @@ Non-negotiable:
 
 import logging
 import os
-import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 logger = logging.getLogger("anion-first-experience")
 
@@ -34,12 +33,12 @@ logger = logging.getLogger("anion-first-experience")
 class FirstExperienceResult:
     """Structured result for the first-time experience."""
     message: str
-    choices: List[Dict[str, str]] = field(default_factory=list)
+    choices: list[dict[str, str]] = field(default_factory=list)
     insight: str = ""
-    context_signals: List[str] = field(default_factory=list)
+    context_signals: list[str] = field(default_factory=list)
     wow_factor: float = 0.0  # 0.0-1.0, how surprising the insight is
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "message": self.message,
             "choices": self.choices,
@@ -68,7 +67,7 @@ class FirstExperienceEngine:
         self._first_run_completed: bool = False
         self._profile_exists: bool = False
 
-    def detect_first_meaningful_run(self, memory: Dict[str, Any]) -> bool:
+    def detect_first_meaningful_run(self, memory: dict[str, Any]) -> bool:
         """Detect if this is the first meaningful run (no user profile yet).
 
         Args:
@@ -90,9 +89,9 @@ class FirstExperienceEngine:
 
     def generate(
         self,
-        context: Dict[str, Any],
-        memory: Dict[str, Any],
-        continuity: Optional[Dict[str, Any]] = None,
+        context: dict[str, Any],
+        memory: dict[str, Any],
+        continuity: dict[str, Any] | None = None,
     ) -> FirstExperienceResult:
         """Generate the first-time experience.
 
@@ -120,10 +119,10 @@ class FirstExperienceEngine:
 
     def _scan_context(
         self,
-        context: Dict[str, Any],
-        memory: Dict[str, Any],
-        continuity: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        context: dict[str, Any],
+        memory: dict[str, Any],
+        continuity: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Extract all available signals for generating the first experience.
 
         Extracts:
@@ -133,7 +132,7 @@ class FirstExperienceEngine:
           - last session memory
           - repeated patterns
         """
-        scan: Dict[str, Any] = {
+        scan: dict[str, Any] = {
             "signals": [],
         }
 
@@ -201,7 +200,7 @@ class FirstExperienceEngine:
 
         return scan
 
-    def _generate_first_insight(self, scan: Dict[str, Any]) -> str:
+    def _generate_first_insight(self, scan: dict[str, Any]) -> str:
         """Generate a single grounded, specific, surprising insight.
 
         Rules:
@@ -282,7 +281,7 @@ class FirstExperienceEngine:
 
     def _build_guided_entry(
         self,
-        scan: Dict[str, Any],
+        scan: dict[str, Any],
         insight: str,
         is_first_run: bool,
     ) -> FirstExperienceResult:

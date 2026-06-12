@@ -22,9 +22,7 @@ import datetime as dt
 import json
 import os
 import sys
-import time
 import threading
-from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from anion_ct import EventLogger
@@ -52,7 +50,7 @@ class RecoveryEngine:
 
     # ── State Capture ──
 
-    def capture_state(self, scope: str, metadata: Optional[Dict] = None) -> Dict:
+    def capture_state(self, scope: str, metadata: dict | None = None) -> dict:
         """Capture current state for a given scope.
 
         Args:
@@ -119,7 +117,7 @@ class RecoveryEngine:
         except Exception as e:
             return {"ok": False, "error": f"Capture failed: {e}"}
 
-    def _capture_workspace_state(self) -> Dict:
+    def _capture_workspace_state(self) -> dict:
         """Capture active workspace + all active workspace metadata."""
         state = {"workspaces": [], "active_workspace_id": None}
         try:
@@ -151,7 +149,7 @@ class RecoveryEngine:
             pass
         return state
 
-    def _capture_plan_state(self) -> Dict:
+    def _capture_plan_state(self) -> dict:
         """Capture recent plan/goal state from coordinator and goals table."""
         state = {"goals": [], "coordinator_state": None}
         try:
@@ -182,7 +180,7 @@ class RecoveryEngine:
             pass
         return state
 
-    def _capture_context_state(self) -> Dict:
+    def _capture_context_state(self) -> dict:
         """Capture recent event window for context recovery."""
         state = {"events": [], "capture_window_minutes": 30}
         try:
@@ -207,7 +205,7 @@ class RecoveryEngine:
             pass
         return state
 
-    def _capture_action_state(self) -> Dict:
+    def _capture_action_state(self) -> dict:
         """Capture recent execution results and rollback info."""
         state = {"recent_actions": [], "recent_events": []}
         try:
@@ -235,7 +233,7 @@ class RecoveryEngine:
 
     # ── List Checkpoints ──
 
-    def list_checkpoints(self, scope: Optional[str] = None, limit: int = 20) -> List[Dict]:
+    def list_checkpoints(self, scope: str | None = None, limit: int = 20) -> list[dict]:
         """List available recovery checkpoints.
 
         Args:
@@ -269,7 +267,7 @@ class RecoveryEngine:
 
     # ── Get Checkpoint (full data) ──
 
-    def get_checkpoint(self, checkpoint_id: int) -> Optional[Dict]:
+    def get_checkpoint(self, checkpoint_id: int) -> dict | None:
         """Get a single checkpoint with full data."""
         try:
             with self.logger._lock:
@@ -297,7 +295,7 @@ class RecoveryEngine:
 
     # ── Restore Checkpoint ──
 
-    def restore_checkpoint(self, checkpoint_id: int) -> Dict:
+    def restore_checkpoint(self, checkpoint_id: int) -> dict:
         """Restore state from a checkpoint via deterministic reconstruction.
 
         This applies the checkpoint's captured state back to the live system.
@@ -353,7 +351,7 @@ class RecoveryEngine:
         except Exception as e:
             return {"ok": False, "error": f"Restore failed: {e}"}
 
-    def _restore_workspace_state(self, data: Dict) -> Dict:
+    def _restore_workspace_state(self, data: dict) -> dict:
         """Restore workspace state from checkpoint data."""
         items_restored = 0
         workspaces = data.get("workspaces", [])
@@ -417,7 +415,7 @@ class RecoveryEngine:
 
         return {"items_restored": items_restored, "active_workspace_id": active_ws_id}
 
-    def _restore_plan_state(self, data: Dict) -> Dict:
+    def _restore_plan_state(self, data: dict) -> dict:
         """Restore plan/goal state from checkpoint data."""
         items_restored = 0
         goals = data.get("goals", [])
@@ -451,7 +449,7 @@ class RecoveryEngine:
     # ── Cleanup ──
 
     def cleanup_old(self, max_age_hours: int = DEFAULT_MAX_AGE_HOURS,
-                    max_per_scope: int = MAX_CHECKPOINTS_PER_SCOPE) -> Dict:
+                    max_per_scope: int = MAX_CHECKPOINTS_PER_SCOPE) -> dict:
         """Remove old checkpoints beyond retention limits.
 
         Args:
@@ -540,7 +538,7 @@ class RecoveryEngine:
 
     # ── Status ──
 
-    def get_status(self) -> Dict:
+    def get_status(self) -> dict:
         """Return recovery system status."""
         try:
             with self.logger._lock:

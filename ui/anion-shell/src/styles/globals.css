@@ -1,0 +1,337 @@
+@import "./tokens.css";
+@import "./components.css";
+@import "./animations.css";
+@import "./brain.css";
+@import "./companion.css";
+
+/* ═══════════════════════════════════════════════════════
+   Anion Shell — Globals
+   Inter (UI) + JetBrains Mono (technical voice)
+   ═══════════════════════════════════════════════════════ */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  font-family: var(--font-sans);
+  background-color: var(--color-bg-base);
+  background-image:
+    radial-gradient(ellipse 90% 55% at 50% -8%, var(--bg-ambient-glow), transparent 62%),
+    radial-gradient(ellipse 70% 50% at 50% 108%, var(--bg-ambient-glow), transparent 60%);
+  background-attachment: fixed;
+  color: var(--color-text-primary);
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11"; /* Inter glyph polish */
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* Allow text selection in content areas; chrome remains non-selectable */
+body {
+  user-select: none;
+}
+.selectable, p, pre, code, .companion-message__bubble, .file-path, .mono {
+  user-select: text;
+}
+
+#root {
+  width: 100%;
+  height: 100%;
+}
+
+/* ─── Resets ─── */
+button {
+  font-family: inherit;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: inherit;
+  color: inherit;
+  padding: 0;
+}
+
+input, textarea, select {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  outline: none;
+  user-select: text;
+}
+
+input::placeholder, textarea::placeholder {
+  color: var(--color-text-muted);
+}
+
+a {
+  color: var(--color-accent-primary);
+  text-decoration: none;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+a:hover { color: var(--color-accent-hover); }
+
+/* ═══════════════════════════════════════════════════════
+   Focus rings — keyboard-only via :focus-visible
+   ═══════════════════════════════════════════════════════ */
+*:focus { outline: none; }
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+  transition: outline-offset var(--dur-fast) var(--ease-out);
+}
+
+/* ═══════════════════════════════════════════════════════
+   Reduced motion — respect user preference
+   ═══════════════════════════════════════════════════════ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════
+   Theme transition — scoped via class on <html>
+   Applied briefly during toggle, then removed.
+   ═══════════════════════════════════════════════════════ */
+html.theme-transitioning,
+html.theme-transitioning *,
+html.theme-transitioning *::before,
+html.theme-transitioning *::after {
+  transition:
+    background-color var(--dur-slow) var(--ease-spring),
+    border-color var(--dur-slow) var(--ease-spring),
+    color var(--dur-base) var(--ease-spring),
+    box-shadow var(--dur-base) var(--ease-spring) !important;
+}
+
+/* ═══════════════════════════════════════════════════════
+   Glass surfaces (use sparingly — only floating layers)
+   ═══════════════════════════════════════════════════════ */
+.glass-panel {
+  background: var(--color-bg-surface-glass);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+/* ═══════════════════════════════════════════════════════
+   Card system
+   ═══════════════════════════════════════════════════════ */
+.card {
+  background: var(--color-bg-card);
+  border: 1px solid var(--color-border-card);
+  border-radius: var(--radius-md);
+  padding: var(--spacing-4);
+  transition: background-color var(--dur-base) var(--ease-out),
+              border-color var(--dur-base) var(--ease-out),
+              box-shadow var(--dur-base) var(--ease-out),
+              transform var(--dur-base) var(--ease-out);
+}
+
+.card:hover {
+  background: var(--color-bg-card-hover);
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-card);
+  transform: translateY(-2px);
+}
+
+.card-title {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-primary);
+  margin-bottom: var(--spacing-1);
+}
+
+.card-subtitle {
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+  line-height: var(--leading-relaxed);
+}
+
+.card-meta {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+/* ═══════════════════════════════════════════════════════
+   Section headers
+   ═══════════════════════════════════════════════════════ */
+.section-label {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 1.4px;
+  margin-bottom: var(--spacing-3);
+}
+
+.section-title {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-primary);
+  letter-spacing: -0.01em;
+}
+
+/* ═══════════════════════════════════════════════════════
+   Status indicators
+   ═══════════════════════════════════════════════════════ */
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.status-dot--active  { background: var(--color-status-healthy); }
+.status-dot--warning { background: var(--color-status-warning); }
+.status-dot--error   { background: var(--color-status-error); }
+.status-dot--info    { background: var(--color-status-info); }
+.status-dot--idle    { background: var(--color-text-muted); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .status-dot--active::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    background: var(--color-status-healthy);
+    opacity: 0.35;
+    animation: dot-pulse 2.4s ease-in-out infinite;
+  }
+}
+
+@keyframes dot-pulse {
+  0%, 100% { transform: scale(1); opacity: 0.35; }
+  50% { transform: scale(1.6); opacity: 0; }
+}
+
+/* ═══════════════════════════════════════════════════════
+   Tags / Pills
+   ═══════════════════════════════════════════════════════ */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  padding: 2px 8px;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--color-accent-primary);
+  background: var(--color-accent-subtle);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-accent-muted);
+}
+
+/* ═══════════════════════════════════════════════════════
+   Empty states
+   ═══════════════════════════════════════════════════════ */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--spacing-7);
+  text-align: center;
+  gap: var(--spacing-3);
+}
+
+.empty-state-icon {
+  width: 36px;
+  height: 36px;
+  color: var(--color-text-dim);
+  opacity: 0.5;
+}
+
+.empty-state-title {
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  color: var(--color-text-secondary);
+}
+
+.empty-state-text {
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  max-width: 320px;
+  line-height: var(--leading-relaxed);
+}
+
+/* ═══════════════════════════════════════════════════════
+   Mono helpers
+   ═══════════════════════════════════════════════════════ */
+.mono {
+  font-family: var(--font-mono);
+  font-feature-settings: "zero", "ss01";
+}
+.tabular { font-variant-numeric: tabular-nums; }
+
+/* ═══════════════════════════════════════════════════════
+   Scrollbar — subtle, themed
+   ═══════════════════════════════════════════════════════ */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--color-border-strong);
+  border-radius: var(--radius-pill);
+}
+::-webkit-scrollbar-thumb:hover { background: var(--color-text-dim); }
+::-webkit-scrollbar-corner { background: transparent; }
+
+/* Firefox */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-strong) transparent;
+}
+
+/* ─── Selection ─── */
+::selection {
+  background: var(--color-accent-muted);
+  color: var(--color-text-primary);
+}
+
+/* ═══════════════════════════════════════════════════════
+   Aria toast keyframe (kept for AriaToast.tsx)
+   ═══════════════════════════════════════════════════════ */
+@keyframes ariaToastIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.96); }
+  to   { opacity: 1; transform: translateY(0)    scale(1); }
+}
+
+/* Spinner used by buttons during async ops */
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}

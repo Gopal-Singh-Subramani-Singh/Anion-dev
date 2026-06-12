@@ -26,12 +26,12 @@ import re
 import threading
 import time
 import unicodedata
-import urllib.request
 import urllib.error
+import urllib.request
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Constants
@@ -137,7 +137,7 @@ def sanitize_input(text: str, max_length: int) -> str:
 # Deterministic Fallback
 # ═══════════════════════════════════════════════════════════════════════════
 
-def deterministic_fallback_embed(text: str) -> List[float]:
+def deterministic_fallback_embed(text: str) -> list[float]:
     """Produce a deterministic 64-dim vector from text using word-frequency hashing.
 
     Same input always produces the same output. No external dependencies.
@@ -156,7 +156,7 @@ def deterministic_fallback_embed(text: str) -> List[float]:
     word_counts = Counter(words)
 
     for word, count in word_counts.items():
-        h = int(hashlib.md5(word.encode("utf-8")).hexdigest(), 16)
+        h = int(hashlib.md5(word.encode("utf-8"), usedforsecurity=False).hexdigest(), 16)
         for dim in range(FALLBACK_VECTOR_DIM):
             bit = (h >> dim) & 1
             sign = 1.0 if bit else -1.0
@@ -205,7 +205,7 @@ class InferenceResult:
     """
     ok: bool = False
     output: str = ""
-    vector: Optional[List[float]] = None
+    vector: list[float] | None = None
     error: str = ""
     latency_ms: int = 0
     model: str = ""
@@ -215,7 +215,7 @@ class InferenceResult:
     input_size: int = 0
     output_size: int = 0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         d = {
             "ok": self.ok,
             "output": self.output,
@@ -277,7 +277,7 @@ class TTLLRUCache:
         self._cache: OrderedDict = OrderedDict()  # key → (value, timestamp)
         self._lock = threading.RLock()
 
-    def get(self, key: str) -> Optional[Any]:
+    def get(self, key: str) -> Any | None:
         """Get cached value or None if missing/expired."""
         with self._lock:
             entry = self._cache.get(key)
@@ -332,10 +332,10 @@ class ModelManager:
     """
 
     def __init__(self, event_logger=None):
-        self._models: Dict[str, ModelInfo] = {}
+        self._models: dict[str, ModelInfo] = {}
         self._lock = threading.RLock()
         self._event_logger = event_logger
-        self._idle_timer: Optional[threading.Timer] = None
+        self._idle_timer: threading.Timer | None = None
         self._idle_check_running = False
 
     def get_state(self, model_name: str) -> ModelState:
@@ -344,7 +344,7 @@ class ModelManager:
             info = self._models.get(model_name)
             return info.state if info else ModelState.UNLOADED
 
-    def get_info(self, model_name: str) -> Optional[Dict[str, Any]]:
+    def get_info(self, model_name: str) -> dict[str, Any] | None:
         """Get full model info dict. Returns None if unknown."""
         with self._lock:
             info = self._models.get(model_name)
@@ -360,7 +360,7 @@ class ModelManager:
                 "inference_count": info.inference_count,
             }
 
-    def get_all_states(self) -> Dict[str, str]:
+    def get_all_states(self) -> dict[str, str]:
         """Get states of all known models."""
         with self._lock:
             return {name: info.state.value for name, info in self._models.items()}
@@ -479,7 +479,7 @@ class ModelManager:
             "reason": reason,
         })
 
-    def check_idle_models(self) -> List[str]:
+    def check_idle_models(self) -> list[str]:
         """Check for idle models and unload them. Returns list of unloaded model names."""
         unloaded = []
         now = time.time()
@@ -541,7 +541,7 @@ class ModelManager:
         """Stop the idle monitor thread."""
         self._idle_check_running = False
 
-    def _emit(self, event: str, meta: Dict[str, Any]) -> None:
+    def _emit(self, event: str, meta: dict[str, Any]) -> None:
         if self._event_logger:
             try:
                 self._event_logger.log_event("system", event, meta)
@@ -599,8 +599,8 @@ class OllamaGateway:
         prompt: str,
         model: str = "",
         system_prompt: str = "",
-        options: Optional[Dict[str, Any]] = None,
-        timeout: Optional[float] = None,
+        options: dict[str, Any] | None = None,
+        timeout: float | None = None,
         use_cache: bool = True,
     ) -> InferenceResult:
         """Generate text from a prompt via Ollama.
@@ -702,7 +702,7 @@ class OllamaGateway:
         self,
         text: str,
         model: str = "",
-        timeout: Optional[float] = None,
+        timeout: float | None = None,
         use_cache: bool = True,
     ) -> InferenceResult:
         """Generate embedding vector for text via Ollama.
@@ -798,7 +798,7 @@ class OllamaGateway:
 
     def _do_generate(
         self, prompt: str, model: str,
-        system_prompt: str, options: Optional[Dict], timeout: float,
+        system_prompt: str, options: dict | None, timeout: float,
     ) -> InferenceResult:
         """Execute the actual HTTP generate call. Returns InferenceResult."""
         body = {
@@ -959,7 +959,7 @@ class OllamaGateway:
     def _cache_key(self, prefix: str, model: str, *parts: Any) -> str:
         """Create deterministic cache key from parts."""
         h = hashlib.sha256()
-        h.update(f"{prefix}:{model}".encode("utf-8"))
+        h.update(f"{prefix}:{model}".encode())
         for p in parts:
             s = json.dumps(p, sort_keys=True) if isinstance(p, (dict, list)) else str(p or "")
             h.update(s.encode("utf-8"))
@@ -967,7 +967,7 @@ class OllamaGateway:
 
     # ── Observability ──
 
-    def _emit(self, event: str, meta: Dict[str, Any]) -> None:
+    def _emit(self, event: str, meta: dict[str, Any]) -> None:
         if self._event_logger:
             try:
                 self._event_logger.log_event("system", event, meta)
@@ -976,11 +976,11 @@ class OllamaGateway:
 
     # ── Resource Check ──
 
-    def check_system_resources(self) -> Dict[str, Any]:
+    def check_system_resources(self) -> dict[str, Any]:
         """Check available system resources. Returns basic stats."""
         try:
             # Read from /proc/meminfo (Linux)
-            with open("/proc/meminfo", "r") as f:
+            with open("/proc/meminfo") as f:
                 lines = f.readlines()
             info = {}
             for line in lines:
@@ -1019,7 +1019,7 @@ class OllamaGateway:
 # Module-level singleton (lazy init)
 # ═══════════════════════════════════════════════════════════════════════════
 
-_gateway_instance: Optional[OllamaGateway] = None
+_gateway_instance: OllamaGateway | None = None
 _gateway_lock = threading.Lock()
 
 

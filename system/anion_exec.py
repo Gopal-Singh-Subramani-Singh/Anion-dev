@@ -23,14 +23,11 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
-
-from pydbus import SessionBus
+from typing import Any
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - [%(name)s] %(levelname)s: %(message)s')
 logger = logging.getLogger("anion-exec")
@@ -72,7 +69,7 @@ _DANGEROUS_PATTERNS = [
 _DANGEROUS_TOKENS = ["|", ">", "<", "$(", "`", "&", ";", "{", "}", "&&", "||"]
 
 
-def validate_path(path_str: str, blocked_paths: Optional[List[str]] = None) -> bool:
+def validate_path(path_str: str, blocked_paths: list[str] | None = None) -> bool:
     """Ensure path is not trying to alter system directories.
 
     Returns True if path is safe, False if blocked.
@@ -108,7 +105,7 @@ def sanitize_path(path_str: str) -> str:
     return path_str
 
 
-def check_dangerous_command(cmd_str: str) -> Optional[str]:
+def check_dangerous_command(cmd_str: str) -> str | None:
     """Check if a command matches dangerous patterns.
 
     Returns the reason string if dangerous, None if safe.
@@ -121,7 +118,7 @@ def check_dangerous_command(cmd_str: str) -> Optional[str]:
     return None
 
 
-def classify_action_risk(tool: str, args: Dict[str, Any]) -> str:
+def classify_action_risk(tool: str, args: dict[str, Any]) -> str:
     """Classify an action as safe/sensitive/dangerous.
 
     Returns: 'safe', 'sensitive', or 'dangerous'
@@ -205,7 +202,7 @@ class ConfidenceRouter:
     THRESHOLD_CONFIRM = 0.4
 
     @classmethod
-    def compute_confidence(cls, tool: str, args: Dict[str, Any]) -> float:
+    def compute_confidence(cls, tool: str, args: dict[str, Any]) -> float:
         """Compute deterministic confidence score for an action. Always 0.0–1.0."""
         base = cls._TOOL_BASE_SCORES.get(tool, 0.3)
 
@@ -259,13 +256,13 @@ class ExplainabilityStore:
     MAX_EXPLANATION_SIZE = 4096  # 4KB limit
 
     def __init__(self, event_logger=None):
-        self._store: Dict[str, Dict[str, Any]] = {}  # action_id → explanation
+        self._store: dict[str, dict[str, Any]] = {}  # action_id → explanation
         self._lock = threading.RLock()
         self.event_logger = event_logger
 
     def record(self, action_id: str, intent_source: str = "",
-               reasoning: str = "", contributing_events: Optional[List[str]] = None,
-               confidence: float = 0.0, tool: str = "", args: Optional[Dict] = None) -> None:
+               reasoning: str = "", contributing_events: list[str] | None = None,
+               confidence: float = 0.0, tool: str = "", args: dict | None = None) -> None:
         """Record an explanation for an action."""
         explanation = {
             "action_id": action_id,
@@ -282,7 +279,7 @@ class ExplainabilityStore:
         with self._lock:
             self._store[action_id] = explanation
 
-    def explain(self, action_id: str) -> Dict[str, Any]:
+    def explain(self, action_id: str) -> dict[str, Any]:
         """Retrieve explanation for an action. Never crashes.
 
         Returns structured explanation or partial result with incomplete=True.
@@ -361,7 +358,7 @@ class ProcessTagger:
     """
 
     def __init__(self, event_logger=None):
-        self._mappings: Dict[int, Dict[str, Any]] = {}  # pid → mapping
+        self._mappings: dict[int, dict[str, Any]] = {}  # pid → mapping
         self._lock = threading.RLock()
         self.event_logger = event_logger
 
@@ -400,7 +397,7 @@ class ProcessTagger:
         except Exception:
             return False
 
-    def get_process_context(self, pid: int) -> Dict[str, Any]:
+    def get_process_context(self, pid: int) -> dict[str, Any]:
         """Get context for a PID. Never crashes.
 
         Returns structured result, including {found: false} for unknown PIDs.
@@ -494,12 +491,12 @@ class RollbackManager:
     """
 
     def __init__(self, event_logger=None):
-        self._snapshots: Dict[str, Dict[str, Any]] = {}  # action_id → pre-state
-        self._rollback_status: Dict[str, str] = {}  # action_id → 'pending'|'done'|'failed'
+        self._snapshots: dict[str, dict[str, Any]] = {}  # action_id → pre-state
+        self._rollback_status: dict[str, str] = {}  # action_id → 'pending'|'done'|'failed'
         self._lock = threading.RLock()
         self.event_logger = event_logger
 
-    def capture_pre_state(self, action_id: str, tool: str, args: Dict[str, Any]) -> None:
+    def capture_pre_state(self, action_id: str, tool: str, args: dict[str, Any]) -> None:
         """Capture pre-action state for potential rollback."""
         snapshot = {
             "action_id": action_id,
@@ -532,7 +529,7 @@ class RollbackManager:
             self._snapshots[action_id] = snapshot
             self._rollback_status[action_id] = "pending"
 
-    def rollback(self, action_id: str) -> Dict[str, Any]:
+    def rollback(self, action_id: str) -> dict[str, Any]:
         """Rollback an action. Idempotent: multiple calls are no-ops.
 
         Returns: {ok, action_id, duration_ms, result, ...}
@@ -620,7 +617,7 @@ class RollbackManager:
                 "duration_ms": duration_ms,
             }
 
-    def get_snapshot(self, action_id: str) -> Optional[Dict[str, Any]]:
+    def get_snapshot(self, action_id: str) -> dict[str, Any] | None:
         """Get pre-state snapshot for an action."""
         with self._lock:
             return self._snapshots.get(action_id)
@@ -662,7 +659,7 @@ class ExecutionResult:
         self.confidence = confidence
         self.route_mode = route_mode
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
             "action_id": self.action_id,
@@ -710,7 +707,7 @@ class ExecutionEngine:
         self.confidence_router = ConfidenceRouter()
 
         # Idempotency: track executed action IDs
-        self._executed_actions: Dict[str, bool] = {}
+        self._executed_actions: dict[str, bool] = {}
         self._executed_lock = threading.RLock()
 
         # Concurrency semaphore
@@ -729,7 +726,7 @@ class ExecutionEngine:
 
     # ── Public API ──
 
-    def execute_plan(self, plan: Dict[str, Any], callback=None, cancel_event=None) -> None:
+    def execute_plan(self, plan: dict[str, Any], callback=None, cancel_event=None) -> None:
         """Executes a plan step-by-step safely in a background thread.
 
         All exceptions are caught. No exception escapes to caller.
@@ -774,7 +771,7 @@ class ExecutionEngine:
             sorted_steps = [s[2] for s in indexed_steps]
 
             overall_status = "COMPLETED"
-            results: List[ExecutionResult] = []
+            results: list[ExecutionResult] = []
 
             for i, step in enumerate(sorted_steps):
                 # Global plan timeout
@@ -832,7 +829,7 @@ class ExecutionEngine:
         t = threading.Thread(target=run, daemon=True)
         t.start()
 
-    def _execute_step(self, step: Dict[str, Any], step_index: int,
+    def _execute_step(self, step: dict[str, Any], step_index: int,
                       plan_id: str) -> ExecutionResult:
         """Execute a single step with full hardening.
 
@@ -1038,7 +1035,50 @@ class ExecutionEngine:
 
     # ── Tool Execution (with safety enforcement) ──
 
-    def _run_tool(self, tool: str, args: Dict[str, Any], action_id: str = "", plan_id: str = "") -> str:
+    # Mutating exec tools (write to / change the filesystem) → write mode.
+    _WRITE_TOOLS = {"fs.create_dir", "fs.write_file", "fs.move", "fs.delete", "fs.copy"}
+    _PATH_ARGS = ("path", "src", "dest", "dst")
+
+    def _tool_paths(self, args: dict[str, Any]):
+        return tuple(args[k] for k in self._PATH_ARGS if isinstance(args.get(k), str))
+
+    def _run_tool(self, tool: str, args: dict[str, Any], action_id: str = "", plan_id: str = "") -> str:
+        """Guardrail-enforced chokepoint for every exec tool (Tier 1, Step 4).
+
+        Routes the actual work through the unified guardrail so shell/file
+        mutations pass policy → capability (incl. sensitive-path denial) →
+        audit → execute. The underlying tool's own exceptions are preserved
+        (re-raised) so :meth:`_execute_step` sees failures unchanged; a
+        guardrail *pre-execute* denial surfaces as a PermissionError.
+        """
+        try:
+            from anion_guardrail import Action, get_guardrail
+        except Exception:
+            return self._run_tool_impl(tool, args, action_id, plan_id)
+
+        action = Action(
+            kind=tool, actor="anion_exec", route="local", provider="local_ollama",
+            intent=f"exec:{tool}", paths=self._tool_paths(args),
+            path_mode="write" if tool in self._WRITE_TOOLS else "read",
+            payload={"args": args},
+        )
+        holder: dict[str, Any] = {}
+
+        def _execute(_a):
+            try:
+                return self._run_tool_impl(tool, args, action_id, plan_id)
+            except Exception as exc:  # preserve for _execute_step
+                holder["exc"] = exc
+                raise
+
+        result = get_guardrail().enforce(action, _execute)
+        if "exc" in holder:
+            raise holder["exc"]
+        if not result.allowed:
+            raise PermissionError(f"blocked by guardrail [{result.stage}]: {result.reason}")
+        return result.result
+
+    def _run_tool_impl(self, tool: str, args: dict[str, Any], action_id: str = "", plan_id: str = "") -> str:
         """Execute a single tool action with full safety enforcement.
 
         Raises on failure (caught by _execute_step).
@@ -1157,7 +1197,7 @@ class ExecutionEngine:
         else:
             raise ValueError(f"Unknown tool: {tool}")
 
-    def _run_safe_command(self, args: Dict[str, Any], action_id: str = "", plan_id: str = "") -> str:
+    def _run_safe_command(self, args: dict[str, Any], action_id: str = "", plan_id: str = "") -> str:
         """Execute a command with full safety enforcement.
 
         - Allowlist enforcement
@@ -1221,15 +1261,15 @@ class ExecutionEngine:
 
     # ── Rollback API (exposed to callers) ──
 
-    def rollback_action(self, action_id: str) -> Dict[str, Any]:
+    def rollback_action(self, action_id: str) -> dict[str, Any]:
         """Rollback a specific action by its ID."""
         return self.rollback_manager.rollback(action_id)
 
-    def explain_action(self, action_id: str) -> Dict[str, Any]:
+    def explain_action(self, action_id: str) -> dict[str, Any]:
         """Get explanation for a specific action."""
         return self.explainability.explain(action_id)
 
-    def get_process_context(self, pid: int) -> Dict[str, Any]:
+    def get_process_context(self, pid: int) -> dict[str, Any]:
         """Get context for a process by PID."""
         return self.process_tagger.get_process_context(pid)
 

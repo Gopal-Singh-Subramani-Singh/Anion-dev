@@ -4,22 +4,18 @@ import logging
 import os
 import sys
 import threading
-import urllib.request
 import uuid
-from typing import Any, Dict
 
 import gi
-gi.require_version('GLib', '2.0')
-from gi.repository import GLib
 
+gi.require_version('GLib', '2.0')
+import sqlite3
+import time
+
+from anion_exec import ConfidenceRouter, ExecutionEngine
+from gi.repository import GLib
 from pydbus import SessionBus
 from pydbus.generic import signal
-
-import time
-from anion_exec import ExecutionEngine, ConfidenceRouter
-
-import sqlite3
-import shlex
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - [%(name)s] %(levelname)s: %(message)s')
 logger = logging.getLogger("anion-intent")
@@ -119,9 +115,9 @@ class AnionIntentService:
         self.bus = bus
         self.executor = ExecutionEngine(self.bus)
         self.active_executions = {} # plan_id -> threading.Event (cancel signal)
-        
+
         self._init_db()
-        
+
         try:
             from anion_ct import EventLogger
             self.event_logger = EventLogger()
@@ -152,11 +148,11 @@ class AnionIntentService:
 
     def _query_ollama(self, query: str, context_text: str, search_text: str) -> dict:
         import re as _re
-        
+
         # 1. Normalization (PART 1)
         lq = query.lower().strip()
         lq = _re.sub(r'\s+', ' ', lq)
-        
+
         if self.event_logger:
             self.event_logger.log_event("system", "intent.normalized", {"original_input": query, "normalized_input": lq})
 
@@ -229,16 +225,16 @@ class AnionIntentService:
             # Pattern: Create a folder [F] ... and put a file [G] ...
             f_match = _re.search(r'(?:folder|directory)\s+(?:named\s+)?[\'"]?([/\w.-]+)', lq)
             g_match = _re.search(r'(?:file)\s+(?:named\s+)?[\'"]?([/\w.-]+)', lq)
-            
+
             folder = f_match.group(1) if f_match else "new_folder"
             filename = g_match.group(1) if g_match else "note.txt"
-            
+
             # Ensure path logic
             if not folder.startswith("/") and "in /tmp" in lq:
                 folder = f"/tmp/{folder}"
-            
+
             full_file_path = f"{folder}/{filename}"
-            
+
             return {
                 "intent": f"Create folder {folder} and file {filename} (Deterministic)",
                 "intent_class": "filesystem",
@@ -375,7 +371,7 @@ class AnionIntentService:
                 content = match.group(0)
 
             plan_data = json.loads(content)
-            
+
             # Plan Validation Layer
             if "intent" not in plan_data or "steps" not in plan_data:
                 raise ValueError("Invalid schema returned by LLM")
@@ -385,12 +381,12 @@ class AnionIntentService:
                 if self.event_logger:
                     self.event_logger.log_event("system", "intent.plan_invalid", {"reason": "empty_plan", "raw_plan_summary": str(plan_data)[:200], "normalized_input": lq})
                 raise ValueError("Plan contains no steps")
-                
-            valid_tools = {"fs.create_dir", "fs.move", "fs.open_file", "search.query", "context.get_recent", 
-                           "system.run_safe_command", "snapshot.create", "snapshot.restore", "snapshot.list", 
-                           "triage.start_scan", "triage.move_to_trash", "triage.resolve_duplicates", 
+
+            valid_tools = {"fs.create_dir", "fs.move", "fs.open_file", "search.query", "context.get_recent",
+                           "system.run_safe_command", "snapshot.create", "snapshot.restore", "snapshot.list",
+                           "triage.start_scan", "triage.move_to_trash", "triage.resolve_duplicates",
                            "triage.restore_from_trash", "triage.undo_action", "system.sleep"}
-                           
+
             for step in plan_data["steps"]:
                 t = step.get("tool")
                 if t not in valid_tools:
@@ -406,7 +402,7 @@ class AnionIntentService:
                 if self.event_logger:
                     self.event_logger.log_event("system", "intent.plan_invalid", {"reason": "vague_plan", "normalized_input": lq, "raw_plan_summary": str(plan_data)[:200]})
                 raise ValueError("Vague plan intent")
-                
+
             plan_data["original_input"] = query
             plan_data["normalized_input"] = lq
             plan_data["classified_as"] = "llm_fallback"
@@ -431,7 +427,7 @@ class AnionIntentService:
 
     def CreatePlan(self, query: str) -> str:
         logger.info(f"CreatePlan called for query: {query}")
-        
+
         # 1. Fetch Context
         context_text = ""
         try:
@@ -461,11 +457,11 @@ class AnionIntentService:
                 if ws.get("entities"):
                     primary_files = [e["entity_id"] for e in ws["entities"] if e.get("entity_type") == "file" and e.get("role") == "primary_file"]
                     other_files = [e["entity_id"] for e in ws["entities"] if e.get("entity_type") == "file" and e.get("role") != "primary_file"]
-                    
+
                     hist_json = ws_srv.GetWorkspaceHistory(ws_id, 5)
                     hist = _json.loads(hist_json) if hist_json else []
                     hist_str = ", ".join([f"{h.get('event_type')} on {h.get('entity_id')}" for h in hist])
-                    
+
                     workspace_text = f"Active workspace: {ws_name}\nPrimary files: {', '.join(primary_files)}\nOther tracked files: {', '.join(other_files[:10])}\nRecent activity: {hist_str}"
         except Exception as e:
             logger.warning(f"Could not reach Workspace service: {e}")
@@ -511,10 +507,10 @@ class AnionIntentService:
         # 5. Ask LLM
         full_context = "\n".join(filter(None, [context_text, workspace_text, memory_text]))
         plan_data = self._query_ollama(query, full_context, search_text)
-        
+
         plan_id = str(uuid.uuid4())
         steps = plan_data.get("steps", [])
-        
+
         # Calculate confidence and initialize step status
         plan_confidence = 1.0
         for s in steps:
@@ -543,16 +539,16 @@ class AnionIntentService:
             "normalized_input": plan_data.get("normalized_input", ""),
             "classified_as": plan_data.get("classified_as", "unknown")
         }
-        
+
         cur = self.conn.cursor()
         cur.execute("""INSERT INTO plans (id, query, intent, intent_class, steps_json, status, approved, 
                                          original_input, normalized_input, classified_as) 
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (plan_id, query, plan_record["intent"], plan_record["intent_class"], json.dumps(steps), 
-                     plan_record["status"], approved, plan_record["original_input"], 
+                    (plan_id, query, plan_record["intent"], plan_record["intent_class"], json.dumps(steps),
+                     plan_record["status"], approved, plan_record["original_input"],
                      plan_record["normalized_input"], plan_record["classified_as"]))
         self.conn.commit()
-        
+
         if self.event_logger:
             self.event_logger.log_event("system", "intent.plan_created", {"plan_id": plan_id, "query": query})
             self.event_logger.log_event("system", "intent.plan_routed", {
@@ -562,9 +558,9 @@ class AnionIntentService:
             })
             if approved:
                 self.event_logger.log_event("system", "intent.plan_approved", {"plan_id": plan_id, "reason": "auto_routed"})
-            
+
         GLib.idle_add(self.PlanCreated, plan_id, query)
-        
+
         return json.dumps(plan_record)
 
     def ApprovePlan(self, plan_id: str) -> bool:
@@ -590,14 +586,14 @@ class AnionIntentService:
         row = cur.fetchone()
         if not row:
             return False
-            
+
         plan = dict(row)
         plan["steps"] = json.loads(plan["steps_json"])
-        
+
         if not plan["approved"]:
             logger.warning(f"Execution blocked: Plan {plan_id} not approved!")
             return False
-            
+
         if plan["status"] in ("EXECUTING", "COMPLETED"):
             logger.warning(f"Execution blocked: Plan {plan_id} is already {plan['status']}!")
             return False
@@ -606,18 +602,18 @@ class AnionIntentService:
         # Update status to EXECUTING
         cur.execute("UPDATE plans SET status = 'EXECUTING' WHERE id = ?", (plan_id,))
         self.conn.commit()
-        
+
         cancel_event = threading.Event()
         self.active_executions[plan_id] = cancel_event
-        
+
         start_time = time.time()
         if self.event_logger:
             self.event_logger.log_event("system", "intent.execution_started", {"plan_id": plan_id})
         GLib.idle_add(self.ExecutionStarted, plan_id)
-        
+
         def execution_callback(status, steps_final):
             cur = self.conn.cursor()
-            cur.execute("UPDATE plans SET status = ?, steps_json = ? WHERE id = ?", 
+            cur.execute("UPDATE plans SET status = ?, steps_json = ? WHERE id = ?",
                         (status, json.dumps(steps_final), plan_id))
             self.conn.commit()
             self.active_executions.pop(plan_id, None)
@@ -701,7 +697,7 @@ def main():
     service = AnionIntentService(bus)
     bus.publish("org.anion.v1.Intent", service)
     logger.info("D-Bus service org.anion.v1.Intent started.")
-    
+
     loop = GLib.MainLoop()
     try:
         loop.run()

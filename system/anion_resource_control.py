@@ -19,11 +19,31 @@ import subprocess
 import sys
 import threading
 import time
-import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from anion_ct import EventLogger
+
+# ── ai_policy migration ──
+# When two or more candidate resource policies could apply at once
+# (e.g. build_priority and focus_compute both match), ask
+# ai_policy.decide() to pick the most context-appropriate one. The
+# deterministic priority order remains the authoritative fallback for
+# clear winners and for every failure mode.
+# Set ANION_RESOURCE_POLICY_AMBIGUITY=0 to disable the AI tier entirely.
+
+try:
+    from ai_policy import decide as _ai_policy_decide  # noqa: F401
+except Exception:  # pragma: no cover — defensive
+    _ai_policy_decide = None  # type: ignore
+
+try:
+    POLICY_AMBIGUITY = float(
+        os.environ.get("ANION_RESOURCE_POLICY_AMBIGUITY", "0.10")
+    )
+except Exception:
+    POLICY_AMBIGUITY = 0.10
+
 
 try:
     import psutil
@@ -89,11 +109,11 @@ class ResourceMonitor:
     def __init__(self, logger: EventLogger):
         self.logger = logger
         self._lock = threading.Lock()
-        self._last_sample: Dict = {}
+        self._last_sample: dict = {}
         self._last_sample_ts: float = 0.0
         self._sample_ttl: float = 3.0
 
-    def snapshot(self) -> Dict[str, Any]:
+    def snapshot(self) -> dict[str, Any]:
         """Full system resource snapshot."""
         now = time.time()
         with self._lock:
@@ -106,9 +126,17 @@ class ResourceMonitor:
             "memory_total_mb": 0,
             "memory_used_mb": 0,
             "swap_percent": 0.0,
+            "disk_percent": 0.0,
             "load_avg": [0.0, 0.0, 0.0],
             "ts": _iso_now(),
         }
+
+        try:
+            import shutil
+            total, used, free = shutil.disk_usage("/")
+            stats["disk_percent"] = round((used / total) * 100.0, 1)
+        except Exception:
+            pass
 
         if HAS_PSUTIL:
             try:
@@ -131,7 +159,7 @@ class ResourceMonitor:
 
         return stats
 
-    def top_processes(self, limit: int = 5) -> List[Dict[str, Any]]:
+    def top_processes(self, limit: int = 5) -> list[dict[str, Any]]:
         """Get top processes by CPU usage."""
         if not HAS_PSUTIL:
             return []
@@ -157,7 +185,7 @@ class ResourceMonitor:
         procs.sort(key=lambda p: p["cpu_percent"], reverse=True)
         return procs[:limit]
 
-    def detect_pressure(self) -> Optional[Dict[str, Any]]:
+    def detect_pressure(self) -> dict[str, Any] | None:
         """Detect resource pressure states.
 
         Returns pressure info or None if system is nominal.
@@ -215,7 +243,7 @@ class ResourceMonitor:
             "severity": "critical" if any(p["type"].endswith("critical") for p in pressures) else "elevated",
         }
 
-    def _read_proc_fallback(self, stats: Dict):
+    def _read_proc_fallback(self, stats: dict):
         """Fallback to /proc for resource data."""
         try:
             stats["load_avg"] = list(os.getloadavg())
@@ -225,7 +253,7 @@ class ResourceMonitor:
             pass
 
         try:
-            with open("/proc/meminfo", "r") as f:
+            with open("/proc/meminfo") as f:
                 for line in f:
                     if line.startswith("MemTotal:"):
                         stats["memory_total_mb"] = int(line.split()[1]) // 1024
@@ -256,10 +284,23 @@ class ResourcePolicyEngine:
         self.logger = logger
         self.monitor = monitor
 
-    def suggest_policy(self, context: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def suggest_policy(self, context: dict[str, Any]) -> dict[str, Any] | None:
         """Suggest a resource management policy based on current conditions.
 
         Returns a policy suggestion or None if no action needed.
+
+        Pipeline:
+          1. Detect pressure & enumerate every applicable candidate
+             policy (build_priority / focus_compute / pressure_alert).
+          2. If one candidate clearly dominates by priority, return it
+             (rule path, no model consulted).
+          3. If multiple candidates land within ``POLICY_AMBIGUITY`` of
+             the top, ask ``ai_policy.decide()`` to pick the most
+             context-appropriate one. The rule pick is the fallback.
+
+        The returned dict carries a ``decision_source`` key tagging how
+        the pick was made: "rule" | "rule:dominant" | "policy:llm" |
+        "policy:cache" | "policy:fallback".
         """
         pressure = self.monitor.detect_pressure()
         if not pressure:
@@ -281,11 +322,13 @@ class ResourcePolicyEngine:
             if p["name"] in BUILD_PROCESS_NAMES and p["cpu_percent"] > 20
         ]
 
-        active_app = context.get("active_app", "") or context.get("active_window", "")
+        # ── Candidate enumeration (all applicable policies) ──
+        candidates: list[dict[str, Any]] = []
 
         if build_procs and background_hogs:
-            return {
+            candidates.append({
                 "policy_type": "build_priority",
+                "priority": 0.95,
                 "title": "Prioritize current build",
                 "description": (
                     f"Your build ({build_procs[0]['name']}) is competing with "
@@ -299,15 +342,16 @@ class ResourcePolicyEngine:
                 "reversible": True,
                 "severity": severity,
                 "top_processes": top[:5],
-            }
+            })
 
         if background_hogs and severity == "critical":
-            return {
+            candidates.append({
                 "policy_type": "focus_compute",
+                "priority": 0.85,
                 "title": "Focus compute on current work",
                 "description": (
-                    f"System is under heavy load. "
-                    f"Background apps are consuming significant resources."
+                    "System is under heavy load. "
+                    "Background apps are consuming significant resources."
                 ),
                 "actions": [
                     {"kind": "renice", "process": p["name"], "pid": p["pid"], "value": 10}
@@ -317,11 +361,12 @@ class ResourcePolicyEngine:
                 "reversible": True,
                 "severity": severity,
                 "top_processes": top[:5],
-            }
+            })
 
-        if severity == "critical":
-            return {
+        if severity == "critical" and top:
+            candidates.append({
                 "policy_type": "pressure_alert",
+                "priority": 0.50,
                 "title": "System under pressure",
                 "description": (
                     f"System resources are critically constrained. "
@@ -332,11 +377,120 @@ class ResourcePolicyEngine:
                 "reversible": True,
                 "severity": severity,
                 "top_processes": top[:5],
-            }
+            })
 
-        return None
+        return self._pick_policy(candidates, context)
 
-    def build_resource_plan(self, policy: Dict[str, Any]) -> Dict[str, Any]:
+    # ── ai_policy-aware policy selection ─────────────────────────────
+
+    def _pick_policy(
+        self,
+        candidates: list[dict[str, Any]],
+        context: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Pick the best policy from ``candidates``.
+
+        See ``suggest_policy`` for the contract. Never raises; always
+        returns the rule pick on failure.
+        """
+        if not candidates:
+            return None
+
+        # Rule pick = highest priority. Stable so the legacy cascade
+        # order is preserved when priorities tie exactly.
+        ordered = sorted(candidates, key=lambda c: c["priority"], reverse=True)
+        rule_pick = dict(ordered[0])  # shallow copy so we can annotate
+
+        if len(ordered) == 1:
+            rule_pick["decision_source"] = "rule"
+            return rule_pick
+
+        # Disable: AMBIGUITY <= 0 means "always rule".
+        if POLICY_AMBIGUITY <= 0 or _ai_policy_decide is None:
+            rule_pick["decision_source"] = "rule:dominant"
+            return rule_pick
+
+        top_p = rule_pick["priority"]
+        contested = [c for c in ordered if (top_p - c["priority"]) <= POLICY_AMBIGUITY]
+
+        # Clear winner: top dominates by more than AMBIGUITY.
+        if len(contested) <= 1:
+            rule_pick["decision_source"] = "rule:dominant"
+            return rule_pick
+
+        labels = [c["policy_type"] for c in contested]
+        active_app = (context or {}).get("active_app") or (context or {}).get("active_window") or ""
+        ws = (context or {}).get("workspace") or ""
+        cache_key = (
+            "resource_policy:"
+            + "|".join(sorted(labels))
+            + f"|app={active_app[:40]}|ws={ws}"
+        )
+
+        # Hint each option with its description so the model has signal.
+        hints = {c["policy_type"]: (c.get("description", "")[:160]) for c in contested}
+
+        situation = self._format_policy_situation(contested, context)
+
+        try:
+            d = _ai_policy_decide(
+                situation=situation,
+                options=labels,
+                fallback=lambda: (
+                    rule_pick["policy_type"],
+                    f"rule fallback (max priority={rule_pick['priority']:.2f})",
+                ),
+                hints=hints,
+                cache_key=cache_key,
+                ttl=60.0,
+                timeout=2.5,
+            )
+        except Exception:
+            rule_pick["decision_source"] = "policy:fallback"
+            return rule_pick
+
+        # Resolve chosen back to its candidate.
+        for c in contested:
+            if c["policy_type"] == d.chosen:
+                picked = dict(c)
+                picked["decision_source"] = f"policy:{d.source}"
+                return picked
+
+        # Fallback returned something not in contested: rule pick.
+        rule_pick["decision_source"] = "policy:fallback"
+        return rule_pick
+
+    @staticmethod
+    def _format_policy_situation(
+        contested: list[dict[str, Any]],
+        context: dict[str, Any],
+    ) -> str:
+        """Build a small situation string for ai_policy. Kept short."""
+        ctx = context or {}
+        bits: list[str] = []
+        active_app = ctx.get("active_app") or ctx.get("active_window")
+        if active_app:
+            bits.append(f"active={active_app[:40]}")
+        ws = ctx.get("workspace") or ctx.get("workspace_name")
+        if ws:
+            bits.append(f"workspace={ws}")
+        focus = ctx.get("focus_state")
+        if focus:
+            bits.append(f"focus={focus}")
+
+        ctx_line = ", ".join(bits) if bits else "(no context)"
+
+        candidates_line = "; ".join(
+            f"{c['policy_type']} (priority={c['priority']:.2f}, severity={c.get('severity', 'normal')})"
+            for c in contested
+        )
+
+        return (
+            "Pick the resource policy most appropriate for the user's "
+            "current situation. Context: " + ctx_line + ". Candidates: " + candidates_line
+        )
+
+    def build_resource_plan(self, policy: dict[str, Any]) -> dict[str, Any]:
         """Build a structured plan from a policy suggestion."""
         steps = []
 
@@ -392,7 +546,7 @@ class CgroupController:
 
     def __init__(self, logger: EventLogger):
         self.logger = logger
-        self._cgroup_available: Optional[bool] = None
+        self._cgroup_available: bool | None = None
 
     def is_available(self) -> bool:
         """Check if cgroup v2 is available."""
@@ -403,7 +557,7 @@ class CgroupController:
         )
         return self._cgroup_available
 
-    def apply_renice(self, pid: int, process_name: str, nice_value: int) -> Dict[str, Any]:
+    def apply_renice(self, pid: int, process_name: str, nice_value: int) -> dict[str, Any]:
         """Apply nice value to a process."""
         if _is_protected(process_name):
             return {"ok": False, "error": f"Cannot renice protected process: {process_name}"}
@@ -442,7 +596,7 @@ class CgroupController:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    def apply_ionice(self, pid: int, process_name: str, io_class: str = "idle") -> Dict[str, Any]:
+    def apply_ionice(self, pid: int, process_name: str, io_class: str = "idle") -> dict[str, Any]:
         """Apply IO priority to a process."""
         if _is_protected(process_name):
             return {"ok": False, "error": f"Cannot ionice protected process: {process_name}"}
@@ -470,16 +624,16 @@ class CgroupController:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    def reset_nice(self, pid: int, process_name: str) -> Dict[str, Any]:
+    def reset_nice(self, pid: int, process_name: str) -> dict[str, Any]:
         """Reset nice value to 0."""
         return self.apply_renice(pid, process_name, 0)
 
-    def reset_ionice(self, pid: int, process_name: str) -> Dict[str, Any]:
+    def reset_ionice(self, pid: int, process_name: str) -> dict[str, Any]:
         """Reset IO priority to default (best-effort)."""
         return self.apply_ionice(pid, process_name, "best-effort")
 
-    def apply_limit(self, target: Dict, cpu_quota: Optional[int] = None,
-                    memory_max: Optional[str] = None) -> Dict[str, Any]:
+    def apply_limit(self, target: dict, cpu_quota: int | None = None,
+                    memory_max: str | None = None) -> dict[str, Any]:
         """Apply cgroup limits. Requires cgroup v2."""
         if not self.is_available():
             return {"ok": False, "error": "cgroup v2 not available"}
@@ -491,7 +645,7 @@ class CgroupController:
         # cgroup v2 requires root — we use renice/ionice as safe fallback
         return {"ok": False, "error": "cgroup control requires elevated privileges — use renice/ionice instead"}
 
-    def reset_limit(self, target: Dict) -> Dict[str, Any]:
+    def reset_limit(self, target: dict) -> dict[str, Any]:
         """Reset cgroup limits."""
         pid = target.get("pid", 0)
         proc_name = target.get("process", "")
@@ -508,11 +662,11 @@ class ActivePolicyTracker:
 
     def __init__(self, logger: EventLogger):
         self.logger = logger
-        self._active_policies: Dict[str, Dict] = {}
+        self._active_policies: dict[str, dict] = {}
         self._lock = threading.Lock()
 
-    def activate_policy(self, policy_id: str, policy: Dict[str, Any],
-                        duration_minutes: int = 30) -> Dict:
+    def activate_policy(self, policy_id: str, policy: dict[str, Any],
+                        duration_minutes: int = 30) -> dict:
         """Activate a resource policy with timeout."""
         now = time.time()
         expires = now + (duration_minutes * 60)
@@ -544,7 +698,7 @@ class ActivePolicyTracker:
 
         return record
 
-    def deactivate_policy(self, policy_id: str, cgroup: CgroupController) -> Dict:
+    def deactivate_policy(self, policy_id: str, cgroup: CgroupController) -> dict:
         """Deactivate a resource policy, resetting all limits."""
         with self._lock:
             policy = self._active_policies.pop(policy_id, None)
@@ -591,12 +745,12 @@ class ActivePolicyTracker:
 
         return len(expired)
 
-    def list_active(self) -> List[Dict]:
+    def list_active(self) -> list[dict]:
         """List all active policies."""
         with self._lock:
             return list(self._active_policies.values())
 
-    def get_ambient_status(self) -> Optional[str]:
+    def get_ambient_status(self) -> str | None:
         """Get a compact status string for the ambient bar."""
         with self._lock:
             if not self._active_policies:
@@ -616,7 +770,7 @@ class ActivePolicyTracker:
                 pass
             return title
 
-    def _db_store(self, record: Dict):
+    def _db_store(self, record: dict):
         """Store policy in DB."""
         try:
             with self.logger._lock:

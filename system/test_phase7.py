@@ -10,10 +10,8 @@ Tests: Schema, Devices, Memory, Sync, Clipboard, Workspace Extensions,
 import datetime as dt
 import json
 import os
-import sqlite3
 import sys
 import tempfile
-import uuid
 
 # Ensure local imports work
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -321,7 +319,7 @@ def test_sync_category_enable_disable():
     from anion_sync import SyncEngine
     logger = get_test_logger()
     engine = SyncEngine(logger)
-    
+
     # Disable first to ensure clean state
     engine.set_category_enabled("workspace_pointer", False)
     assert_true(not engine.is_category_enabled("workspace_pointer"), "Should be disabled")
@@ -340,18 +338,18 @@ def test_sync_category_enable_disable():
 
 def test_sync_receive_payload():
     print("[sync] test_sync_receive_payload")
-    from anion_sync import SyncEngine
     from anion_devices import DeviceEngine
+    from anion_sync import SyncEngine
     logger = get_test_logger()
-    
+
     # Register and trust a device
     dev_engine = DeviceEngine(logger)
     device = dev_engine.register_device("remote-laptop", "laptop")
     dev_engine.trust_device(device["device_id"])
-    
+
     sync_engine = SyncEngine(logger)
     sync_engine.set_category_enabled("workspace_metadata", True)
-    
+
     data = json.dumps([{"id": 1, "name": "Remote WS", "status": "active"}])
     result = sync_engine.receive_sync_payload(device["device_id"], "workspace_metadata", data)
     assert_true(result.get("ok"), "receive should succeed")
@@ -364,7 +362,7 @@ def test_sync_receive_untrusted():
     logger = get_test_logger()
     engine = SyncEngine(logger)
     engine.set_category_enabled("workspace_metadata", True)
-    
+
     result = engine.receive_sync_payload("unknown-device-id", "workspace_metadata", '{}')
     assert_true(not result.get("ok"), "Should reject untrusted device")
     assert_true("untrusted" in result.get("error", "").lower() or "not trusted" in result.get("error", "").lower(),
@@ -373,18 +371,18 @@ def test_sync_receive_untrusted():
 
 def test_sync_log():
     print("[sync] test_sync_log")
-    from anion_sync import SyncEngine
     from anion_devices import DeviceEngine
+    from anion_sync import SyncEngine
     logger = get_test_logger()
-    
+
     dev_engine = DeviceEngine(logger)
     device = dev_engine.register_device("log-test", "laptop")
     dev_engine.trust_device(device["device_id"])
-    
+
     sync_engine = SyncEngine(logger)
     sync_engine.set_category_enabled("workspace_pointer", True)
     sync_engine.receive_sync_payload(device["device_id"], "workspace_pointer", '{"workspace_id": 1}')
-    
+
     log = sync_engine.get_sync_log(limit=5)
     assert_true(len(log) >= 1, "Should have at least 1 sync log entry")
     assert_eq(log[0]["direction"], "incoming")
@@ -395,7 +393,7 @@ def test_sync_disabled_category():
     from anion_sync import SyncEngine
     logger = get_test_logger()
     engine = SyncEngine(logger)
-    
+
     # Make sure category is explicitly disabled
     engine.set_category_enabled("workspace_pointer", False)
     result = engine.prepare_sync_payload("workspace_pointer")
@@ -411,7 +409,7 @@ def test_clipboard_store_state():
     from anion_clipboard_sync import ClipboardSyncEngine
     logger = get_test_logger()
     engine = ClipboardSyncEngine(logger)
-    
+
     result = engine.store_clipboard_state("device-1", "Hello World", "text")
     assert_true(result.get("ok"), "store should succeed")
     assert_true(result.get("clip_id") is not None, "Should return clip_id")
@@ -422,7 +420,7 @@ def test_clipboard_size_limit():
     from anion_clipboard_sync import ClipboardSyncEngine
     logger = get_test_logger()
     engine = ClipboardSyncEngine(logger)
-    
+
     large_content = "x" * 100000  # 100KB > 64KB limit
     result = engine.store_clipboard_state("device-1", large_content, "text")
     assert_true(not result.get("ok"), "Should reject oversized content")
@@ -434,11 +432,11 @@ def test_clipboard_opt_in():
     from anion_clipboard_sync import ClipboardSyncEngine
     logger = get_test_logger()
     engine = ClipboardSyncEngine(logger)
-    
+
     # Force disabled state for test
     engine.enabled = False
     assert_true(not engine.enabled, "Should be disabled")
-    
+
     result = engine.sync_clipboard("local-device")
     assert_true(not result.get("ok"), "Should fail when disabled")
 
@@ -448,10 +446,10 @@ def test_clipboard_latest_remote():
     from anion_clipboard_sync import ClipboardSyncEngine
     logger = get_test_logger()
     engine = ClipboardSyncEngine(logger)
-    
+
     engine.store_clipboard_state("device-a", "old content", "text")
     engine.store_clipboard_state("device-b", "new content", "text")
-    
+
     latest = engine.get_latest_remote_clipboard(exclude_device_id="device-b")
     assert_eq(latest.get("content"), "old content", "Should get latest from other device")
     assert_eq(latest.get("device_id"), "device-a")
@@ -462,14 +460,14 @@ def test_clipboard_receive_trusted():
     from anion_clipboard_sync import ClipboardSyncEngine
     from anion_devices import DeviceEngine
     logger = get_test_logger()
-    
+
     dev = DeviceEngine(logger)
     device = dev.register_device("trusted-dev", "desktop")
     dev.trust_device(device["device_id"])
-    
+
     clip = ClipboardSyncEngine(logger)
     clip.enabled = True
-    
+
     result = clip.receive_clipboard(device["device_id"], "Trusted Clipboard Text", "text")
     assert_true(result.get("ok"), "Should accept from trusted device")
 
@@ -479,14 +477,14 @@ def test_clipboard_receive_untrusted():
     from anion_clipboard_sync import ClipboardSyncEngine
     from anion_devices import DeviceEngine
     logger = get_test_logger()
-    
+
     dev = DeviceEngine(logger)
     device = dev.register_device("untrusted-dev", "desktop")
     # NOT trusting
-    
+
     clip = ClipboardSyncEngine(logger)
     clip.enabled = True
-    
+
     result = clip.receive_clipboard(device["device_id"], "Untrusted Clipboard", "text")
     assert_true(not result.get("ok"), "Should reject from untrusted device")
 
@@ -497,22 +495,22 @@ def test_clipboard_receive_untrusted():
 
 def test_remote_workspaces_list():
     print("\n[workspace] test_remote_workspaces_list")
-    from anion_workspace import WorkspaceEngine
     from anion_devices import DeviceEngine
     from anion_sync import SyncEngine
+    from anion_workspace import WorkspaceEngine
     logger = get_test_logger()
-    
+
     # Register + trust device
     dev = DeviceEngine(logger)
     device = dev.register_device("remote-ws-dev", "laptop")
     dev.trust_device(device["device_id"])
-    
+
     # Simulate incoming workspace metadata sync
     sync = SyncEngine(logger)
     sync.set_category_enabled("workspace_metadata", True)
     ws_data = json.dumps([{"id": 1, "name": "MyProject", "status": "active"}])
     sync.receive_sync_payload(device["device_id"], "workspace_metadata", ws_data)
-    
+
     # Test remote listing
     ws_engine = WorkspaceEngine(logger, graph=None)
     remotes = ws_engine.list_remote_workspaces()
@@ -523,20 +521,20 @@ def test_remote_workspaces_list():
 
 def test_resume_remote_workspace():
     print("[workspace] test_resume_remote_workspace")
-    from anion_workspace import WorkspaceEngine
     from anion_devices import DeviceEngine
     from anion_sync import SyncEngine
+    from anion_workspace import WorkspaceEngine
     logger = get_test_logger()
-    
+
     dev = DeviceEngine(logger)
     device = dev.register_device("resume-dev", "laptop")
     dev.trust_device(device["device_id"])
-    
+
     sync = SyncEngine(logger)
     sync.set_category_enabled("workspace_metadata", True)
     ws_data = json.dumps([{"id": 42, "name": "RemoteProject", "status": "active", "entity_ids": ["/nonexistent/file.py"]}])
     sync.receive_sync_payload(device["device_id"], "workspace_metadata", ws_data)
-    
+
     ws_engine = WorkspaceEngine(logger, graph=None)
     result = ws_engine.resume_remote_workspace(device["device_id"], 42)
     assert_true("error" not in result, "Should not error")
@@ -556,16 +554,16 @@ def test_coordinator_remote_workspace_suggestion():
     from anion_devices import DeviceEngine
     from anion_sync import SyncEngine
     logger = get_test_logger()
-    
+
     dev = DeviceEngine(logger)
     device = dev.register_device("coord-remote", "laptop")
     dev.trust_device(device["device_id"])
-    
+
     sync = SyncEngine(logger)
     sync.set_category_enabled("workspace_metadata", True)
     ws_data = json.dumps([{"id": 1, "name": "CoordProject", "status": "active"}])
     sync.receive_sync_payload(device["device_id"], "workspace_metadata", ws_data)
-    
+
     engine = CoordinatorEngine(logger, bus=None)
     # Directly test the helper
     remote = engine._check_remote_workspaces()
@@ -575,18 +573,18 @@ def test_coordinator_remote_workspace_suggestion():
 
 def test_coordinator_clipboard_suggestion():
     print("[coordinator] test_coordinator_clipboard_suggestion")
-    from anion_coordinator import CoordinatorEngine
     from anion_clipboard_sync import ClipboardSyncEngine
+    from anion_coordinator import CoordinatorEngine
     from anion_devices import DeviceEngine
     logger = get_test_logger()
-    
+
     dev = DeviceEngine(logger)
     device = dev.register_device("clip-dev", "desktop")
     dev.trust_device(device["device_id"])
-    
+
     clip = ClipboardSyncEngine(logger)
     clip.store_clipboard_state(device["device_id"], "Test clipboard content", "text")
-    
+
     engine = CoordinatorEngine(logger, bus=None)
     remote_clip = engine._check_remote_clipboard()
     assert_true(remote_clip is not None, "Should find remote clipboard")
@@ -602,11 +600,11 @@ def test_device_events_logged():
     from anion_devices import DeviceEngine
     logger = get_test_logger()
     engine = DeviceEngine(logger)
-    
+
     device = engine.register_device("event-dev", "desktop")
     engine.trust_device(device["device_id"])
     engine.untrust_device(device["device_id"])
-    
+
     cur = logger._conn.cursor()
     cur.execute("SELECT event FROM events WHERE event LIKE 'device.%' ORDER BY id")
     events = [r[0] for r in cur.fetchall()]
@@ -620,11 +618,11 @@ def test_memory_events_logged():
     from anion_memory import MemoryEngine
     logger = get_test_logger()
     engine = MemoryEngine(logger)
-    
+
     fact = engine.create_fact("observation", "event_test", '{}', 0.5, "system")
     engine.update_fact(fact["id"], '{"updated": true}', 0.9)
     engine.delete_fact(fact["id"])
-    
+
     cur = logger._conn.cursor()
     cur.execute("SELECT event FROM events WHERE event LIKE 'memory.%' ORDER BY id")
     events = [r[0] for r in cur.fetchall()]
@@ -638,9 +636,9 @@ def test_clipboard_events_logged():
     from anion_clipboard_sync import ClipboardSyncEngine
     logger = get_test_logger()
     engine = ClipboardSyncEngine(logger)
-    
+
     engine.store_clipboard_state("event-dev", "Test", "text")
-    
+
     cur = logger._conn.cursor()
     cur.execute("SELECT event FROM events WHERE event LIKE 'clipboard.%'")
     events = [r[0] for r in cur.fetchall()]

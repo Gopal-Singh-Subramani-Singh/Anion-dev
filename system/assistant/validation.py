@@ -21,8 +21,8 @@ import logging
 import os
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any
 
 logger = logging.getLogger("anion-validation")
 
@@ -38,7 +38,7 @@ class ValidationEvent:
     useful: bool = False   # user confirmed it was useful
     timestamp: float = 0.0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "event_type": self.event_type,
             "label": self.label,
@@ -67,7 +67,7 @@ class ValidationMetrics:
     total_sessions: int = 0
     total_wow_sessions: int = 0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "suggestion_acceptance_rate": round(self.suggestion_acceptance_rate, 3),
             "nudge_effectiveness": round(self.nudge_effectiveness, 3),
@@ -94,8 +94,8 @@ class ValidationEngine:
       - Persists state to disk for cross-session tracking
     """
 
-    def __init__(self, persist_path: Optional[str] = None):
-        self._events: List[ValidationEvent] = []
+    def __init__(self, persist_path: str | None = None):
+        self._events: list[ValidationEvent] = []
         self._metrics = ValidationMetrics()
         self._lock = threading.Lock()
         self._persist_path = persist_path
@@ -193,11 +193,11 @@ class ValidationEngine:
         with self._lock:
             return ValidationMetrics(**self._metrics.to_dict())
 
-    def get_metrics_dict(self) -> Dict[str, Any]:
+    def get_metrics_dict(self) -> dict[str, Any]:
         with self._lock:
             return self._metrics.to_dict()
 
-    def _get_event(self, event_id: str) -> Optional[ValidationEvent]:
+    def _get_event(self, event_id: str) -> ValidationEvent | None:
         try:
             idx = int(event_id)
             if 0 <= idx < len(self._events):

@@ -1,7 +1,7 @@
-import sys
 import os
-import unittest
+import sys
 import time
+import unittest
 from unittest.mock import MagicMock, patch
 
 # Ensure system is in path
@@ -16,37 +16,38 @@ if not app:
     app = QCoreApplication(sys.argv)
 
 from anion_ui_qt.backend import (
-    CoalescingTimer, 
-    ExecutionState, 
-    SuggestionListModel, 
-    IntentPlanModel, 
-    AnionBackend
+    AnionBackend,
+    CoalescingTimer,
+    ExecutionState,
+    IntentPlanModel,
+    SuggestionListModel,
 )
+
 
 class TestPhase5UIHardening(unittest.TestCase):
 
     def test_coalescing_timer(self):
         """Component 1: Test that rapid updates are coalesced into a single apply call."""
         results = []
-        
+
         def apply_fn(data):
             results.append(data)
-            
+
         ct = CoalescingTimer(apply_fn, interval_ms=50)
-        
+
         # Schedule multiple rapid updates
         ct.schedule([1])
         ct.schedule([1, 2])
         ct.schedule([1, 2, 3])
-        
+
         # Initial state should be empty (waiting for timer)
         self.assertEqual(len(results), 0)
-        
+
         # Wait for timer
         app.processEvents()
         time.sleep(0.1)
         app.processEvents()
-        
+
         # Should only run once with the most recent data
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0], [1, 2, 3])
@@ -70,12 +71,12 @@ class TestPhase5UIHardening(unittest.TestCase):
             "not a dict", # Invalid: str (will fail .get())
             {"type": "valid2", "confidence_score": 0.8} # Valid array format variant
         ]
-        
+
         try:
             sug_model.set_items(bad_rows)
         except Exception as e:
             self.fail(f"SuggestionListModel.set_items crashed on bad data: {e}")
-            
+
         self.assertEqual(sug_model.rowCount(), 2)
 
         # 2. IntentPlanModel
@@ -85,12 +86,12 @@ class TestPhase5UIHardening(unittest.TestCase):
             {"id": "p2", "intent": "valid2", "steps": [{"cmd": "ls"}]},
             {"id": "p3", "intent": "valid3", "steps": None}
         ]
-        
+
         try:
             plan_model.set_items(bad_plans)
         except Exception as e:
             self.fail(f"IntentPlanModel.set_items crashed on bad data: {e}")
-            
+
         self.assertEqual(plan_model.rowCount(), 3)
 
     @patch("anion_ui_qt.backend.daemon_call")
@@ -98,30 +99,30 @@ class TestPhase5UIHardening(unittest.TestCase):
     def test_tab_aware_polling_and_health(self, mock_cw, mock_dc):
         """Component 2 & 5: Verify tab-aware polling and service health tracking."""
         backend = AnionBackend("/tmp/fake.sock")
-        
+
         # Stop initial auto-start for testing predictability
         backend._stop_all_tab_timers()
-        
+
         # Test setting tab 3 (Context)
         backend.setActiveTab(3)
         self.assertFalse(backend._activity_timer.isActive())
         self.assertFalse(backend._goals_timer.isActive())
         self.assertTrue(backend._context_snap_timer.isActive())
-        
+
         # Test setting tab 4 (Workspace)
         backend.setActiveTab(4)
         self.assertFalse(backend._context_snap_timer.isActive())
         self.assertTrue(backend._workspace_timer.isActive())
-        
+
         # Test service health tracking
         self.assertFalse(backend._service_health["daemon"])
-        
+
         # Simulate a reconnection event when previously disconnected
         backend._was_disconnected = True
-        
+
         # Since timer was manually stopped, let's stop it again just to be safe
         backend._stop_all_tab_timers()
-        
+
         # Signal that daemon is healthy again -> Should auto-restore the active tab's timer
         backend._update_service_health("daemon", True)
         self.assertTrue(backend._service_health["daemon"])
@@ -133,10 +134,10 @@ class TestPhase5UIHardening(unittest.TestCase):
         """Component 7: Verify UI events are formatted correctly when logged."""
         backend = AnionBackend("/tmp/fake.sock")
         backend._call = MagicMock()
-        
+
         # Log an event
         backend._log_ui_event("ui.test_event", {"some": "data"})
-        
+
         # Verify exact RPC structure expected by EventLogger
         backend._call.assert_called_with("events_log", {
             "source": "ui",

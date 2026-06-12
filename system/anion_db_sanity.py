@@ -1,12 +1,10 @@
-import os
-import sys
-import sqlite3
-import json
-import shutil
 import argparse
+import json
+import os
+import shutil
+import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, List, Optional
 
 SEARCH_PATHS = [
     "~/.anion/",
@@ -40,7 +38,7 @@ class DBSanityChecker:
             "repairs_applied": [],
             "prompt_leakage": []
         }
-        
+
     def log_issue(self, severity, store, issue, repair_available=False, repair_action=None, destructive=False):
         issue_record = {
             "severity": severity,
@@ -66,17 +64,17 @@ class DBSanityChecker:
                 # Exclude backups directory
                 if 'backups' in Path(root).parts:
                     continue
-                
+
                 for file in files:
                     full_path = Path(root) / file
                     if full_path.suffix in ['.db', '.sqlite', '.sqlite3']:
                         self.found_dbs.append(full_path)
                     elif file.endswith('.json') and 'role' in file:
                         self.found_configs.append(full_path)
-        
+
         self.found_dbs = list(set(self.found_dbs))
         self.found_configs = list(set(self.found_configs))
-        
+
         for db_path in self.found_dbs:
             try:
                 stat = db_path.stat()
@@ -92,20 +90,20 @@ class DBSanityChecker:
                     self.log_issue("critical", str(db_path), "zero-byte DB", repair_available=True, repair_action="DELETE_ZERO_BYTE_DB", destructive=True)
                     self.report_data["databases"].append(db_info)
                     continue
-                
+
                 with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
                     conn.row_factory = sqlite3.Row
                     cursor = conn.cursor()
-                    
+
                     cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
                     db_info["tables"] = [row["name"] for row in cursor.fetchall()]
-                    
+
                     cursor.execute("PRAGMA journal_mode;")
                     db_info["journal_mode"] = cursor.fetchone()[0]
-                    
+
                     cursor.execute("PRAGMA user_version;")
                     db_info["schema_version"] = cursor.fetchone()[0]
-                    
+
                 self.report_data["databases"].append(db_info)
                 print(f"Found DB: {db_path} (size: {stat.st_size}, tables: {len(db_info['tables'])})")
             except sqlite3.OperationalError as e:
@@ -125,25 +123,25 @@ class DBSanityChecker:
             try:
                 with sqlite3.connect(db_path) as conn:
                     cursor = conn.cursor()
-                    
+
                     cursor.execute("PRAGMA integrity_check;")
                     integrity = cursor.fetchall()
                     if integrity != [('ok',)]:
                         self.log_issue("critical", db_path, f"corruption detected: {integrity}")
-                        
+
                     cursor.execute("PRAGMA quick_check;")
                     quick = cursor.fetchall()
                     if quick != [('ok',)]:
                         self.log_issue("critical", db_path, f"quick_check failed: {quick}")
-                        
+
                     cursor.execute("PRAGMA foreign_key_check;")
                     fk_check = cursor.fetchall()
                     if fk_check:
                         self.log_issue("critical", db_path, f"foreign key violations: {fk_check}")
-                        
+
                     if db["journal_mode"].lower() != "wal":
                         self.log_issue("warning", db_path, f"WAL mode not enabled (current: {db['journal_mode']})", repair_available=True, repair_action="ENABLE_WAL", destructive=False)
-                        
+
             except sqlite3.DatabaseError as e:
                 self.log_issue("critical", db_path, f"database error during integrity check: {e}")
             except Exception as e:
@@ -154,44 +152,44 @@ class DBSanityChecker:
         for db in self.report_data["databases"]:
             db_path = db["path"]
             tables = db["tables"]
-            
+
             if not tables:
                 continue
-                
+
             if db["schema_version"] == 0 and "schema_migrations" not in tables:
                 self.log_issue("warning", db_path, "missing schema versioning (user_version=0, no schema_migrations)", repair_available=True, repair_action="SET_SCHEMA_VERSION_1", destructive=False)
-                
+
             try:
                 with sqlite3.connect(db_path) as conn:
                     cursor = conn.cursor()
-                    
+
                     if "events" in tables:
                         cursor.execute("PRAGMA table_info(events)")
                         cols = {r[1] for r in cursor.fetchall()}
                         if not {"id", "timestamp", "source", "event"}.issubset(cols):
                             self.log_issue("error", db_path, "events table missing required columns")
-                            
+
                     if "memory_items" in tables:
                         cursor.execute("PRAGMA table_info(memory_items)")
                         cols = {r[1] for r in cursor.fetchall()}
                         if not {"kind", "text", "embedding"}.issubset(cols):
                             self.log_issue("error", db_path, "memory_items missing required columns")
-                            
+
                         # check no null text rows
                         cursor.execute("SELECT count(*) FROM memory_items WHERE text IS NULL")
                         if cursor.fetchone()[0] > 0:
                             self.log_issue("error", db_path, "memory_items has null text rows")
-                            
+
                     if "files" in tables and "chunks" in tables:
                         # Semantic Index
                         pass
-                        
+
                     if "semantic_threads" in tables:
                         cursor.execute("PRAGMA table_info(semantic_threads)")
                         cols = {r[1] for r in cursor.fetchall()}
                         if not {"thread_id", "status"}.issubset(cols):
                             self.log_issue("error", db_path, "semantic_threads missing columns")
-                        
+
                         cursor.execute("SELECT count(*) FROM semantic_threads WHERE status != 'archived' AND thread_id NOT IN (SELECT thread_id FROM thread_file_edges)")
                         count = cursor.fetchone()[0]
                         if count > 0:
@@ -205,13 +203,13 @@ class DBSanityChecker:
 
                     if "cross_device_activity" in tables:
                         pass
-                        
+
             except Exception as e:
                  self.log_issue("error", db_path, f"schema check failed: {e}")
 
         for config_path in self.found_configs:
             try:
-                with open(config_path, "r") as f:
+                with open(config_path) as f:
                     config = json.load(f)
                 if "roles" in config:
                     for role, model in config["roles"].items():
@@ -229,7 +227,7 @@ class DBSanityChecker:
             tables = db["tables"]
             if not tables:
                 continue
-                
+
             try:
                 with sqlite3.connect(db_path) as conn:
                     cursor = conn.cursor()
@@ -239,7 +237,7 @@ class DBSanityChecker:
                             for row in cursor.fetchall():
                                 self.log_issue("warning", db_path, f"prompt leakage in summaries row {row[0]}", repair_available=True, repair_action=f"HIDE_CORRUPT_SUMMARY_{row[0]}", destructive=False)
                                 self.report_data["prompt_leakage"].append({"table": "summaries", "row_id": row[0], "preview": row[1][:50]})
-                    
+
                     if "memory_items" in tables:
                         for string in LEAKAGE_STRINGS:
                             cursor.execute("SELECT id, text FROM memory_items WHERE text LIKE ?", (f'%{string}%',))
@@ -251,14 +249,13 @@ class DBSanityChecker:
 
     def check_runtime_wiring(self):
         print("Checking runtime DB path wiring...")
-        import ast
-        
+
         # very basic AST parsing or grep equivalent to find where sqlite is used
         # We'll mock this for now to assume standard paths unless we can do a proper AST parse
         daemon_path = Path("./system/aniond.py")
         if daemon_path.exists():
             pass # implement real checking here
-            
+
         pass
 
     def create_backup(self):
@@ -282,14 +279,14 @@ class DBSanityChecker:
         for issue in self.issues:
             if not issue["repair_available"]:
                 continue
-                
+
             action = issue["repair_action"]
             db_path = issue["store"]
-            
+
             if self.dry_run:
                 print(f"[DRY RUN] Would apply {action} to {db_path}")
                 continue
-                
+
             try:
                 with sqlite3.connect(db_path) as conn:
                     cursor = conn.cursor()
@@ -332,22 +329,22 @@ class DBSanityChecker:
 
     def generate_report(self):
         self.report_data["repairs_applied"] = self.repairs_applied
-        
+
         with open("db_sanity_report.json", "w") as f:
             json.dump(self.report_data, f, indent=2)
-            
+
         with open("db_sanity_report.md", "w") as f:
             f.write("# Database Sanity Report\n\n")
             f.write("## Databases Discovered\n")
             for db in self.report_data["databases"]:
                 f.write(f"- `{db['path']}` (Tables: {len(db['tables'])}, Size: {db['size']})\n")
-                
+
             f.write("\n## Issues\n")
             for issue in self.issues:
                 f.write(f"- **{issue['severity'].upper()}** in `{issue['store']}`: {issue['issue']}\n")
                 if issue['repair_available']:
                     f.write(f"  - Repair: `{issue['repair_action']}`\n")
-                    
+
             f.write("\n## Prompt Leakage\n")
             for leak in self.report_data.get("prompt_leakage", []):
                 f.write(f"- Table `{leak['table']}` row `{leak['row_id']}`: `{leak['preview']}...`\n")
@@ -375,9 +372,9 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Do not apply repairs")
     parser.add_argument("--apply", action="store_true", help="Apply repairs")
     args = parser.parse_args()
-    
+
     checker = DBSanityChecker(dry_run=not args.apply)
-    
+
     if args.command == "scan":
         checker.discover()
         checker.generate_report()

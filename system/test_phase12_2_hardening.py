@@ -1,7 +1,8 @@
-import pytest
 import json
-import time
+
+import pytest
 from pydbus import SessionBus
+
 
 @pytest.fixture(scope="module")
 def bus():
@@ -9,7 +10,7 @@ def bus():
 
 def test_app_launch_normalization(bus):
     intent_srv = bus.get("org.anion.v1.Intent")
-    
+
     # 1. "open vs code"
     res1 = json.loads(intent_srv.CreatePlan("open vs code"))
     assert res1.get("intent_class") == "system"
@@ -37,7 +38,7 @@ def test_semantic_query_routing(bus):
     assistant_srv = bus.get("org.anion.v1.Assistant")
     res_str = assistant_srv.Chat("show related files")
     res = json.loads(res_str)
-    
+
     # It should classify as query
     assert res.get("type") in ("query", "hybrid")
     # If no context is available, it might fallback to "I don't have enough context."
@@ -49,11 +50,11 @@ def test_hybrid_flow_splitting(bus):
     assistant_srv = bus.get("org.anion.v1.Assistant")
     res_str = assistant_srv.Chat("show related files and open them")
     res = json.loads(res_str)
-    
+
     assert res.get("type") == "hybrid"
     content = res.get("content", "")
     assert "Here are the related files" in content or "I don't have enough context" in content
-    
+
     # If it had context, it would generate an executable plan
     plan = res.get("plan")
     if plan:

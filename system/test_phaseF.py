@@ -15,7 +15,6 @@ Tests for:
   10. Upgraded suggestions & nudges
 """
 
-import json
 import os
 import sys
 import time
@@ -32,7 +31,7 @@ class TestRequestClassification(unittest.TestCase):
     """Verify that requests are consistently categorized."""
 
     def setUp(self):
-        from assistant.request_router import classify_request, RequestClass
+        from assistant.request_router import RequestClass, classify_request
         self.classify = classify_request
         self.RC = RequestClass
 
@@ -184,7 +183,8 @@ class TestResponseComposer(unittest.TestCase):
 
     def setUp(self):
         from assistant.response_composer import (
-            compose_grounded_response, compose_fallback_response
+            compose_fallback_response,
+            compose_grounded_response,
         )
         self.compose = compose_grounded_response
         self.fallback = compose_fallback_response
@@ -418,8 +418,8 @@ class TestMetaTransparency(unittest.TestCase):
     """Verify meta queries return real signal explanations."""
 
     def setUp(self):
-        from assistant.meta_explain import MetaExplainer
         from assistant.insights import InsightEngine
+        from assistant.meta_explain import MetaExplainer
         self.insight_engine = InsightEngine()
         self.meta = MetaExplainer(insight_engine=self.insight_engine)
 
@@ -466,10 +466,10 @@ class TestRequestRouter(unittest.TestCase):
     """Verify the full routing pipeline."""
 
     def setUp(self):
-        from assistant.request_router import RequestRouter
         from assistant.grounded_handlers import GroundedHandlers
         from assistant.insights import InsightEngine
         from assistant.meta_explain import MetaExplainer
+        from assistant.request_router import RequestRouter
 
         self.insight = InsightEngine()
         self.grounded = GroundedHandlers()
@@ -541,7 +541,10 @@ class TestAmbientPresenceIntegration(unittest.TestCase):
         self.assertTrue(text.endswith("…"))
 
     def test_status_with_insight(self):
-        from assistant.presence_formatter import format_anion_status, format_status_emoji
+        from assistant.presence_formatter import (
+            format_anion_status,
+            format_status_emoji,
+        )
         status = format_anion_status(has_insight=True)
         self.assertEqual(status, "has insight")
         emoji = format_status_emoji(has_insight=True)

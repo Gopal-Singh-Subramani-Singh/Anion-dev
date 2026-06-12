@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARIA Premium Orb</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100%;
+  overflow: hidden;
+  background: transparent !important;
+  user-select: none; -webkit-user-select: none;
+  -webkit-app-region: no-drag;
+}
+
+.orb-wrapper {
+  width: 100%; height: 100%;
+  display: flex; align-items: center; justify-content: center;
+  position: relative;
+}
+
+/* Rotating background sweep for extra dynamism */
+.orb-bg-glow {
+  position: absolute;
+  width: 100%; height: 100%;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0%, rgba(0, 160, 255, 0.2) 20%, transparent 40%);
+  animation: spin 4s linear infinite;
+  filter: blur(8px);
+  pointer-events: none;
+  transition: all 0.5s ease;
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes spin-reverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+/* Expanding Sonar Ripples */
+.orb-ripple {
+  position: absolute;
+  width: 60%; height: 60%;
+  border-radius: 50%;
+  border: 1.5px solid rgba(0, 180, 255, 0.6);
+  box-shadow: 0 0 10px rgba(0, 180, 255, 0.3), inset 0 0 10px rgba(0, 180, 255, 0.3);
+  pointer-events: none;
+  animation: ripple 3s cubic-bezier(0.1, 0.8, 0.3, 1) infinite;
+  opacity: 0;
+  transition: all 0.5s ease;
+}
+
+.ring-2 { animation-delay: 1.5s; }
+
+@keyframes ripple {
+  0% { transform: scale(1); opacity: 0.8; border-width: 2px; }
+  100% { transform: scale(1.6); opacity: 0; border-width: 0px; }
+}
+
+/* Core Orb Container */
+.orb-core {
+  width: 64%; height: 64%;
+  position: relative;
+  border-radius: 50%;
+  box-shadow: 0 0 20px rgba(0, 140, 255, 0.5), inset 0 0 15px rgba(0,0,0,0.5);
+  animation: float 4s ease-in-out infinite;
+  cursor: pointer;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.4s ease;
+}
+
+.orb-core:hover {
+  transform: scale(1.08);
+  box-shadow: 0 0 35px rgba(0, 180, 255, 0.9), inset 0 0 10px rgba(0,0,0,0.3);
+}
+
+.orb-core:active {
+  transform: scale(0.92);
+  box-shadow: 0 0 10px rgba(0, 180, 255, 0.4);
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-4px) scale(1.02); }
+}
+
+/* The Image */
+.orb-img {
+  width: 100%; height: 100%;
+  object-fit: contain;
+  border-radius: 50%;
+  display: block;
+}
+
+/* 3D Glass Specular Highlight */
+.glass-highlight {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: linear-gradient(135deg, rgba(255,255,255,0.45) 0%, rgba(255,255,255,0.05) 30%, transparent 50%, rgba(0,0,0,0.3) 100%);
+  pointer-events: none;
+  box-shadow: inset 0 2px 5px rgba(255,255,255,0.4), inset 0 -3px 6px rgba(0,0,0,0.5);
+  mix-blend-mode: overlay;
+}
+
+/* ── Phase-Specific Colors ───────────────────────────── */
+
+/* Idle - Default Blue */
+.phase-idle .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(0, 160, 255, 0.2) 20%, transparent 40%); }
+.phase-idle .orb-ripple { border-color: rgba(0, 180, 255, 0.6); box-shadow: 0 0 10px rgba(0, 180, 255, 0.3); }
+.phase-idle .orb-core { box-shadow: 0 0 20px rgba(0, 140, 255, 0.5); }
+
+/* Listening - Bright Cyan, Fast spin, Fast ripple */
+.phase-listening .orb-bg-glow { 
+  background: conic-gradient(from 0deg, transparent 0%, rgba(0, 255, 255, 0.4) 30%, transparent 50%); 
+  animation-duration: 2s;
+}
+.phase-listening .orb-ripple { 
+  border-color: rgba(0, 255, 255, 0.8); box-shadow: 0 0 15px rgba(0, 255, 255, 0.5); 
+  animation-duration: 1.5s;
+}
+.phase-listening .orb-core { box-shadow: 0 0 25px rgba(0, 255, 255, 0.7); }
+
+/* Thinking - Deep Blue, Pulsing core, Reverse spin */
+.phase-thinking .orb-bg-glow { 
+  background: conic-gradient(from 0deg, transparent 0%, rgba(41, 191, 255, 0.5) 20%, transparent 40%, rgba(41, 191, 255, 0.3) 60%, transparent 80%); 
+  animation: spin-reverse 3s linear infinite;
+}
+.phase-thinking .orb-ripple { 
+  border-color: rgba(41, 191, 255, 0.6); box-shadow: 0 0 12px rgba(41, 191, 255, 0.4); 
+  animation-duration: 1s; animation-timing-function: ease-in-out;
+}
+.phase-thinking .orb-core { animation: pulse-core 1s ease-in-out infinite; box-shadow: 0 0 30px rgba(41, 191, 255, 0.8); }
+
+@keyframes pulse-core { 0%, 100% { transform: scale(0.95); } 50% { transform: scale(1.05); } }
+
+/* Speaking - Neon Teal, Smooth flow */
+.phase-speaking .orb-bg-glow { 
+  background: conic-gradient(from 0deg, transparent 0%, rgba(0, 255, 200, 0.3) 25%, transparent 50%); 
+  animation-duration: 3s;
+}
+.phase-speaking .orb-ripple { 
+  border-color: rgba(0, 255, 200, 0.7); box-shadow: 0 0 15px rgba(0, 255, 200, 0.4); 
+  animation: speaking-ripple 2s ease-out infinite;
+}
+@keyframes speaking-ripple {
+  0% { transform: scale(1); opacity: 0.9; }
+  50% { transform: scale(1.3); opacity: 0.4; }
+  100% { transform: scale(1.5); opacity: 0; }
+}
+.phase-speaking .orb-core { box-shadow: 0 0 25px rgba(0, 255, 200, 0.6); animation: speaking-bounce 2s ease-in-out infinite; }
+@keyframes speaking-bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+
+/* Success - Mint Green */
+.phase-success .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(49, 255, 194, 0.4) 20%, transparent 40%); }
+.phase-success .orb-ripple { border-color: rgba(49, 255, 194, 0.6); animation-duration: 2s; }
+.phase-success .orb-core { box-shadow: 0 0 25px rgba(49, 255, 194, 0.6); }
+
+/* Error - Red Alert */
+.phase-error .orb-bg-glow { 
+  background: conic-gradient(from 0deg, transparent 0%, rgba(255, 47, 125, 0.5) 20%, transparent 40%); 
+  animation-duration: 1s;
+}
+.phase-error .orb-ripple { 
+  border-color: rgba(255, 47, 125, 0.8); box-shadow: 0 0 15px rgba(255, 47, 125, 0.5); 
+  animation-duration: 0.8s;
+}
+.phase-error .orb-core { box-shadow: 0 0 30px rgba(255, 47, 125, 0.8); animation: error-shake 0.5s ease-in-out infinite; }
+@keyframes error-shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-2px); } 75% { transform: translateX(2px); } }
+
+
+/* Light Mode Overrides */
+html.light-mode .orb-core { box-shadow: 0 0 20px rgba(47, 111, 237, 0.4), inset 0 0 15px rgba(255,255,255,0.9); }
+html.light-mode .orb-core:hover { box-shadow: 0 0 35px rgba(47, 111, 237, 0.7), inset 0 0 15px rgba(255,255,255,1); }
+html.light-mode .glass-highlight {
+  background: linear-gradient(135deg, rgba(255,255,255,0.9) 0%, rgba(255,255,255,0.4) 30%, transparent 50%, rgba(47,111,237,0.1) 100%);
+  box-shadow: inset 0 2px 5px rgba(255,255,255,0.9), inset 0 -3px 6px rgba(47,111,237,0.2);
+}
+
+/* Deeper, more saturated colors for white backgrounds */
+
+/* Idle */
+html.light-mode .phase-idle .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(47, 111, 237, 0.15) 20%, transparent 40%); }
+html.light-mode .phase-idle .orb-ripple { border-color: rgba(47, 111, 237, 0.5); box-shadow: 0 0 10px rgba(47, 111, 237, 0.2); }
+html.light-mode .phase-idle .orb-core { box-shadow: 0 0 20px rgba(47, 111, 237, 0.4), inset 0 0 15px rgba(255,255,255,0.9); }
+
+/* Listening - Deep Azure/Cyan */
+html.light-mode .phase-listening .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(2, 132, 199, 0.3) 30%, transparent 50%); }
+html.light-mode .phase-listening .orb-ripple { border-color: rgba(2, 132, 199, 0.7); box-shadow: 0 0 15px rgba(2, 132, 199, 0.4); }
+html.light-mode .phase-listening .orb-core { box-shadow: 0 0 25px rgba(2, 132, 199, 0.6), inset 0 0 15px rgba(255,255,255,0.9); }
+
+/* Thinking - Deep Blue */
+html.light-mode .phase-thinking .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(37, 99, 235, 0.4) 20%, transparent 40%, rgba(37, 99, 235, 0.2) 60%, transparent 80%); }
+html.light-mode .phase-thinking .orb-ripple { border-color: rgba(37, 99, 235, 0.6); box-shadow: 0 0 12px rgba(37, 99, 235, 0.3); }
+html.light-mode .phase-thinking .orb-core { box-shadow: 0 0 30px rgba(37, 99, 235, 0.7), inset 0 0 15px rgba(255,255,255,0.9); }
+
+/* Speaking - Deep Teal */
+html.light-mode .phase-speaking .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(13, 148, 136, 0.25) 25%, transparent 50%); }
+html.light-mode .phase-speaking .orb-ripple { border-color: rgba(13, 148, 136, 0.6); box-shadow: 0 0 15px rgba(13, 148, 136, 0.3); }
+html.light-mode .phase-speaking .orb-core { box-shadow: 0 0 25px rgba(13, 148, 136, 0.5), inset 0 0 15px rgba(255,255,255,0.9); }
+
+/* Success - Forest Green */
+html.light-mode .phase-success .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(5, 150, 105, 0.3) 20%, transparent 40%); }
+html.light-mode .phase-success .orb-ripple { border-color: rgba(5, 150, 105, 0.6); }
+html.light-mode .phase-success .orb-core { box-shadow: 0 0 25px rgba(5, 150, 105, 0.5), inset 0 0 15px rgba(255,255,255,0.9); }
+
+/* Error - Deep Red */
+html.light-mode .phase-error .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(220, 38, 38, 0.4) 20%, transparent 40%); }
+html.light-mode .phase-error .orb-ripple { border-color: rgba(220, 38, 38, 0.7); box-shadow: 0 0 15px rgba(220, 38, 38, 0.4); }
+html.light-mode .phase-error .orb-core { box-shadow: 0 0 30px rgba(220, 38, 38, 0.7), inset 0 0 15px rgba(255,255,255,0.9); }
+
+/* Toast Styles */
+.layout-wrapper { position: relative; width: 100%; height: 100%; }
+.orb-positioner { position: absolute; right: 0; top: 0; width: 90px; height: 90px; }
+
+.toast-container {
+  position: absolute;
+  right: 90px;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 12px;
+}
+
+.toast-bubble {
+  pointer-events: auto;
+  background: rgba(10, 15, 25, 0.85);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: white;
+  padding: 10px 16px;
+  border-radius: 12px;
+  font-family: system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  max-width: 280px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+  opacity: 0;
+  transform: translateX(20px);
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.toast-bubble.visible {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.toast-title { font-weight: 600; color: #3b82f6; margin-bottom: 4px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;}
+.toast-body { opacity: 0.9; }
+
+@media (prefers-color-scheme: light) {
+  .toast-bubble {
+    background: rgba(255, 255, 255, 0.85);
+    border: 1px solid rgba(0, 0, 0, 0.1);
+    color: #111;
+  }
+/* Light Mode Overrides */
+.orb-core { box-shadow: 0 0 20px rgba(47, 111, 237, 0.4), inset 0 0 15px rgba(255,255,255,0.9) !important; }
+.orb-core:hover { box-shadow: 0 0 35px rgba(47, 111, 237, 0.7), inset 0 0 15px rgba(255,255,255,1) !important; }
+.glass-highlight {
+  background: linear-gradient(135deg, rgba(255,255,255,0.9) 0%, rgba(255,255,255,0.4) 30%, transparent 50%, rgba(47,111,237,0.1) 100%) !important;
+  box-shadow: inset 0 2px 5px rgba(255,255,255,0.9), inset 0 -3px 6px rgba(47,111,237,0.2) !important;
+}
+.phase-idle .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(47, 111, 237, 0.15) 20%, transparent 40%) !important; }
+.phase-idle .orb-ripple { border-color: rgba(47, 111, 237, 0.5) !important; box-shadow: 0 0 10px rgba(47, 111, 237, 0.2) !important; }
+.phase-idle .orb-core { box-shadow: 0 0 20px rgba(47, 111, 237, 0.4), inset 0 0 15px rgba(255,255,255,0.9) !important; }
+.phase-listening .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(2, 132, 199, 0.3) 30%, transparent 50%) !important; }
+.phase-listening .orb-ripple { border-color: rgba(2, 132, 199, 0.7) !important; box-shadow: 0 0 15px rgba(2, 132, 199, 0.4) !important; }
+.phase-listening .orb-core { box-shadow: 0 0 25px rgba(2, 132, 199, 0.6), inset 0 0 15px rgba(255,255,255,0.9) !important; }
+.phase-thinking .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(37, 99, 235, 0.4) 20%, transparent 40%, rgba(37, 99, 235, 0.2) 60%, transparent 80%) !important; }
+.phase-thinking .orb-ripple { border-color: rgba(37, 99, 235, 0.6) !important; box-shadow: 0 0 12px rgba(37, 99, 235, 0.3) !important; }
+.phase-thinking .orb-core { box-shadow: 0 0 30px rgba(37, 99, 235, 0.7), inset 0 0 15px rgba(255,255,255,0.9) !important; }
+.phase-speaking .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(13, 148, 136, 0.25) 25%, transparent 50%) !important; }
+.phase-speaking .orb-ripple { border-color: rgba(13, 148, 136, 0.6) !important; box-shadow: 0 0 15px rgba(13, 148, 136, 0.3) !important; }
+.phase-speaking .orb-core { box-shadow: 0 0 25px rgba(13, 148, 136, 0.5), inset 0 0 15px rgba(255,255,255,0.9) !important; }
+.phase-success .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(5, 150, 105, 0.3) 20%, transparent 40%) !important; }
+.phase-success .orb-ripple { border-color: rgba(5, 150, 105, 0.6) !important; }
+.phase-success .orb-core { box-shadow: 0 0 25px rgba(5, 150, 105, 0.5), inset 0 0 15px rgba(255,255,255,0.9) !important; }
+.phase-error .orb-bg-glow { background: conic-gradient(from 0deg, transparent 0%, rgba(220, 38, 38, 0.4) 20%, transparent 40%) !important; }
+.phase-error .orb-ripple { border-color: rgba(220, 38, 38, 0.7) !important; box-shadow: 0 0 15px rgba(220, 38, 38, 0.4) !important; }
+.phase-error .orb-core { box-shadow: 0 0 30px rgba(220, 38, 38, 0.7), inset 0 0 15px rgba(255,255,255,0.9) !important; }
+}
+</style>
+</head>
+<body>
+<div class="layout-wrapper">
+  <!-- Toast Container -->
+  <div class="toast-container">
+    <div id="orb-toast" class="toast-bubble">
+      <div id="toast-title" class="toast-title">Awareness</div>
+      <div id="toast-body" class="toast-body">Message</div>
+    </div>
+  </div>
+
+  <div class="orb-positioner">
+    <div class="orb-wrapper phase-idle" id="orb-container">
+      <!-- Rotating ambient background -->
+      <div class="orb-bg-glow"></div>
+      
+      <!-- Sonar ripples -->
+      <div class="orb-ripple ring-1"></div>
+      <div class="orb-ripple ring-2"></div>
+      
+      <!-- Actual clickable orb -->
+      <div class="orb-core">
+        <img class="orb-img" src="orb_face.png" alt="ARIA" draggable="false" />
+        <div class="glass-highlight"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// IPC setup
+let ipcRenderer = null;
+try {
+  ipcRenderer = require('electron').ipcRenderer;
+} catch (e) {}
+
+// Toast Logic
+let toastTimeout;
+function showToast(title, body) {
+  document.getElementById('toast-title').textContent = title;
+  document.getElementById('toast-body').textContent = body;
+  const bubble = document.getElementById('orb-toast');
+  bubble.classList.add('visible');
+  
+  if (ipcRenderer) {
+     ipcRenderer.send('orb-toast', true);
+  }
+  
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() => {
+     bubble.classList.remove('visible');
+     if (ipcRenderer) {
+        setTimeout(() => ipcRenderer.send('orb-toast', false), 300);
+     }
+  }, 8000);
+}
+
+// Poll Awareness Bulletin
+let currentBulletin = "";
+setInterval(async () => {
+  try {
+    const res = await fetch('http://127.0.0.1:9120/api/system/awareness');
+    if (!res.ok) return;
+    const json = await res.json();
+    const data = json.data || json;
+    const newBull = data.situation_bulletin;
+    if (newBull && newBull !== currentBulletin && newBull !== "System state normal.") {
+      currentBulletin = newBull;
+      showToast("Awareness Update", newBull.replace(/^\[Vision API Error\].*/, "Vision offline."));
+    }
+  } catch (e) {}
+}, 30000);
+
+// Poll ARIA Events
+let ariaEventsSeen = new Set();
+setInterval(async () => {
+  try {
+    const res = await fetch('http://127.0.0.1:9120/api/aria/events');
+    if (!res.ok) return;
+    const data = await res.json();
+    for (let ev of data.recent_events || []) {
+       let evId = ev.client_id || (ev.fired_at + ev.body);
+       if (!ariaEventsSeen.has(evId)) {
+          ariaEventsSeen.add(evId);
+          showToast(ev.title || (ev.type === "reminder_due" ? "Reminder" : "Timer"), ev.body);
+       }
+    }
+  } catch (e) {}
+}, 2000);
+
+// Phase switching via postMessage (from parent iframe or IPC bridge)
+const container = document.getElementById('orb-container');
+
+window.addEventListener('message', function(ev) {
+  const data = ev && ev.data;
+  if (!data || data.type !== 'aria-phase') return;
+
+  container.className = 'orb-wrapper';
+  if (data.phase) {
+    container.classList.add('phase-' + data.phase);
+  } else {
+    container.classList.add('phase-idle');
+  }
+});
+
+// Sync theme from parent
+try {
+  const syncTheme = () => {
+    const parentHtml = window.parent.document.documentElement;
+    const isLight = parentHtml.classList.contains('light-mode') || parentHtml.getAttribute('data-theme') === 'paper';
+    document.documentElement.classList.toggle('light-mode', isLight);
+  };
+  syncTheme();
+  const observer = new MutationObserver(syncTheme);
+  observer.observe(window.parent.document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] });
+} catch (e) {
+  // Ignore cross-origin errors if any
+}
+</script>
+</body>
+</html>

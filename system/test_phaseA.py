@@ -14,7 +14,6 @@ Tests for all Phase A deliverables:
 9. Retrieval — embed, store, retrieve, fallback
 """
 
-import json
 import os
 import sys
 import tempfile
@@ -50,6 +49,7 @@ class TestPersonality(unittest.TestCase):
     def test_single_canonical_source(self):
         """All assistant calls should use the same prompt constant."""
         from assistant.personality import ANION_SYSTEM_PROMPT
+
         # Verify it's importable and consistent
         from assistant.personality import ANION_SYSTEM_PROMPT as p2
         self.assertIs(ANION_SYSTEM_PROMPT, p2)
@@ -98,7 +98,7 @@ class TestPromptBuilder(unittest.TestCase):
         self.assertIn("login flow", result["user_prompt"])
 
     def test_bounded_prompt_size(self):
-        from assistant.prompt_builder import build_enriched_prompt, MAX_PROMPT_CHARS
+        from assistant.prompt_builder import MAX_PROMPT_CHARS, build_enriched_prompt
         result = build_enriched_prompt(
             user_input="x" * 10000,
             context={"events": [{"event": "test"}] * 100},
@@ -215,8 +215,9 @@ class TestNudgeEngine(unittest.TestCase):
         self.assertEqual(nudge.nudge_type, "idle_timeout")
 
     def test_workspace_pattern_fires(self):
-        from assistant.nudges import NudgeEngine
         import datetime
+
+        from assistant.nudges import NudgeEngine
         engine = NudgeEngine()
         engine._last_user_input_time = 0
         current_hour = datetime.datetime.now().hour
@@ -517,8 +518,8 @@ class TestRetrieval(unittest.TestCase):
         r.close()
 
     def test_prompt_injection_bounded(self):
+        from assistant.prompt_builder import MAX_PROMPT_CHARS, build_enriched_prompt
         from assistant.retrieval import MemoryRetrieval
-        from assistant.prompt_builder import build_enriched_prompt, MAX_PROMPT_CHARS
         r = MemoryRetrieval(gateway=None, db_path=self.db_path)
         # Store many items
         for i in range(20):

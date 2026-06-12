@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-import sys
 import os
+import sys
 
 # Add system path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from anion_presence import PresenceEngine
+
 
 def print_status(engine):
     v = engine.visual
@@ -24,7 +25,7 @@ def main():
             cmd = input("\n> ").strip().lower()
             if not cmd: continue
             if cmd == "exit": break
-            
+
             elif cmd == "idle": engine.on_execution_completed()
             elif cmd == "listening": engine.on_input_active()
             elif cmd == "thinking": engine.on_llm_processing()
@@ -37,7 +38,7 @@ def main():
             else:
                 print(f"Unknown command: {cmd}")
                 continue
-            
+
             print_status(engine)
         except KeyboardInterrupt:
             break

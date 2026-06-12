@@ -17,10 +17,10 @@ HARD RULE: System must improve from usage, not manual tuning only.
 import json
 import logging
 import os
-import time
 import threading
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+import time
+from dataclasses import dataclass
+from typing import Any
 
 logger = logging.getLogger("anion-feedback")
 
@@ -38,7 +38,7 @@ class FeedbackEvent:
     timestamp: float = 0.0
     duration_shown_sec: float = 0.0  # how long it was visible
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "content_type": self.content_type,
             "content_label": self.content_label,
@@ -62,7 +62,7 @@ class TypeStats:
     acceptance_rate: float = 0.0
     priority_modifier: float = 1.0  # 1.0 = normal, <1.0 = lowered, >1.0 = boosted
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "total_shown": self.total_shown,
             "total_clicked": self.total_clicked,
@@ -90,10 +90,10 @@ class FeedbackEngine:
     based on real usage data.
     """
 
-    def __init__(self, persist_path: Optional[str] = None):
-        self._events: List[FeedbackEvent] = []
-        self._type_stats: Dict[str, TypeStats] = {}
-        self._source_stats: Dict[str, TypeStats] = {}
+    def __init__(self, persist_path: str | None = None):
+        self._events: list[FeedbackEvent] = []
+        self._type_stats: dict[str, TypeStats] = {}
+        self._source_stats: dict[str, TypeStats] = {}
         self._lock = threading.Lock()
         self._persist_path = persist_path
 
@@ -203,7 +203,7 @@ class FeedbackEngine:
             return stats.acceptance_rate
         return 0.5  # default neutral
 
-    def get_stats(self) -> Dict[str, Any]:
+    def get_stats(self) -> dict[str, Any]:
         """Get all feedback statistics."""
         result = {
             "total_events": len(self._events),
@@ -216,7 +216,7 @@ class FeedbackEngine:
             result["source_stats"][source] = stats.to_dict()
         return result
 
-    def get_validation_metrics(self) -> Dict[str, Any]:
+    def get_validation_metrics(self) -> dict[str, Any]:
         """Get metrics specifically for validation requirements.
 
         Must log:
@@ -253,7 +253,7 @@ class FeedbackEngine:
 
     # ── Internal Methods ────────────────────────────────────────────────────
 
-    def _get_event(self, event_id: str) -> Optional[FeedbackEvent]:
+    def _get_event(self, event_id: str) -> FeedbackEvent | None:
         """Get event by ID (index)."""
         try:
             idx = int(event_id)
