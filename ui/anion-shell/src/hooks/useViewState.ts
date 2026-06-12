@@ -92,7 +92,14 @@ export function useFirstRun(): {
   /** Dev helper: re-trigger the cinematic on next mount. */
   reset: () => void;
 } {
-  const [pending, setPending] = useState<boolean>(false);
+  const [pending, setPending] = useState<boolean>(() => {
+    // Show the welcome cinematic only if the user has never completed it.
+    try {
+      return !window.localStorage.getItem(FIRST_RUN_KEY);
+    } catch {
+      return true;
+    }
+  });
 
   const complete = useCallback(() => {
     try {

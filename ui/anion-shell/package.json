@@ -2,7 +2,7 @@
   "name": "anion-shell",
   "private": true,
   "version": "0.1.0",
-  "description": "Anion ARIA Desktop Shell",
+  "description": "Anion Desktop Shell",
   "homepage": "https://github.com/GopalSinghRajput/Anion-dev",
   "author": "AnionDev",
   "type": "module",
@@ -16,9 +16,9 @@
     "electron:build": "vite build && electron-builder"
   },
   "build": {
-    "appId": "com.anion.aria",
-    "productName": "ARIA",
-    "icon": "public/orb_face.png",
+    "appId": "com.anion.desktop",
+    "productName": "Anion",
+    "icon": "public/anion_icon.png",
     "files": [
       "dist/**/*",
       "electron/**/*",
@@ -44,7 +44,7 @@
           ]
         }
       ],
-      "icon": "public/orb_face.png",
+      "icon": "public/anion_icon.png",
       "maintainer": "AnionDev <hello@anion.app>",
       "category": "Utility"
     },
