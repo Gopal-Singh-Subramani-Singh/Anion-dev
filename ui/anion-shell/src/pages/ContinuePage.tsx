@@ -172,7 +172,7 @@ export function ContinuePage() {
             <div className="empty-state-icon"><Smartphone size={32} color="var(--color-text-muted)" style={{ opacity: 0.4 }} /></div>
             <div className="empty-state-title">Cross-device is not configured</div>
             <div className="empty-state-text">Choose a sync transport to continue work across devices.</div>
-            <button style={{
+            <button onClick={() => window.dispatchEvent(new CustomEvent("notify", { detail: { kind: "info", title: "Cross-Device Sync", body: "Please configure your sync folder in Settings to enable cross-device." } }))} style={{
               marginTop: 12, padding: "6px 16px", borderRadius: "var(--radius-pill)",
               background: "rgba(255,255,255,0.05)", border: "1px solid var(--color-border-subtle)",
               color: "var(--color-text-primary)", fontSize: "var(--text-xs)", cursor: "pointer"

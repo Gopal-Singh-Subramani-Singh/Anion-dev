@@ -9,7 +9,7 @@ import {
   Target,
   ArrowRight,
 } from "lucide-react";
-import { API_BASE } from "../lib/api";
+import { API_BASE, createSnapshot, applyResourcePolicy, applyCleanup } from "../lib/api";
 
 interface SemanticDockProps {
   activeThread: SemanticThread | null;
@@ -55,6 +55,28 @@ const QUICK_TOOLS: QuickTool[] = [
 ];
 
 function runRpc(op: string) {
+  if (op === "snapshot") {
+    createSnapshot("Manual Snapshot").then(() => {
+      window.dispatchEvent(new CustomEvent("notify", { detail: { kind: "success", title: "Snapshot Created", body: "Manual UI checkpoint saved." } }));
+    }).catch(() => {});
+    return;
+  }
+  if (op === "boost_compute") {
+    applyResourcePolicy().then(() => {
+      window.dispatchEvent(new CustomEvent("notify", { detail: { kind: "success", title: "Compute Boosted", body: "Resource policies re-applied successfully." } }));
+    }).catch(() => {});
+    return;
+  }
+  if (op === "cleanup_threads") {
+    applyCleanup().then(() => {
+      window.dispatchEvent(new CustomEvent("notify", { detail: { kind: "success", title: "Stale Threads Cleaned", body: "Old unused semantic threads and test data cleaned." } }));
+    }).catch(() => {});
+    return;
+  }
+  if (op === "triage") {
+    window.dispatchEvent(new CustomEvent("notify", { detail: { kind: "info", title: "Triage System", body: "Please visit the Control Plane dashboard to review detailed triage issues." } }));
+    return;
+  }
   fetch(`${API_BASE}/api/rpc`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

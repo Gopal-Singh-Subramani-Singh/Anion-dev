@@ -129,8 +129,8 @@ export function ExplorePage() {
             <div className="empty-state-title">Semantic filesystem is not mounted</div>
             <div className="empty-state-text">Thread search and filesystem indexing is currently offline.</div>
             <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
-              <button style={{ padding: "6px 16px", borderRadius: "var(--radius-pill)", background: "rgba(255,255,255,0.05)", border: "1px solid var(--color-border-subtle)", color: "var(--color-text-primary)", fontSize: "var(--text-xs)", cursor: "pointer" }}>Remount</button>
-              <button style={{ padding: "6px 16px", borderRadius: "var(--radius-pill)", background: "rgba(255,255,255,0.05)", border: "1px solid var(--color-border-subtle)", color: "var(--color-text-primary)", fontSize: "var(--text-xs)", cursor: "pointer" }}>Diagnostics</button>
+              <button onClick={() => fetch(`${API_BASE}/api/rpc`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "remount_fs" }) }).then(() => window.dispatchEvent(new CustomEvent("notify", { detail: { kind: "success", title: "Remount Initiated", body: "Filesystem remount triggered." } })))} style={{ padding: "6px 16px", borderRadius: "var(--radius-pill)", background: "rgba(255,255,255,0.05)", border: "1px solid var(--color-border-subtle)", color: "var(--color-text-primary)", fontSize: "var(--text-xs)", cursor: "pointer" }}>Remount</button>
+              <button onClick={() => window.dispatchEvent(new CustomEvent("notify", { detail: { kind: "info", title: "Diagnostics", body: "Please visit the Control Plane dashboard for system health." } }))} style={{ padding: "6px 16px", borderRadius: "var(--radius-pill)", background: "rgba(255,255,255,0.05)", border: "1px solid var(--color-border-subtle)", color: "var(--color-text-primary)", fontSize: "var(--text-xs)", cursor: "pointer" }}>Diagnostics</button>
             </div>
           </div>
         ) : filteredThreads.length === 0 ? (
@@ -164,7 +164,10 @@ export function ExplorePage() {
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {fileResults.map((f, i) => (
-                <div key={i} className="card" style={{ padding: "12px 16px", cursor: "pointer", transition: "all 0.2s" }} onClick={() => console.log("Open file:", f.path)}>
+                <div key={i} className="card" style={{ padding: "12px 16px", cursor: "pointer", transition: "all 0.2s" }} onClick={() => {
+                  fetch(`${API_BASE}/api/companion/pin`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: f.path }) })
+                    .then(() => window.dispatchEvent(new CustomEvent("notify", { detail: { kind: "success", title: "File Pinned", body: `Pinned ${f.path} to context.` } })));
+                }}>
                   <div style={{ fontSize: "var(--text-sm)", color: "var(--color-accent-primary)", fontWeight: 500, wordBreak: "break-all" }}>
                     {f.path || f.name || "Unknown File"}
                   </div>
