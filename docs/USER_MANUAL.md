@@ -342,17 +342,9 @@ Then check the live daemon logs:
 
 If you are reporting a bug on the issue tracker, please include the output of the `doctor` command and any output from `./scripts/anion test quick`.
 
-## 25. Uninstalling Anion
 
-To safely stop and disable all background services:
 
-```bash
-./scripts/anion uninstall-services
-```
-> Note:
-> This will disable the `anion.target` services, but will leave the `.service` files and your configuration databases intact on disk. 
-
-## 26. Glossary
+## 25. Glossary
 
 * **Anion**: The core local AI desktop operating layer.
 * **ARIA**: The built-in agentic assistant identity.
