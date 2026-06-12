@@ -301,6 +301,9 @@ No. Aside from resolving web queries (if you ask it to search), the entire AI ar
 **Does Anion send my files to the cloud?**
 No. It operates locally by default to ensure privacy and data sovereignty.
 
+**How does "Ollama Cloud" authentication work? Do I need to put API keys in Anion?**
+No. Anion itself never asks for API keys or passwords for Ollama Cloud. When you select a cloud model in the Models tab, Anion simply sends the request to your local `ollama` daemon on your computer. Your local `ollama` installation handles all of the actual secure handshakes and authentication (e.g., via `ollama login` in your terminal) to the cloud compute nodes. This means Anion remains completely blind to your credentials, making it extremely secure.
+
 **Do I need Ollama?**
 Yes. Ollama is the underlying engine Anion uses for fast local inference.
 
