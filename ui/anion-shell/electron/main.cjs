@@ -161,6 +161,7 @@ async function createMainWindow(port) {
     minHeight: 600,
     backgroundColor: "#080b14",
     title: "ARIA",
+    icon: path.join(__dirname, "../public/orb_face.png"),
     autoHideMenuBar: true,
     show: false, // Start hidden
     webPreferences: { contextIsolation: true, nodeIntegration: false },
@@ -212,6 +213,7 @@ async function createOrbWindow(port) {
     alwaysOnTop: true,
     resizable: false,
     hasShadow: false,
+    icon: path.join(__dirname, "../public/orb_face.png"),
     roundedCorners: true,
     webPreferences: {
       contextIsolation: false,
