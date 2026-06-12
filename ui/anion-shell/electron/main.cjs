@@ -124,6 +124,27 @@ async function ensureBackend() {
     console.log(`[anion] backend already running on :${BACKEND_PORT}`);
     return;
   }
+
+  // If we are in production, try starting the systemd service automatically
+  if (app.isPackaged && process.platform === "linux") {
+    try {
+      console.log("[anion] attempting to auto-start systemd backend services...");
+      require("child_process").execSync("systemctl --user start anion.target");
+      
+      // Wait for port to come up
+      for (let i = 0; i < 20; i++) {
+        if (await portUp(BACKEND_PORT)) {
+          console.log(`[anion] systemd backend successfully started on :${BACKEND_PORT}`);
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    } catch (e) {
+      console.error("[anion] failed to start systemd services automatically:", e.message);
+    }
+  }
+
+  // Fallback to manual local spawn if systemd isn't working or we are in dev mode
   const py = pickPython();
   
   console.log(`[anion] starting core daemon: ${py} aniond.py`);
