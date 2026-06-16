@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "pinned_at": "2026-06-01T09:55:31Z",
+  "pinned_from_runs": 10,
+  "reference_profile": "linux-x86_64-dev",
+  "notes": [
+    "Baselines pinned from 10 consecutive harness runs (gate/full/e2e/chaos) on the dev host.",
+    "p50 is observed median; p95 is the 90th-percentile observation rounded up.",
+    "Cold-start outlier (ui_snapshot 1804 ms on a 'full' that included indexer warmup) excluded.",
+    "Regression threshold per metric: p95 must not exceed slo_target_ms; p50 may regress up to 30% before raising SEV4.",
+    "These are operational baselines, not the §4.1 SLOs. The SLOs in TESTING.md remain the contract."
+  ],
+  "metrics": {
+    "ui_snapshot_latency_ms": {
+      "feature": "ui_state_aggregator",
+      "slo_target_ms": 500,
+      "p50_observed_ms": 6,
+      "p95_observed_ms": 12,
+      "regression_threshold_pct": 30
+    },
+    "suggestion_refresh_latency_ms": {
+      "feature": "suggestions_v2",
+      "slo_target_ms": 300,
+      "p50_observed_ms": 52,
+      "p95_observed_ms": 90,
+      "regression_threshold_pct": 30
+    },
+    "semantic_search_latency_ms": {
+      "feature": "semantic_fs",
+      "slo_target_ms": 1500,
+      "p50_observed_ms": 1,
+      "p95_observed_ms": 2,
+      "regression_threshold_pct": 50
+    },
+    "brain_stream_latency_ms": {
+      "feature": "brain_health",
+      "slo_target_ms": 250,
+      "p50_observed_ms": 189,
+      "p95_observed_ms": 320,
+      "regression_threshold_pct": 30,
+      "warning": "brain_stream p95 currently exceeds the 250 ms SLO target; track as SEV4 perf debt."
+    },
+    "assistant_route_latency_ms": {
+      "feature": "model_router",
+      "slo_target_ms": 100,
+      "p50_observed_ms": 1,
+      "p95_observed_ms": 1,
+      "regression_threshold_pct": 50
+    }
+  }
+}

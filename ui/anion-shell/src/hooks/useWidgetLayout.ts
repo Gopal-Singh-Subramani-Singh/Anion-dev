@@ -10,7 +10,8 @@ export type WidgetKind =
   | "quick-actions"
   | "notes"
   | "games"
-  | "orb";
+  | "orb"
+  | "media";
 
 export interface WidgetInstance {
   /** Stable per-instance id. */
@@ -57,6 +58,7 @@ function load(): WidgetInstance[] {
       "notes",
       "games",
       "orb",
+      "media",
     ];
     return parsed.filter((w: any) => w && typeof w.id === "string" && valid.includes(w.kind));
   } catch {
@@ -140,5 +142,6 @@ export const WIDGET_CATALOG: { kind: WidgetKind; label: string; description: str
   { kind: "quick-actions", label: "Quick Actions", description: "Customizable shortcut buttons" },
   { kind: "notes", label: "Notes", description: "Quick capture, saved locally" },
   { kind: "games", label: "Mini Games", description: "Trivia, reflex & focus challenges" },
+  { kind: "media", label: "Media Player", description: "Now playing & playback controls" },
   { kind: "orb", label: "ARIA Orb", description: "Live holographic face (heavier render)" },
 ];

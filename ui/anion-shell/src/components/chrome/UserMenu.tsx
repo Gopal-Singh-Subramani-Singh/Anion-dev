@@ -6,6 +6,8 @@ import { signOut, signInWithGoogle } from "../../lib/firebase";
 import { useClickOutside } from "../../hooks/useClickOutside";
 import { useTheme } from "../../hooks/useTheme";
 import { useDensity } from "../../hooks/useDensity";
+import { PomodoroWidget } from "../PomodoroWidget";
+import { MediaWidget } from "../MediaWidget";
 
 interface UserMenuProps {
   onOpenPalette: () => void;
@@ -115,6 +117,24 @@ export function UserMenu({
                 </div>
               )}
             </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "4px 8px 8px" }}>
+              <div style={{
+                fontFamily: "var(--font-mono)",
+                fontSize: 10,
+                fontWeight: 700,
+                color: "var(--color-text-muted)",
+                textTransform: "uppercase",
+                letterSpacing: "1.2px",
+                padding: "0 4px",
+              }}>
+                Productivity
+              </div>
+              <PomodoroWidget alwaysShow />
+              <MediaWidget alwaysShow />
+            </div>
+
+            <div style={{ margin: "4px 0", height: 1, background: "var(--color-border-subtle)" }} />
 
             <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
               <MenuItem icon={<Command size={14} />} label="Command Palette" shortcut="⌘K" onClick={() => { onOpenPalette(); setOpen(false); }} />

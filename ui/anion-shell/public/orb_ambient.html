@@ -358,7 +358,7 @@ setInterval(async () => {
     const newBull = data.situation_bulletin;
     if (newBull && newBull !== currentBulletin && newBull !== "System state normal.") {
       currentBulletin = newBull;
-      showToast("Awareness Update", newBull.replace(/^\[Vision API Error\].*/, "Vision offline."));
+      showToast("Awareness Update", newBull.replace(/^\[Vision API Error\][\s\S]*/, "Vision offline."));
     }
   } catch (e) {}
 }, 30000);

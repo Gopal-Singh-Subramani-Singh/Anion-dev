@@ -1150,7 +1150,9 @@ def _dispatch_impl(
             )
 
         if name == "play_media":
-            res = action_engine.browser.play_media(normalized["query"], platform="youtube")
+            res = action_engine.browser.play_media(normalized["query"], platform="youtube", launch_browser=False)
+            if res.get("ok") and res.get("url"):
+                action_engine.media.open_playlist("youtube", res["url"])
             return ToolResult(
                 ok=bool(res.get("ok")),
                 name=name,

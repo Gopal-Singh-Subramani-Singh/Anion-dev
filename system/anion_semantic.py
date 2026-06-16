@@ -1509,7 +1509,8 @@ class SemanticEventHandler:
         if self._running:
             return
         self._running = True
-        self._last_event_id = self._get_max_event_id()
+        # Backfill up to 1000 recent events on startup to populate threads
+        self._last_event_id = max(0, self._get_max_event_id() - 1000)
         self._thread = threading.Thread(
             target=self._poll_loop, daemon=True,
             name="anion-semantic-handler"
@@ -1557,9 +1558,9 @@ class SemanticEventHandler:
                 if handled:
                     processed += 1
             except Exception:
-                continue
-
-            self._last_event_id = max(self._last_event_id, event.get("id", 0))
+                pass
+            finally:
+                self._last_event_id = max(self._last_event_id, event.get("id", 0))
 
     def _handle_event(self, event: dict) -> bool:
         """Handle a single event. Returns True if an update was made."""

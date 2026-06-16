@@ -51,6 +51,19 @@ def _checksum(items: list[dict[str, Any]]) -> str:
 def build_state_envelope(device_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     """Wrap state items in a checksummed, addressed envelope (still plaintext)."""
     items = list(items or [])
+    
+    pomodoro_state = None
+    pomodoro_mtime = 0
+    try:
+        import os
+        from assistant.pomodoro import STATE_FILE as POM_FILE
+        if os.path.exists(POM_FILE):
+            with open(POM_FILE, "r") as f:
+                pomodoro_state = json.load(f)
+            pomodoro_mtime = os.path.getmtime(POM_FILE)
+    except Exception:
+        pass
+
     return {
         "magic": PROTOCOL_MAGIC,
         "kind": STATE_KIND,
@@ -58,6 +71,8 @@ def build_state_envelope(device_id: str, items: list[dict[str, Any]]) -> dict[st
         "version": STATE_VERSION,
         "ts": _iso_now(),
         "items": items,
+        "pomodoro": pomodoro_state,
+        "pomodoro_mtime": pomodoro_mtime,
         "checksum": _checksum(items),
     }
 
@@ -131,6 +146,22 @@ class DataPlane:
             if reg is not None:
                 reg.inc("anion_cross_device_frames_rejected_total")
             return {"ok": False, "reason": "decrypt/verify failed", "applied": 0, "skipped": 0}
+            
+        peer_pomodoro = env.get("pomodoro")
+        peer_pomodoro_mtime = env.get("pomodoro_mtime", 0)
+        if peer_pomodoro and isinstance(peer_pomodoro, dict):
+            try:
+                import os
+                from assistant.pomodoro import STATE_FILE as POM_FILE
+                local_mtime = os.path.getmtime(POM_FILE) if os.path.exists(POM_FILE) else 0
+                if peer_pomodoro_mtime > local_mtime:
+                    os.makedirs(os.path.dirname(POM_FILE), exist_ok=True)
+                    with open(POM_FILE, "w") as f:
+                        json.dump(peer_pomodoro, f, indent=2)
+                    os.utime(POM_FILE, (peer_pomodoro_mtime, peer_pomodoro_mtime))
+            except Exception:
+                pass
+                
         summary = self.engine.apply_state_items(env.get("items", []))
         if reg is not None:
             reg.inc("anion_cross_device_items_applied_total",

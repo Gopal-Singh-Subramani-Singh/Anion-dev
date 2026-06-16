@@ -56,9 +56,8 @@ export function ContinuityCard({ entry }: ContinuityCardProps) {
       </div>
 
       <div style={{ marginTop: 12, fontSize: "var(--text-xs)", color: "var(--color-text-muted)" }}>
-        <div style={{ marginBottom: 4 }}><strong>Linked thread:</strong> {entry.thread_name || "None"}</div>
-        <div style={{ marginBottom: 4 }}><strong>Evidence:</strong> Analyzed from recent file activity</div>
-        <div><strong>Suggested action:</strong> Resume focus on this context</div>
+        {entry.thread_name && <div style={{ marginBottom: 4 }}><strong>Linked thread:</strong> {entry.thread_name}</div>}
+        {entry.details && <div style={{ marginBottom: 4 }}><strong>Details:</strong> {entry.details}</div>}
       </div>
 
       {/* Open issues */}

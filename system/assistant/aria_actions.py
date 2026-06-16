@@ -185,6 +185,10 @@ _READ_ALOUD_RE = re.compile(r"\bread\s+(?:this|aloud|to me)\b|\bspeak\b", re.I)
 _REWRITE_RE = re.compile(r"\b(?:rewrite|rephrase|reword)\b", re.I)
 _DELETE_RE = re.compile(r"\b(delete|remove|wipe|trash|drop)\b", re.I)
 
+_POMODORO_RE = re.compile(r"^\s*(?P<action>start|pause|resume|skip|stop|reset)\s+(?:a\s+)?(?:pomodoro|focus session)\b", re.I)
+_MEDIA_CTRL_RE = re.compile(r"^\s*(?P<action>pause|resume|play|stop|skip|next|previous)\s+(?:music|song|track)\b", re.I)
+_PLAYLIST_RE = re.compile(r"^\s*(?:play)\s+(?:my\s+)?(?P<playlist>.+?)\s+(?:playlist)\b", re.I)
+
 # Memory, notes, skills, email — wired from the ARIA.md capability set.
 _REMEMBER_RE = re.compile(
     r"^\s*(?:remember|note\s+that|keep\s+in\s+mind|don'?t\s+forget)\s+(?:that\s+)?(?P<c>.+)$",
@@ -416,6 +420,8 @@ class AriaActionEngine:
         weather: WeatherEngine | None = None,
         browser: BrowserActionEngine | None = None,
         desktop_opener: Callable[[list[str]], int] | None = None,
+        pomodoro = None,
+        media = None,
     ):
         self.reminders = reminders or ReminderEngine()
         self.timers = timers or TimerEngine()
@@ -423,6 +429,8 @@ class AriaActionEngine:
         self.weather = weather or WeatherEngine()
         self.browser = browser or BrowserActionEngine()
         self._desktop_opener = desktop_opener or self._default_app_open
+        self.pomodoro = pomodoro
+        self.media = media
 
     # ── Public ──
 
@@ -574,6 +582,42 @@ class AriaActionEngine:
         # Play / media — must run before the generic "open <site>" rule
         # so "open youtube and play billie jean" auto-plays instead of
         # opening a search results page.
+        m = _POMODORO_RE.match(text)
+        if m:
+            return {
+                "kind": "pomodoro",
+                "action_type": "timer",
+                "risk": "low",
+                "requires_approval": False,
+                "input": text,
+                "context": context,
+                "parsed": {"action": m.group("action").lower()}
+            }
+
+        m = _MEDIA_CTRL_RE.match(text)
+        if m:
+            return {
+                "kind": "media_ctrl",
+                "action_type": "media",
+                "risk": "low",
+                "requires_approval": False,
+                "input": text,
+                "context": context,
+                "parsed": {"action": m.group("action").lower()}
+            }
+
+        m = _PLAYLIST_RE.match(text)
+        if m:
+            return {
+                "kind": "media_playlist",
+                "action_type": "media",
+                "risk": "low",
+                "requires_approval": False,
+                "input": text,
+                "context": context,
+                "parsed": {"playlist": m.group("playlist").lower()}
+            }
+
         play_intent = _classify_play_intent(text)
         if play_intent is not None:
             return {
@@ -740,6 +784,12 @@ class AriaActionEngine:
             return self._exec_run_skill(action)
         if kind == "email_draft":
             return self._exec_email_draft(action)
+        if kind == "pomodoro":
+            return self._exec_pomodoro(action)
+        if kind == "media_ctrl":
+            return self._exec_media_ctrl(action)
+        if kind == "media_playlist":
+            return self._exec_media_playlist(action)
         if kind == "browser_search":
             q = action["parsed"]["query"]
             engine = action["parsed"].get("engine", "duckduckgo")
@@ -750,7 +800,10 @@ class AriaActionEngine:
             parsed = action.get("parsed", {})
             q = parsed.get("query", "")
             platform = parsed.get("platform", "youtube")
-            res = self.browser.play_media(q, platform=platform)
+            res = self.browser.play_media(q, platform=platform, launch_browser=False)
+            if res.get("ok") and res.get("url"):
+                self.media.open_playlist(platform, res["url"])
+                res["message"] = f"Playing '{q}' on the Anion Web Player."
             res.setdefault("metadata", {"query": q, "platform": platform})
             return res
         if kind == "browser_open":
@@ -1040,6 +1093,73 @@ class AriaActionEngine:
             f"Loaded the \u201c{name}\u201d skill. Plan: {plan}",
             {"name": name, "brief": action["parsed"].get("brief", "")},
         )
+
+    def _exec_pomodoro(self, action: dict[str, Any]) -> dict[str, Any]:
+        if not self.pomodoro:
+            return {"ok": False, "handled": True, "message": "Pomodoro engine is not configured."}
+        act = action["parsed"]["action"]
+        res = None
+        if act == "start": res = self.pomodoro.start()
+        elif act in ["pause", "stop"]: res = self.pomodoro.pause()
+        elif act in ["resume", "play"]: res = self.pomodoro.resume()
+        elif act == "reset": res = self.pomodoro.reset()
+        elif act == "skip": res = self.pomodoro.skip()
+        msg = f"Pomodoro {act}ed."
+        return {
+            "ok": True,
+            "handled": True,
+            "action_type": "timer",
+            "risk": "low",
+            "requires_approval": False,
+            "message": msg,
+            "metadata": res or {},
+            "source_engine": "aria_action",
+            "truth": "real",
+        }
+
+    def _exec_media_ctrl(self, action: dict[str, Any]) -> dict[str, Any]:
+        if not self.media:
+            return {"ok": False, "handled": True, "message": "Media engine is not configured."}
+        act = action["parsed"]["action"]
+        res = None
+        if act in ["pause", "stop"]: res = self.media.pause()
+        elif act in ["play", "resume"]: res = self.media.play()
+        elif act == "skip" or act == "next": res = self.media.next()
+        elif act == "previous": res = self.media.previous()
+        msg = f"Media {act}ed."
+        return {
+            "ok": True,
+            "handled": True,
+            "action_type": "media",
+            "risk": "low",
+            "requires_approval": False,
+            "message": msg,
+            "metadata": res or {},
+            "source_engine": "aria_action",
+            "truth": "real",
+        }
+
+    def _exec_media_playlist(self, action: dict[str, Any]) -> dict[str, Any]:
+        if not self.media:
+            return {"ok": False, "handled": True, "message": "Media engine is not configured."}
+        pl = action["parsed"]["playlist"]
+        
+        # find playlist
+        found = next((p for p in self.media._config.get("playlists", []) if p["name"].lower() == pl), None)
+        if found:
+            res = self.media.open_playlist(found["provider"], found["url"])
+            return {
+                "ok": True,
+                "handled": True,
+                "action_type": "media",
+                "risk": "low",
+                "requires_approval": False,
+                "message": f"Playing {pl} playlist.",
+                "metadata": res or {},
+                "source_engine": "aria_action",
+                "truth": "real",
+            }
+        return {"ok": False, "handled": True, "message": f"Playlist {pl} not found."}
 
     def _exec_email_draft(self, action: dict[str, Any]) -> dict[str, Any]:
         p = action["parsed"]

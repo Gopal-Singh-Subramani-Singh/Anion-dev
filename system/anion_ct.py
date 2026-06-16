@@ -3252,12 +3252,15 @@ def _el_run_summarizer(
     ts_start = rows[0]["timestamp"]; ts_end = rows[-1]["timestamp"]
 
     # Build compact lines (avoid super long metadata)
+    ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+    
     def _shorten_meta(m, limit=160):
         s = str(m) if m is not None else ""
+        s = ansi_escape.sub('', s)
         s = s.replace("\n", " ")
         return (s[:limit] + "…") if len(s) > limit else s
 
-    lines = [f"[{r['timestamp']}] {r['source']}: {r['event']}"
+    lines = [f"[{r['timestamp']}] {r['source']}: {ansi_escape.sub('', str(r['event']))}"
              + (f" | meta={_shorten_meta(r.get('metadata'))}" if r.get('metadata') else "")
              for r in rows]
 
@@ -3325,8 +3328,9 @@ def _clean_summary_output(text: str, ctx: str) -> str:
 
     lines = text.splitlines()
     cleaned_lines = []
+    ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
     for line in lines:
-        s = line.strip()
+        s = ansi_escape.sub('', line).strip()
         if not s:
             continue
 

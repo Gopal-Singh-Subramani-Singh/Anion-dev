@@ -5,6 +5,8 @@ import { WidgetInstance } from "../../../hooks/useWidgetLayout";
 import { usePolling } from "../../../hooks/usePolling";
 import { API_BASE, rpc } from "../../../lib/api";
 import { MiniGamesPanel } from "../../MiniGamesPanel";
+import { MediaWidget } from "../../MediaWidget";
+import { Music } from "lucide-react";
 
 interface SharedProps {
   instance: WidgetInstance;
@@ -250,6 +252,19 @@ export function GamesWidget(props: SharedProps) {
         </button>
       </div>
       {open && <MiniGamesPanel onClose={() => setOpen(false)} />}
+    </Widget>
+  );
+}
+
+// ─────────────────────────────────────────────────────────
+// MediaDashboardWidget — shows the expanded MediaCard
+// ─────────────────────────────────────────────────────────
+export function MediaDashboardWidget(props: SharedProps) {
+  return (
+    <Widget {...props} icon={<Music size={14} />} title="Media" subtitle="Now Playing">
+      <div className="widget-media" style={{ height: "100%", width: "100%", padding: "var(--spacing-2)" }}>
+        <MediaWidget alwaysShow={true} />
+      </div>
     </Widget>
   );
 }

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { getResourceState, getTriageStatus, getSnapshots, getActivity, applyResourcePolicy, resetResourcePolicies, createSnapshot, addGoal, updateGoal, API_BASE } from "../lib/api";
+import { getResourceState, getTriageStatus, getSnapshots, getActivity, applyResourcePolicy, resetResourcePolicies, createSnapshot, restoreSnapshot, addGoal, updateGoal, API_BASE } from "../lib/api";
 import { getAuthStatus, getDriveStatus, pushToDrive, AuthStatus, DriveStatus } from "../lib/api";
 import { useGoals } from "../hooks/useGoals";
 import { notify } from "../hooks/useNotifications";
@@ -476,7 +476,14 @@ export function ControlPage() {
                     </div>
                   </div>
                 </div>
-                <button style={{ background: "rgba(255,255,255,0.05)", border: "1px solid var(--color-border-subtle)", padding: "4px 12px", borderRadius: 12, color: "var(--color-text-secondary)", fontSize: "var(--text-xs)", cursor: "pointer" }}>
+                <button onClick={async () => {
+                  try {
+                    await restoreSnapshot(snap.id);
+                    notify({ kind: "success", title: "Snapshot Restored", body: `Restored ${snap.label || snap.name}` });
+                  } catch (e) {
+                    notify({ kind: "error", title: "Restore Failed", body: "Could not restore the snapshot." });
+                  }
+                }} style={{ background: "rgba(255,255,255,0.05)", border: "1px solid var(--color-border-subtle)", padding: "4px 12px", borderRadius: 12, color: "var(--color-text-secondary)", fontSize: "var(--text-xs)", cursor: "pointer" }}>
                   Restore
                 </button>
               </div>

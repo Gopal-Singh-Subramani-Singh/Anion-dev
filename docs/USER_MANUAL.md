@@ -80,7 +80,11 @@ chmod +x ./ui/anion-shell/release/Anion-0.1.0-arm64.AppImage
 
 First, start the backend daemons:
 ```bash
+# If running from source
 ./scripts/anion up
+
+# If installed via .deb (to ensure all optional features like FUSE start)
+/opt/Anion/anion_restart_all.sh
 ```
 
 Then, launch the **Anion** Desktop UI from your application launcher (if you used the `.deb`) or by running the AppImage.
@@ -206,13 +210,35 @@ If you run Anion on multiple Linux machines on the same local network, they can 
 * Machines pair via a 6-digit PIN.
 * Data is encrypted end-to-end via NaCl Curve25519 cryptography.
 
-If files or states collide across devices, the desktop UI will prompt you with a conflict resolution modal.
+**How to Enable Cross-Device Sync:**
+By default, cross-device transport is marked as "idle" (optional) in the Brain UI to save resources. To initialize it for the first time, simply run:
+```bash
+mkdir -p ~/.anion/sync
+```
+*Note: This directory does not actually store synced database files. It acts as a local "toggle switch" that tells the background daemon to turn the Wi-Fi discovery radio on. Data is sent directly peer-to-peer over the network.*
+
+**Troubleshooting Network Discovery:**
+If your Wi-Fi router blocks peer-to-peer UDP broadcasts (e.g., "AP Isolation", "Client Isolation", or "Guest Mode" is enabled), the machines will fail to discover each other. If you cannot disable AP isolation in your router settings, you must fall back to using Cloud Sync by signing into your Google Account from the top-right User Menu in the app.
+
+Once machines are paired (either via Wi-Fi or Cloud Sync), the desktop UI will dynamically surface a "Resume Context" button whenever it detects active work from another device. If files or states collide across devices, the desktop UI will prompt you with a conflict resolution modal.
 
 ## 16. Using File and Workspace Features
 
 * **Workspace Context**: Anion leverages `wmctrl`, `xdotool`, Sway, or i3 IPC to understand exactly what applications you have in focus.
 * **Pinned Files**: You can pin files in the UI to manually inject them into the LLM's context.
-* **FUSE**: Anion uses a FUSE filesystem layer (`anion-fuse.service`) to transparently track your file interactions and enrich memory.
+* **FUSE**: Anion uses a FUSE filesystem layer (`anion-fuse.service`) to transparently track your file interactions and project a virtual "Semantic" directory structure.
+
+**How to Mount the Semantic FUSE Filesystem:**
+FUSE is entirely optional. If you just rely on the UI, you don't need it. However, if you want to browse your Semantic Threads natively through your file manager or terminal, you must mount the drive.
+If you installed the `.deb`, running `/opt/Anion/anion_restart_all.sh` will do this automatically. 
+
+To mount it manually:
+```bash
+mkdir -p ~/semantic
+fusermount -u ~/semantic 2>/dev/null
+nohup /opt/Anion/system/.venv/bin/python3 /opt/Anion/system/anion_fuse.py ~/semantic > /dev/null 2>&1 &
+```
+Once mounted, you can browse `~/semantic/search/`, `~/semantic/thread/`, and `~/semantic/time/` to see your AI-categorized workspace directly in your standard file manager!
 
 ## 17. Settings and Configuration
 
@@ -272,7 +298,12 @@ Available test scopes:
 | **UI stuck "connecting"** | Port 9120 is unavailable. | Check `./scripts/anion logs --follow`. |
 | **Ollama errors** | Ollama daemon not running. | Ensure `ollama` is installed and the system service is active. |
 | **Missing desktop context** | Missing `wmctrl` / `xdotool`. | Install these packages via your distro's package manager. |
+| **Brain UI says FUSE is idle** | Optional filesystem not mounted. | Run `/opt/Anion/anion_restart_all.sh` or manual FUSE mount command. |
 | **ARIA not responding** | LLM timeout or daemon fail. | Run `./scripts/anion doctor` and check logs. |
+| **Cross-Device Sync / Pomodoro failing** | Background synchronization daemon is stopped or unsynced. | Run `/opt/Anion/anion_restart_all.sh` to forcefully push/pull state. |
+| **Media Player widget not showing** | Missing Linux `playerctl` dependency. | Install it via `sudo apt install playerctl`. |
+| **No module named 'gi' (DBus Error)** | Missing system dependencies after raw `.deb` installation. | Run `sudo apt-get install -f` to fetch missing system libraries, then recreate the `.venv`. |
+| **Semantic File Search missing recent files** | Filesystem watcher crashed or is ignoring the file extension. | Ensure your file isn't in a hidden directory. Run `anion restart` to reboot the watcher. |
 
 ## 21. Security and Privacy Notes
 

@@ -37,6 +37,8 @@ import { DevPage } from "./pages/DevPage";
 import { AriaPage } from "./pages/AriaPage";
 
 import { AdvancedResourceMonitor } from "./components/AdvancedResourceMonitor";
+import { PomodoroWidget } from "./components/PomodoroWidget";
+import { MediaWidget } from "./components/MediaWidget";
 import { CommandPalette } from "./components/CommandPalette";
 import { DevicesPanel } from "./components/DevicesPanel";
 import { ContinueFromDeviceCard } from "./components/ContinueFromDeviceCard";
@@ -125,12 +127,12 @@ export default function App() {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-  const isCompact = windowWidth < 1250;
+  const isCompact = windowWidth < 1350;
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   // View state — persisted globally (not per workspace).
   // Default landing surface is the ARIA page (the orb hero + dashboard).
-  const [view, setView] = useViewState<ViewMode>("active-view", "focus" as ViewMode, {
+  const [view, setView] = useViewState<ViewMode>("active-view", "aria" as ViewMode, {
     workspaceId: "global",
   });
   const [prevView, setPrevView] = useState<ViewMode | null>(null);
@@ -396,6 +398,9 @@ export default function App() {
           <div className="app-nav__spacer" />
 
           <div className="app-nav__rail-right" style={{ position: "relative" }}>
+            <PomodoroWidget />
+            <MediaWidget />
+
             {!isCompact && (
               <>
                 <AdvancedResourceMonitor />
@@ -468,7 +473,7 @@ export default function App() {
               onManageModels={() => navigate("models")}
             />
 
-            {windowWidth >= 1350 && <NotificationCenter />}
+            {windowWidth >= 1450 && <NotificationCenter />}
           </div>
         </nav>
 

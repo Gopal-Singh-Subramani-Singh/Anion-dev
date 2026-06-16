@@ -1,0 +1,139 @@
+{
+  "databases": [
+    {
+      "path": "/home/aniondev/.anion/memory_items.db",
+      "size": 36864,
+      "last_modified": "2026-06-14T01:02:08.011345",
+      "tables": [
+        "memory_items"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 1
+    },
+    {
+      "path": "/home/aniondev/.anion/cross_device_timeline.db",
+      "size": 24576,
+      "last_modified": "2026-06-13T02:02:53.841283",
+      "tables": [
+        "cross_device_timeline",
+        "sqlite_sequence"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 1
+    },
+    {
+      "path": "/home/aniondev/.anion/aria.db",
+      "size": 69632,
+      "last_modified": "2026-06-13T02:25:52.569473",
+      "tables": [
+        "reminders",
+        "timers",
+        "todos",
+        "action_history",
+        "sqlite_sequence",
+        "memories",
+        "notes"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 1
+    },
+    {
+      "path": "/home/aniondev/.anion/audit.db",
+      "size": 8192,
+      "last_modified": "2026-06-13T02:30:40.898537",
+      "tables": [
+        "audit_chain"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 1
+    },
+    {
+      "path": "/home/aniondev/.anion/anion_semantic.db",
+      "size": 0,
+      "last_modified": "2026-06-13T23:02:44.744945",
+      "tables": [],
+      "journal_mode": "unknown",
+      "schema_version": "unknown"
+    },
+    {
+      "path": "/home/aniondev/.anion/context/events.db",
+      "size": 35229696,
+      "last_modified": "2026-06-14T00:23:06.535128",
+      "tables": [
+        "events",
+        "sqlite_sequence",
+        "event_vecs",
+        "summary_vecs",
+        "context_snapshots",
+        "context_index",
+        "nudges",
+        "file_vecs",
+        "file_meta",
+        "nudge_actions",
+        "events_fts",
+        "events_fts_data",
+        "events_fts_idx",
+        "events_fts_docsize",
+        "events_fts_config",
+        "summaries",
+        "goals",
+        "memory_log",
+        "goal_steps",
+        "files",
+        "chunks",
+        "embeddings",
+        "graph_edges",
+        "workspaces",
+        "workspace_entities",
+        "workspace_activity",
+        "coordinator_state",
+        "time_travel_snapshots",
+        "devices",
+        "memory_facts",
+        "sync_state",
+        "clipboard_state",
+        "suggestion_feedback",
+        "sync_cursor",
+        "sync_conflicts",
+        "sync_retry_queue",
+        "triage_scans",
+        "triage_file_cache",
+        "triage_actions",
+        "event_feedback",
+        "semantic_file_metadata",
+        "semantic_relationships",
+        "user_patterns",
+        "recovery_checkpoints",
+        "perf_traces",
+        "deep_context_events",
+        "resource_policies",
+        "snapshots",
+        "semantic_threads",
+        "thread_file_edges",
+        "thread_activity",
+        "cross_device_activity",
+        "semantic_embeddings"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 1
+    }
+  ],
+  "issues": [
+    {
+      "severity": "critical",
+      "store": "/home/aniondev/.anion/anion_semantic.db",
+      "issue": "zero-byte DB",
+      "repair_available": true,
+      "repair_action": "DELETE_ZERO_BYTE_DB",
+      "destructive": true
+    }
+  ],
+  "repairs_applied": [
+    {
+      "store": "/home/aniondev/.anion/anion_semantic.db",
+      "action": "DELETE_ZERO_BYTE_DB",
+      "status": "success"
+    }
+  ],
+  "prompt_leakage": []
+}

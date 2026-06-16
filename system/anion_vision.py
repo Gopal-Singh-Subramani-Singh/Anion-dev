@@ -66,13 +66,12 @@ def ask_vision_api(prompt: str) -> str:
         hub = ModelHub()
         roles = hub.get_roles()
         
-        # If the vision role is explicitly cleared (""), disable vision entirely
-        if "vision" in roles and not roles["vision"]:
+        # If the vision role is explicitly cleared or missing, disable vision entirely
+        if "vision" not in roles or not roles["vision"]:
             return "System state normal."
             
-        if "vision" in roles and roles["vision"]:
-            vision_model = roles["vision"]
-            provider = hub.get_provider_for(vision_model)
+        vision_model = roles["vision"]
+        provider = hub.get_provider_for(vision_model)
     except Exception:
         pass
 

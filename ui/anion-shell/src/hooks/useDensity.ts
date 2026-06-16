@@ -12,12 +12,12 @@ const STORAGE_KEY = "anion-shell.density";
 const ORDER: Density[] = ["comfortable", "compact", "cozy"];
 
 function load(): Density {
-  if (typeof window === "undefined") return "comfortable";
+  if (typeof window === "undefined") return "compact";
   try {
     const v = window.localStorage.getItem(STORAGE_KEY);
     if (v === "compact" || v === "cozy" || v === "comfortable") return v;
   } catch {}
-  return "comfortable";
+  return "compact";
 }
 
 export function useDensity(): {

@@ -22,6 +22,7 @@ from collections import Counter
 from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from assistant.summary_engine import SummaryEngine
 
 logger = logging.getLogger("anion-continuity")
 
@@ -537,6 +538,7 @@ class ContinuityEngine:
         self._awareness = awareness
         self._gateway = gateway
         self._patterns = BehavioralPatternEngine(event_logger)
+        self._summary_engine = SummaryEngine()
         self._lock = threading.RLock()
         self._last_summary_time: float = 0.0
         self._summary_cooldown: float = 300.0  # 5 min between summaries
@@ -577,8 +579,14 @@ class ContinuityEngine:
         if not summary:
             return None
 
-        # Store as memory item
+        # Filter out redundant summaries
         workspace = context.get("workspace", "") or context.get("workspace_name", "")
+        thread_id = context.get("active_thread", workspace)
+        summary = self._summary_engine.process_summary(thread_id, summary)
+        if not summary:
+            return None
+
+        # Store as memory item
         if self._retrieval:
             try:
                 self._retrieval.store_memory_item(

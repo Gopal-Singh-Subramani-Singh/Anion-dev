@@ -262,6 +262,26 @@ def collect_local_state(conn: sqlite3.Connection | None = None) -> dict[str, Any
     except Exception as e:
         logger.debug("collect_local_state failed: %s", e)
 
+    # Media Player State
+    try:
+        from assistant.media_player import MEDIA_FILE
+        if os.path.exists(MEDIA_FILE):
+            with open(MEDIA_FILE, "r") as f:
+                state["media"] = json.load(f)
+            state["media_mtime"] = os.path.getmtime(MEDIA_FILE)
+    except Exception as e:
+        logger.debug("collect media failed: %s", e)
+
+    # Pomodoro State
+    try:
+        from assistant.pomodoro import STATE_FILE as POM_FILE
+        if os.path.exists(POM_FILE):
+            with open(POM_FILE, "r") as f:
+                state["pomodoro"] = json.load(f)
+            state["pomodoro_mtime"] = os.path.getmtime(POM_FILE)
+    except Exception as e:
+        logger.debug("collect pomodoro failed: %s", e)
+
     # Model Roles
     try:
         from model_hub import ROLES_PATH
@@ -551,6 +571,38 @@ class CloudSyncEngine:
                         logger.info(f"Updated local model roles from cloud sync (peer: {peer_device_id}).")
                 except Exception as e:
                     logger.debug("apply peer model_roles failed: %s", e)
+
+            # Apply media state if newer
+            peer_media = peer_state.get("media")
+            peer_media_mtime = peer_state.get("media_mtime", 0)
+            if peer_media and isinstance(peer_media, dict):
+                try:
+                    from assistant.media_player import MEDIA_FILE
+                    local_mtime = os.path.getmtime(MEDIA_FILE) if os.path.exists(MEDIA_FILE) else 0
+                    if peer_media_mtime > local_mtime:
+                        os.makedirs(os.path.dirname(MEDIA_FILE), exist_ok=True)
+                        with open(MEDIA_FILE, "w") as f:
+                            json.dump(peer_media, f, indent=2)
+                        os.utime(MEDIA_FILE, (peer_media_mtime, peer_media_mtime))
+                        logger.info(f"Updated local media state from cloud sync (peer: {peer_device_id}).")
+                except Exception as e:
+                    logger.debug("apply peer media failed: %s", e)
+
+            # Apply pomodoro state if newer
+            peer_pomodoro = peer_state.get("pomodoro")
+            peer_pomodoro_mtime = peer_state.get("pomodoro_mtime", 0)
+            if peer_pomodoro and isinstance(peer_pomodoro, dict):
+                try:
+                    from assistant.pomodoro import STATE_FILE as POM_FILE
+                    local_mtime = os.path.getmtime(POM_FILE) if os.path.exists(POM_FILE) else 0
+                    if peer_pomodoro_mtime > local_mtime:
+                        os.makedirs(os.path.dirname(POM_FILE), exist_ok=True)
+                        with open(POM_FILE, "w") as f:
+                            json.dump(peer_pomodoro, f, indent=2)
+                        os.utime(POM_FILE, (peer_pomodoro_mtime, peer_pomodoro_mtime))
+                        logger.info(f"Updated local pomodoro state from cloud sync (peer: {peer_device_id}).")
+                except Exception as e:
+                    logger.debug("apply peer pomodoro failed: %s", e)
 
         with self._lock:
             self._cached_peers = cloud_peers

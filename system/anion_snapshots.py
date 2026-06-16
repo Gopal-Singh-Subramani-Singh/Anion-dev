@@ -116,7 +116,8 @@ class SnapshotEngine:
 
             if method == "copy":
                 if os.path.isdir(abs_path):
-                    shutil.copytree(abs_path, snap_path, symlinks=True)
+                    ignore_func = shutil.ignore_patterns('.venv', 'node_modules', '.git', '__pycache__')
+                    shutil.copytree(abs_path, snap_path, symlinks=True, ignore=ignore_func)
                 else:
                     os.makedirs(snap_path, exist_ok=True)
                     dest = os.path.join(snap_path, os.path.basename(abs_path))
@@ -294,9 +295,8 @@ class SnapshotEngine:
                     shutil.copy2(src, original_path)
                 else:
                     # Directory restore: sync snapshot contents to original
-                    # Remove current contents then copy snapshot
-                    shutil.rmtree(original_path)
-                    shutil.copytree(snap_path, original_path, symlinks=True)
+                    # Avoid rmtree so we don't destroy ignored dirs like .venv
+                    shutil.copytree(snap_path, original_path, symlinks=True, dirs_exist_ok=True)
             elif os.path.isfile(original_path) or not os.path.exists(original_path):
                 # Single file or new file
                 snap_contents = os.listdir(snap_path)

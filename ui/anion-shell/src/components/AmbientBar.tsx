@@ -5,6 +5,8 @@ import { useAnticipation } from "../hooks/useAnticipation";
 import { useAriaState } from "../hooks/useAriaState";
 import { cancelAriaTimer } from "../lib/api";
 import { PresenceAvatar } from "./PresenceAvatar";
+import { PomodoroWidget } from "./PomodoroWidget";
+import { MediaWidget } from "./MediaWidget";
 
 /** Format a remaining-seconds count as "Hh Mm" / "Mm Ss" / "Ns". */
 function formatRemaining(sec: number): string {
@@ -93,6 +95,9 @@ export function AmbientBar() {
           <Bell size={11} /> {pendingReminders.length}
         </span>
       )}
+
+      <PomodoroWidget />
+      <MediaWidget />
 
       <div style={{ flex: 1 }} />
       {ambient.nudge_preview && (

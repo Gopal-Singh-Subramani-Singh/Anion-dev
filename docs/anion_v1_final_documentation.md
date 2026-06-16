@@ -76,6 +76,8 @@ Based on repository evidence, ARIA is **agentic**, but within a "sandbox-lite" f
 - **Pinned Files Context**: Attach local files to the LLM context. (Complete)
 - **Ambient Presence Bar**: Lightweight top-bar showing system state. (Complete)
 - **Conflict Modal**: 3-way merge UI for cross-device collisions. (Complete)
+- **ARIA Widget Dashboard**: Serves as the primary default landing page featuring an interactive Widget Grid including a cross-session Media Player. (Complete)
+- **Dynamic Continuity Context**: Real-time integration of unfinished work and dynamic triage suggestions directly into the Continuations interface. (Complete)
 
 ### Assistant & ARIA
 - **Agentic Tool Calling**: 22 strictly defined tools with capability gating. (Complete)
@@ -98,7 +100,8 @@ Based on repository evidence, ARIA is **agentic**, but within a "sandbox-lite" f
 6. **Cross-Device Track**: Implemented LAN discovery, UDP/NaCl cryptography.
 7. **Phase LIVE-UI**: UI bound 100% to real-time backend states.
 8. **Phase R**: Feature Activation Engine introduced to suppress unhelpful summaries/nudges.
-9. **Final Hardening**: Soak tests, DAST, `anion test gate` packaging checks.
+9. **UI Hardening**: Transitioned the app landing page to the ARIA dashboard, implemented Media widget integrations, dynamic continuity context, fixed ANSI log corruption, and handled absent Vision configurations gracefully.
+10. **Final Hardening**: Soak tests, DAST, `anion test gate` packaging checks.
 
 ## 9. Detours and Final Decisions
 

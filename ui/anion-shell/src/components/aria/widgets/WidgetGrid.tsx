@@ -12,6 +12,7 @@ import {
   RemindersWidget,
   NotesWidget,
   GamesWidget,
+  MediaDashboardWidget,
 } from "./InteractiveWidgets";
 import { WeatherWidget } from "./WeatherWidget";
 import { OrbWidget } from "./OrbWidget";
@@ -47,6 +48,7 @@ export function WidgetGrid({ layout, editing }: Props) {
             case "quick-actions": return <QuickActionsWidget   key={w.id} {...props} />;
             case "notes":         return <NotesWidget          key={w.id} {...props} />;
             case "games":         return <GamesWidget          key={w.id} {...props} />;
+            case "media":         return <MediaDashboardWidget key={w.id} {...props} />;
             case "orb":           return <OrbWidget            key={w.id} {...props} />;
             default:              return null;
           }

@@ -34,6 +34,10 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from typing import Any
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+from system.auth.session_manager import SessionManager
 
 logger = logging.getLogger("anion.auth")
 
@@ -156,12 +160,13 @@ class AnionAuth:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._session_manager = SessionManager()
 
     # ── Public surface ──────────────────────────────────────────────────
 
     def status(self) -> dict[str, Any]:
         """Return the current sign-in state for ``GET /api/auth/me``."""
-        token = _read_json(_TOKEN_PATH)
+        token = self._session_manager.load_session()
         if not token:
             return {
                 "signed_in": False,
@@ -275,16 +280,19 @@ class AnionAuth:
                 info = {}
 
         record = {
+            "provider": "google",
             "access_token": access,
             "refresh_token": refresh,
             "scopes": scope.split() if isinstance(scope, str) else scope,
             "expires_at": time.time() + max(0, expires_in - 30),
+            "access_token_expires_at": time.time() + max(0, expires_in - 30),
+            "refresh_token_available": bool(refresh),
             "email": info.get("email", ""),
             "name": info.get("name", ""),
             "picture": info.get("picture", ""),
             "saved_at": time.time(),
         }
-        _write_json_secure(_TOKEN_PATH, record)
+        self._session_manager.save_session(record)
         _clear_file(_PENDING_PATH)
         return {"ok": True, "email": record["email"], "name": record["name"]}
 
@@ -299,7 +307,7 @@ class AnionAuth:
         Used by ``anion_drive.py`` and any future Google API caller.
         """
         with self._lock:
-            token = _read_json(_TOKEN_PATH)
+            token = self._session_manager.load_session()
             if not token:
                 return None
             if token.get("expires_at", 0) > time.time() + 10:
@@ -325,12 +333,13 @@ class AnionAuth:
             token["access_token"] = tok.get("access_token", token.get("access_token", ""))
             expires_in = int(tok.get("expires_in", 0) or 0)
             token["expires_at"] = time.time() + max(0, expires_in - 30)
-            _write_json_secure(_TOKEN_PATH, token)
+            token["access_token_expires_at"] = token["expires_at"]
+            self._session_manager.save_session(token)
             return token.get("access_token") or None
 
     def logout(self) -> dict[str, Any]:
         """Revoke and clear the local token store."""
-        token = _read_json(_TOKEN_PATH)
+        token = self._session_manager.load_session() or {}
         revoked = False
         if token.get("refresh_token") or token.get("access_token"):
             try:
@@ -340,7 +349,7 @@ class AnionAuth:
                 revoked = True
             except Exception as exc:
                 logger.debug("revoke failed: %s", exc)
-        _clear_file(_TOKEN_PATH)
+        self._session_manager.clear_session()
         _clear_file(_PENDING_PATH)
         return {"ok": True, "revoked": revoked}
 

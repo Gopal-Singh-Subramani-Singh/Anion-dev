@@ -149,6 +149,64 @@ export async function getGreeting(): Promise<string> {
   return data?.greeting || "Ready when you are.";
 }
 
+export async function getOnboardingState(): Promise<{ state: any; should_show: boolean }> {
+  return apiFetch<{ state: any; should_show: boolean }>("/api/onboarding/state", { state: {}, should_show: true });
+}
+
+export async function markWelcomeSeen(): Promise<boolean> {
+  const res = await apiPost<any>("/api/onboarding/mark_seen", {}, null);
+  return !!res;
+}
+
+export async function resetOnboarding(): Promise<boolean> {
+  const res = await apiPost<any>("/api/onboarding/reset", {}, null);
+  return !!res;
+}
+
+// ── Pomodoro API ──
+export async function getPomodoroStatus(): Promise<any> {
+  return apiFetch<any>("/api/pomodoro/status", {});
+}
+export async function startPomodoro(config?: any): Promise<any> {
+  return apiPost<any>("/api/pomodoro/start", { config }, {});
+}
+export async function pausePomodoro(): Promise<any> {
+  return apiPost<any>("/api/pomodoro/pause", {}, {});
+}
+export async function resumePomodoro(): Promise<any> {
+  return apiPost<any>("/api/pomodoro/resume", {}, {});
+}
+export async function resetPomodoro(): Promise<any> {
+  return apiPost<any>("/api/pomodoro/reset", {}, {});
+}
+export async function skipPomodoroPhase(): Promise<any> {
+  return apiPost<any>("/api/pomodoro/skip", {}, {});
+}
+
+// ── Media Player API ──
+export async function getMediaStatus(): Promise<any> {
+  return apiFetch<any>("/api/media/status", {});
+}
+export async function playMedia(): Promise<any> {
+  return apiPost<any>("/api/media/play", {}, {});
+}
+export async function pauseMedia(): Promise<any> {
+  return apiPost<any>("/api/media/pause", {}, {});
+}
+export async function nextMedia(): Promise<any> {
+  return apiPost<any>("/api/media/next", {}, {});
+}
+export async function previousMedia(): Promise<any> {
+  return apiPost<any>("/api/media/previous", {}, {});
+}
+export async function openMediaPlaylist(provider: string, url: string): Promise<any> {
+  return apiPost<any>("/api/media/open", { provider, url }, {});
+}
+
+export async function syncMediaState(timestamp: number): Promise<any> {
+  return apiPost<any>("/api/media/sync_state", { timestamp }, {});
+}
+
 export async function getAmbientState(): Promise<AmbientState | null> {
   return apiFetch<AmbientState | null>("/api/presence", null);
 }

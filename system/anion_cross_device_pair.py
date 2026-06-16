@@ -242,7 +242,7 @@ class UDPDiscoveryTransport:
         self,
         *,
         port: int = DEFAULT_DISCOVERY_PORT,
-        broadcast_addr: str = "255.255.255.255",
+        broadcast_addr: str = "192.168.0.255",
         sock_factory: Callable[[], socket.socket] | None = None,
     ):
         self.port = port

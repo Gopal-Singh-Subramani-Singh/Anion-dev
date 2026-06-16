@@ -18,8 +18,12 @@ export function AwarenessToast() {
       // Only pop a toast if the vision bulletin changes and isn't just the default
       if (newBull && newBull !== lastBulletin.current && newBull !== "System state normal.") {
         lastBulletin.current = newBull;
-        setBulletin(newBull);
-        setVisible(true);
+        
+        // Silence "Vision offline" toasts if there's an API error or it's disabled
+        if (!newBull.startsWith("[Vision") && !newBull.includes("Vision offline")) {
+          setBulletin(newBull);
+          setVisible(true);
+        }
       }
     } catch (e) {
       // ignore network errors
@@ -90,7 +94,7 @@ export function AwarenessToast() {
             <div style={{ fontSize: "var(--text-sm)", color: "var(--color-text-secondary)", lineHeight: 1.4 }}>
               <span style={{ color: "var(--color-text-primary)", fontWeight: 500 }}>Vision Insight:</span>
               <div style={{ marginTop: 4, opacity: 0.9 }}>
-                {bulletin.replace(/^\[Vision API Error\].*/, "Vision offline.")}
+                {bulletin.replace(/^\[Vision API Error\][\s\S]*/, "Vision offline.")}
               </div>
             </div>
           </motion.div>

@@ -83,7 +83,7 @@ export function useViewState<T>(
 // useFirstRun — single boolean gate for the onboarding cinematic.
 // ────────────────────────────────────────────────────────
 
-const FIRST_RUN_KEY = "anion-shell.first-run.completed.v1";
+import { getOnboardingState, markWelcomeSeen, resetOnboarding } from "../lib/api";
 
 export function useFirstRun(): {
   /** True until the cinematic has been completed. */
@@ -92,27 +92,28 @@ export function useFirstRun(): {
   /** Dev helper: re-trigger the cinematic on next mount. */
   reset: () => void;
 } {
-  const [pending, setPending] = useState<boolean>(() => {
-    // Show the welcome cinematic only if the user has never completed it.
-    try {
-      return !window.localStorage.getItem(FIRST_RUN_KEY);
-    } catch {
-      return true;
-    }
-  });
+  const [pending, setPending] = useState<boolean>(false);
+
+  useEffect(() => {
+    let mounted = true;
+    getOnboardingState().then((res) => {
+      if (mounted) {
+        setPending(res.should_show);
+      }
+    });
+    return () => { mounted = false; };
+  }, []);
 
   const complete = useCallback(() => {
-    try {
-      window.localStorage.setItem(FIRST_RUN_KEY, "1");
-    } catch {}
-    setPending(false);
+    markWelcomeSeen().then(() => {
+      setPending(false);
+    });
   }, []);
 
   const reset = useCallback(() => {
-    try {
-      window.localStorage.removeItem(FIRST_RUN_KEY);
-    } catch {}
-    setPending(true);
+    resetOnboarding().then(() => {
+      setPending(true);
+    });
   }, []);
 
   return { pending, complete, reset };

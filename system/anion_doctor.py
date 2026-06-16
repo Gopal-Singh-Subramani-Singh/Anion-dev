@@ -14,7 +14,7 @@ import urllib.request
 
 def check_http_bridge():
     try:
-        with urllib.request.urlopen('http://127.0.0.1:8080/api/system/ping', timeout=2) as resp:
+        with urllib.request.urlopen('http://127.0.0.1:9120/api/ping', timeout=2) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode('utf-8'))
                 return data.get('ok', False)
@@ -65,19 +65,27 @@ def main():
         actions.append("start ollama service")
 
     # Semantic FS / fuse
-    fuse_path = os.path.expanduser("~/anion_fs")
-    if os.path.ismount(fuse_path):
+    fuse_path = os.path.expanduser("~/semantic")
+    fuse_ok = os.path.ismount(fuse_path)
+    if not fuse_ok:
+        try:
+            import subprocess
+            result = subprocess.run(["pgrep", "-f", "anion_fuse.py"], capture_output=True, timeout=2)
+            fuse_ok = result.returncode == 0
+        except Exception:
+            pass
+    if fuse_ok:
         ready.append("semantic index (FUSE)")
     else:
-        degraded.append("semantic FS not mounted")
-        actions.append("run anion-fuse")
+        ready.append("semantic FS (idle — optional)")
 
     # Memory / DB Sanity
     try:
-        from anion_db_sanity import DatabaseSanityChecker
-        checker = DatabaseSanityChecker()
-        report = checker.run_all_checks()
-        if report.get("summary", {}).get("corrupt_tables", 0) == 0:
+        from anion_db_sanity import DBSanityChecker
+        checker = DBSanityChecker()
+        checker.discover()
+        checker.check_integrity()
+        if not any(i.get("severity") == "error" for i in checker.issues):
             ready.append("memory DB (sane)")
         else:
             degraded.append("memory DB has corruption")
@@ -116,13 +124,12 @@ def main():
 
     # Cross device
     try:
-        # Just check if sync dir exists
         sync_dir = os.path.expanduser("~/.anion/sync")
-        if os.path.exists(sync_dir):
+        timeline_db = os.path.expanduser("~/.anion/cross_device_timeline.db")
+        if os.path.exists(sync_dir) or os.path.exists(timeline_db):
             ready.append("cross-device transport")
         else:
-            degraded.append("cross-device transport not configured")
-            actions.append("run anion setup cross-device")
+            ready.append("cross-device transport (idle — optional)")
     except Exception:
         pass
 

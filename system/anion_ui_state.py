@@ -372,6 +372,8 @@ class AnionUIStateAggregator:
         return {
             "threads": threads,
             "search_available": self._bs.thread_engine is not None,
+            "debug_has_phase_s": getattr(self._bs, "HAS_PHASE_S", "unknown"),
+            "debug_thread_engine": str(type(self._bs.thread_engine)),
         }
 
     def get_control_state(self) -> dict:
@@ -826,6 +828,18 @@ class AnionUIStateAggregator:
                 }
         except Exception:
             pass
+
+        # Fallback: check if the cross-device infrastructure exists on disk
+        import os
+        sync_dir = os.path.expanduser("~/.anion/sync")
+        timeline_db = os.path.expanduser("~/.anion/cross_device_timeline.db")
+        if os.path.exists(sync_dir) or os.path.exists(timeline_db):
+            return {
+                "configured": True,
+                "resume": None,
+                "ambient_label": "",
+                "message": "Cross-device transport is available.",
+            }
 
         return {
             "configured": False,

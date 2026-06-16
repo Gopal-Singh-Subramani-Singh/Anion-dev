@@ -145,17 +145,17 @@ CONTEXT_DIR = os.path.join(ANION_DIR, "context")
 
 STORAGE_DEFS = [
     {"id": "db_events", "label": "Event Log DB", "filename": "events.db",
-     "dir": "context", "used_by": ["awareness", "core", "triage"]},
-    {"id": "db_memory", "label": "Memory DB", "filename": "memory.db",
-     "dir": "context", "used_by": ["memory_db", "retrieval", "core"]},
-    {"id": "db_semantic", "label": "Semantic Index DB", "filename": "semantic.db",
-     "dir": "context", "used_by": ["semantic_fs", "threads", "retrieval"]},
-    {"id": "db_threads", "label": "Thread DB", "filename": "threads.db",
-     "dir": "context", "used_by": ["threads", "audit", "suggestions"]},
+     "dir": "context", "used_by": ["awareness", "core", "triage", "time_travel"]},
+    {"id": "db_memory", "label": "Memory Items DB", "filename": "memory_items.db",
+     "dir": "", "used_by": ["memory_db", "retrieval", "core"]},
+    {"id": "db_aria", "label": "Aria Core DB", "filename": "aria.db",
+     "dir": "", "used_by": ["core", "router"]},
+    {"id": "db_audit", "label": "Audit DB", "filename": "audit.db",
+     "dir": "", "used_by": ["audit", "suggestions", "triage"]},
+    {"id": "db_timeline", "label": "Cross-device Timeline", "filename": "cross_device_timeline.db",
+     "dir": "", "used_by": ["cross_device"]},
     {"id": "db_feedback", "label": "Feedback DB", "filename": "feedback_state.json",
      "dir": "", "used_by": ["core", "suggestions", "nudges"]},
-    {"id": "db_snapshots", "label": "Snapshot Store", "filename": "snapshots.db",
-     "dir": "context", "used_by": ["time_travel", "triage"]},
     {"id": "db_models", "label": "Model Roles Config", "filename": "models_registry.json",
      "dir": "", "used_by": ["model_hub", "core", "prompt"]},
 ]
@@ -369,11 +369,23 @@ def get_subsystem_nodes() -> list[SubsystemNode]:
         feeds=["core", "retrieval"],
         uses_storage=["db_memory"],
     ))
+    fuse_alive = os.path.ismount(os.path.expanduser("~/semantic"))
+    # Fallback: check if the fuse process is at least running
+    if not fuse_alive:
+        try:
+            import subprocess
+            result = subprocess.run(["pgrep", "-f", "anion_fuse.py"], capture_output=True, timeout=2)
+            fuse_alive = result.returncode == 0
+        except Exception:
+            pass
     nodes.append(SubsystemNode(
         id="semantic_fs", label="Semantic FS", region="memory",
-        status="active" if daemon_alive else "idle",
+        status="active" if fuse_alive else "idle",
+        health_pct=100 if fuse_alive else 50,
+        error_reason="" if fuse_alive else "FUSE not mounted (optional)",
+        recovery_action="",
         feeds=["threads"],
-        uses_storage=["db_semantic"],
+        uses_storage=[],
     ))
     ev_label, ev_ago = _last_event_for("thread")
     nodes.append(SubsystemNode(
@@ -381,19 +393,19 @@ def get_subsystem_nodes() -> list[SubsystemNode]:
         status="active" if daemon_alive else "idle",
         last_event=ev_label, last_event_ago=ev_ago,
         feeds=["memory_db", "suggestions"],
-        uses_storage=["db_threads"],
+        uses_storage=["db_events"],
     ))
     nodes.append(SubsystemNode(
         id="retrieval", label="Retrieval", region="memory",
         status="active" if daemon_alive else "idle",
         feeds=["core"],
-        uses_storage=["db_memory", "db_semantic"],
+        uses_storage=["db_memory", "db_events"],
     ))
     nodes.append(SubsystemNode(
         id="audit", label="Thread Audit", region="memory",
         status="active" if daemon_alive else "idle",
         feeds=["threads"],
-        uses_storage=["db_threads"],
+        uses_storage=["db_audit"],
     ))
 
     # ACTION
@@ -416,7 +428,7 @@ def get_subsystem_nodes() -> list[SubsystemNode]:
         id="time_travel", label="Time Travel", region="action",
         status="active" if daemon_alive else "idle",
         feeds=[],
-        uses_storage=["db_snapshots"],
+        uses_storage=["db_events"],
     ))
     nodes.append(SubsystemNode(
         id="res_control", label="Resource Control", region="action",
@@ -435,10 +447,18 @@ def get_subsystem_nodes() -> list[SubsystemNode]:
         status="active" if daemon_alive else "idle",
         feeds=["intent"],
     ))
+    sync_alive = os.path.exists(os.path.expanduser("~/.anion/sync"))
+    # Also check if the cross-device timeline DB exists as a secondary signal
+    if not sync_alive:
+        sync_alive = os.path.exists(os.path.expanduser("~/.anion/cross_device_timeline.db"))
     nodes.append(SubsystemNode(
         id="cross_device", label="Cross-device", region="halo",
-        status="active" if daemon_alive else "idle",
+        status="active" if sync_alive else "idle",
+        health_pct=100 if sync_alive else 50,
+        error_reason="",
+        recovery_action="",
         feeds=["desktop"],
+        uses_storage=["db_timeline"],
     ))
     nodes.append(SubsystemNode(
         id="nudges", label="Nudges", region="halo",

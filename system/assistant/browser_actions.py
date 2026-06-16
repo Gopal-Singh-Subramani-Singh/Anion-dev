@@ -152,6 +152,7 @@ class BrowserActionEngine:
         self,
         query: str,
         platform: str = "youtube",
+        launch_browser: bool = True,
     ) -> dict[str, Any]:
         """Play the first matching video for ``query`` on ``platform``.
 
@@ -184,7 +185,7 @@ class BrowserActionEngine:
             )
             played = False
 
-        rc = self._safe_open(url)
+        rc = self._safe_open(url) if launch_browser else 0
         if rc != 0:
             return {
                 "ok": False,
@@ -249,7 +250,8 @@ class BrowserActionEngine:
             )
             with urllib.request.urlopen(req, timeout=4) as resp:  # noqa: S310 — we built the URL
                 html = resp.read().decode("utf-8", errors="replace")
-            m = re.search(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
+            # Target 'videoRenderer' to ensure we grab an actual search result, not a channel or metadata ID.
+            m = re.search(r'"videoRenderer":\s*\{\s*"videoId":\s*"([a-zA-Z0-9_-]{11})"', html)
             if not m:
                 return None
             return (

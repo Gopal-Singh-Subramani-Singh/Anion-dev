@@ -35,7 +35,7 @@ from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
 
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 try:
     from anion_ct import EventLogger
 except ImportError:
@@ -52,7 +52,7 @@ import sys
 
 # Define the script's directory *first*, so we can always use it
 try:
-    script_dir = os.path.dirname(os.path.abspath(__file__))
+    script_dir = os.path.dirname(os.path.realpath(__file__))
 except NameError:
     script_dir = os.path.abspath('.') # Fallback for interactive/other modes
 
@@ -1161,10 +1161,10 @@ def sh(
 ) -> dict[str, Any]:
     t0 = time.time()
     try:
-        import shlex
         proc = subprocess.run(
-            shlex.split(command),
-            shell=False,
+            command,
+            shell=True,
+            executable="/bin/bash",
             check=False,
             cwd=cwd,
             env=env,
@@ -1192,7 +1192,8 @@ def sh(
 
 
 def have(cmd: str) -> bool:
-    return sh(f"command -v {cmd} >/dev/null 2>&1")["returncode"] == 0
+    import shutil
+    return shutil.which(cmd) is not None
 
 def distro() -> str:
     try:
@@ -1220,7 +1221,12 @@ def ollama_generate(prompt: str, model: str, images: list = None) -> str:
 
     try:
         resp = requests.post(GENERATE_ENDPOINT, json=payload, timeout=None)
-        resp.raise_for_status()
+        if resp.status_code != 200:
+            try:
+                err_msg = resp.json().get("error", resp.text)
+            except Exception:
+                err_msg = resp.text
+            return f"__ERR_AI__: {err_msg}"
         data = resp.json()
         return data.get("response", "").strip()
     except Exception as e:
