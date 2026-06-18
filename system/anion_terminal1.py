@@ -11,12 +11,38 @@ import json
 import mimetypes
 import multiprocessing as mp
 import os
+import site
+import sys
+
+# --- START VENV & PATH AUTO-ACTIVATION ---
+# Define the script's directory *first*, so we can always use it
+try:
+    script_dir = os.path.dirname(os.path.realpath(__file__))
+except NameError:
+    script_dir = os.path.abspath('.') # Fallback for interactive/other modes
+
+# 1. Add the script's own directory to the path (fixes anion_ct import)
+if script_dir not in sys.path:
+    sys.path.append(script_dir)
+
+# 2. Check if we need to activate the venv
+if sys.prefix == sys.base_prefix:
+    # We are NOT in a venv. We need to find and activate it.
+    venv_dir = os.path.join(script_dir, '.venv')
+
+    # Build the path to site-packages
+    py_version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    site_packages = os.path.join(venv_dir, 'lib', py_version, 'site-packages')
+
+    if os.path.isdir(site_packages):
+        # Add the venv's site-packages to the path
+        site.addsitedir(site_packages)
+# --- END VENV & PATH AUTO-ACTIVATION ---
 import pathlib
 import re
 import shutil
 import signal
 import subprocess
-import sys
 import time
 import traceback
 from datetime import datetime, timezone
@@ -45,37 +71,7 @@ try:
     from aniond_client import AnionDLoggerAdapter
 except Exception:
     AnionDLoggerAdapter = None
-# --- START VENV & PATH AUTO-ACTIVATION ---
-import os
-import site
-import sys
-
-# Define the script's directory *first*, so we can always use it
-try:
-    script_dir = os.path.dirname(os.path.realpath(__file__))
-except NameError:
-    script_dir = os.path.abspath('.') # Fallback for interactive/other modes
-
-# 1. Add the script's own directory to the path (fixes anion_ct import)
-if script_dir not in sys.path:
-    sys.path.append(script_dir)
-
-# 2. Check if we need to activate the venv
-if sys.prefix == sys.base_prefix:
-    # We are NOT in a venv. We need to find and activate it.
-    venv_dir = os.path.join(script_dir, '.venv')
-
-    # Build the path to site-packages
-    py_version = f"python{sys.version_info.major}.{sys.version_info.minor}"
-    site_packages = os.path.join(venv_dir, 'lib', py_version, 'site-packages')
-
-    if os.path.isdir(site_packages):
-        # Add the venv's site-packages to the path
-        site.addsitedir(site_packages)
-        print(f"Auto-activating venv: {venv_dir}")
-    else:
-        print(f"WARNING: Could not find venv site-packages at: {site_packages}")
-# --- END VENV & PATH AUTO-ACTIVATION ---
+# (venv activation moved to top)
 PLUGINS_DIR = Path(os.path.expanduser("~/.anion_plugins"))
 PLUGINS_DIR.mkdir(parents=True, exist_ok=True)
 PLUGINS_CONFIG = PLUGINS_DIR / "config.json"

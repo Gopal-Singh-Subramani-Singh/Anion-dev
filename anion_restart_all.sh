@@ -14,7 +14,23 @@ pkill -f "anion_agentd.py" || true
 pkill -f "anion_ct.py" || true
 pkill -f "anion_semantic.py" || true
 pkill -f "anion_fs_watch.py" || true
-pkill -f "anion_search.py" || true
+pkill -f "anion_search_dbus.py" || true
+pkill -f "anion_ctx.py" || true
+pkill -f "anion_workspace.py" || true
+pkill -f "anion_triage.py" || true
+pkill -f "anion_intent.py" || true
+pkill -f "anion_coordinator.py" || true
+pkill -f "anion_devices.py" || true
+pkill -f "anion_clipboard_sync.py" || true
+pkill -f "anion_snapshots.py" || true
+pkill -f "anion_memory.py" || true
+pkill -f "anion_assistant.py" || true
+pkill -f "anion_graph.py" || true
+pkill -f "anion_sync.py" || true
+pkill -f "anion_qos.py" || true
+pkill -f "anion_awareness.py" || true
+pkill -f "anion_embed.py" || true
+pkill -f "anion_extract.py" || true
 # Also kill .pyc variants (installed system)
 pkill -f "aniond.pyc" || true
 pkill -f "anion_http_bridge.pyc" || true
@@ -23,7 +39,23 @@ pkill -f "anion_agentd.pyc" || true
 pkill -f "anion_ct.pyc" || true
 pkill -f "anion_semantic.pyc" || true
 pkill -f "anion_fs_watch.pyc" || true
-pkill -f "anion_search.pyc" || true
+pkill -f "anion_search_dbus.pyc" || true
+pkill -f "anion_ctx.pyc" || true
+pkill -f "anion_workspace.pyc" || true
+pkill -f "anion_triage.pyc" || true
+pkill -f "anion_intent.pyc" || true
+pkill -f "anion_coordinator.pyc" || true
+pkill -f "anion_devices.pyc" || true
+pkill -f "anion_clipboard_sync.pyc" || true
+pkill -f "anion_snapshots.pyc" || true
+pkill -f "anion_memory.pyc" || true
+pkill -f "anion_assistant.pyc" || true
+pkill -f "anion_graph.pyc" || true
+pkill -f "anion_sync.pyc" || true
+pkill -f "anion_qos.pyc" || true
+pkill -f "anion_awareness.pyc" || true
+pkill -f "anion_embed.pyc" || true
+pkill -f "anion_extract.pyc" || true
 sleep 1
 
 # Resolve paths — auto-detect dev vs installed
@@ -78,15 +110,38 @@ echo " -> Starting Semantic FUSE Mount..."
 fusermount -u "$HOME/semantic" 2>/dev/null || true
 nohup "$VENV_PYTHON" "$BASE_DIR/anion_fuse${EXT}" "$HOME/semantic" > /dev/null 2>&1 &
 
-# 5. Start Semantic Indexer (Thread Engine)
-echo " -> Starting Semantic Indexer..."
+# 6. Start Semantic Engine (Phase 6)
+echo " -> Starting Semantic Indexer, Extractor, and Embedder..."
 nohup "$VENV_PYTHON" "$BASE_DIR/anion_semantic${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_extract${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_embed${EXT}" > /dev/null 2>&1 &
 
-# 6. Start FS Watcher
+# 6b. Start File Watcher (Phase 12)
 echo " -> Starting FS Watcher..."
 nohup "$VENV_PYTHON" "$BASE_DIR/anion_fs_watch${EXT}" > /dev/null 2>&1 &
 
-# 7. Fix permissions for terminal
+# 7. Start D-Bus Microservices (Phase 8A)
+echo " -> Starting D-Bus Microservices (Workspace, Triage, Intent, etc.)..."
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_search_dbus${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_workspace${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_triage${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_intent${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_coordinator${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_devices${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_clipboard_sync${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_snapshots${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_memory${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_assistant${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_graph${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_sync${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_qos${EXT}" > /dev/null 2>&1 &
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_awareness${EXT}" > /dev/null 2>&1 &
+
+# 8. Start Extended Context Engine
+echo " -> Starting Extended Context Engine..."
+nohup "$VENV_PYTHON" "$BASE_DIR/anion_ctx${EXT}" > "$LOG_DIR/anion_ctx.log" 2>&1 &
+
+# 9. Fix permissions for terminal
 if [ -f "$BASE_DIR/anion_terminal1${EXT}" ]; then
     chmod +x "$BASE_DIR/anion_terminal1${EXT}"
 fi

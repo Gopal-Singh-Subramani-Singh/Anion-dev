@@ -1745,17 +1745,38 @@ class EventLogger:
                         """
                     )
                     cur.execute("CREATE INDEX IF NOT EXISTS idx_nudge_actions_pending ON nudge_actions(executed_at);")
-
                     cur.execute("CREATE INDEX IF NOT EXISTS idx_events_ts ON events(timestamp);")
                     cur.execute("CREATE INDEX IF NOT EXISTS idx_events_source ON events(source);")
                     # Optional FTS for event + metadata
                     with contextlib.suppress(sqlite3.OperationalError):
                         cur.execute(
                             """
-                            CREATE VIRTUAL TABLE events_fts USING fts5(
+                            CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
                                 event, metadata,
                                 content='events', content_rowid='id'
                             );
+                            """
+                        )
+                        cur.execute(
+                            """
+                            CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
+                                INSERT INTO events_fts(rowid, event, metadata) VALUES (new.id, new.event, new.metadata);
+                            END;
+                            """
+                        )
+                        cur.execute(
+                            """
+                            CREATE TRIGGER IF NOT EXISTS events_ad AFTER DELETE ON events BEGIN
+                                INSERT INTO events_fts(events_fts, rowid, event, metadata) VALUES ('delete', old.id, old.event, old.metadata);
+                            END;
+                            """
+                        )
+                        cur.execute(
+                            """
+                            CREATE TRIGGER IF NOT EXISTS events_au AFTER UPDATE ON events BEGIN
+                                INSERT INTO events_fts(events_fts, rowid, event, metadata) VALUES ('delete', old.id, old.event, old.metadata);
+                                INSERT INTO events_fts(rowid, event, metadata) VALUES (new.id, new.event, new.metadata);
+                            END;
                             """
                         )
                     # Phase-2 summaries table
@@ -2634,11 +2655,6 @@ class EventLogger:
                             ev.net_out,
                         ),
                     )
-                    with contextlib.suppress(sqlite3.OperationalError):
-                        cur.execute(
-                            "INSERT INTO events_fts(rowid, event, metadata) VALUES (last_insert_rowid(), ?, ?)",
-                            (ev.event, json.dumps(ev.metadata, ensure_ascii=False)),
-                        )
                     self._conn.commit()
                 return
             except sqlite3.OperationalError as e:
@@ -3372,7 +3388,10 @@ def _clean_summary_output(text: str, ctx: str) -> str:
 
     return "\n".join(bullets[:6])
 
-import yaml
+try:
+    import yaml
+except ImportError:
+    yaml = None
 
 _RULES_PATH = Path.home() / ".anion" / "context" / "rules.yaml"
 

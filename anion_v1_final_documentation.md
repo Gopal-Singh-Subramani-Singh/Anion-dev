@@ -11,7 +11,7 @@ Anion is an advanced AI desktop operating layer.
 **System Type:** Hybrid AI Desktop Shell / Voice Assistant.
 **Target User:** Power users, developers, and knowledge workers running Linux.
 **Platform:** Linux-focused. The backend relies heavily on `systemctl --user`, FUSE mounts, and Linux window managers (Sway, i3, X11 via `wmctrl`/`xdotool`). The UI is packaged via Electron-Builder (AppImage).
-**v1 Completion Status:** Implemented local processing, agentic voice assistant (ARIA), cross-device E2E encrypted sync, persistent memory, and live system context integration. The UI is bound to real-time backend states, decoupling it from mock data. The system is ready for beta/release-candidate (RC) usage.
+**v1 Completion Status:** Implemented local processing, agentic voice assistant (ARIA), cross-device E2E encrypted sync, persistent memory, and live system context integration. All previously dormant daemon modules (pub/sub message bus, crash recovery engine, semantic ranker, and NaCl cross-device dataplane) have been successfully integrated. The UI is bound to real-time backend states, decoupling it from mock data. The system is ready for beta/release-candidate (RC) usage.
 
 ## 3. Repository Map
 
@@ -36,7 +36,8 @@ Anion operates on a client-server architecture running entirely on `localhost`:
 - **Context & Memory Engine (`anion_memory_engine.py`, `anion_semantic.py`)**: Backed by SQLite (in WAL mode). It continuously captures filesystem events (`anion_fs.py`, FUSE) and system observability.
 - **Desktop State Manager (`anion_desktop.py`)**: A wrapper around `swaymsg`, `i3-msg`, `wmctrl`, and `xdotool` to fetch live window focus, geometry, and workspaces, securely exposing this to the LLM.
 - **Agentic Action System (`assistant/aria_agentic.py`)**: A bounded ReAct loop powered by Ollama. It decides whether to route requests to cloud or local models based on privacy gates, and can execute tools from a strict `TOOL_ALLOWLIST`.
-- **Cross-Device Sync (`anion_cross_device_pair.py`, `anion_cross_device_crypto.py`)**: A custom UDP discovery and encrypted peer-to-peer payload system (using NaCl Curve25519).
+- **System Orchestration (`anion_message_bus.py`, `anion_recovery.py`)**: An in-process pub/sub event bus replacing manual SQLite polling, coupled with a Recovery Engine that periodically captures state checkpoints for crash resilience.
+- **Cross-Device Sync (`anion_cross_device_pair.py`, `anion_cross_device_crypto.py`, `anion_cross_device_dataplane.py`)**: A custom UDP discovery and encrypted peer-to-peer payload system (using NaCl Curve25519) enabling encrypted state transfer across devices.
 - **Feature Activation Engine (`assistant/activation.py`)**: Orchestrates when UI features surface, refining policies based on user feedback loops.
 - **UI Layer (`ui/anion-shell`)**: Built on Electron and Vite (React). Visualizes the system via dynamic components.
 
@@ -81,6 +82,7 @@ Based on repository evidence, ARIA is **agentic**, but within a "sandbox-lite" f
 
 ### Assistant & ARIA
 - **Agentic Tool Calling**: 22 strictly defined tools with capability gating. (Complete)
+- **Unified Semantic Ranking**: D-Bus search responses are deterministically re-ranked using a 7-factor engine (semantic sim, keywords, recency, workspace fit). (Complete - `semantic_ranker.py`)
 - **Token Streaming**: Real-time text chunking over SSE. (Complete)
 - **Dynamic Suggestions v2**: Context-aware UI nudges. (Complete)
 
@@ -101,7 +103,8 @@ Based on repository evidence, ARIA is **agentic**, but within a "sandbox-lite" f
 7. **Phase LIVE-UI**: UI bound 100% to real-time backend states.
 8. **Phase R**: Feature Activation Engine introduced to suppress unhelpful summaries/nudges.
 9. **UI Hardening**: Transitioned the app landing page to the ARIA dashboard, implemented Media widget integrations, dynamic continuity context, fixed ANSI log corruption, and handled absent Vision configurations gracefully.
-10. **Final Hardening**: Soak tests, DAST, `anion test gate` packaging checks.
+10. **System Wiring & DB Integrity**: Rebuilt FTS5 inverted indexes using SQLite triggers, prevented locking contention by enabling WAL mode globally, and wired all dormant daemons (Pub/Sub message bus, recovery engine, canonical paths, semantic ranker, and NaCl encrypted dataplane).
+11. **Final Hardening**: Soak tests, DAST, `anion test gate` packaging checks.
 
 ## 9. Detours and Final Decisions
 

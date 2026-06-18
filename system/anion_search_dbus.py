@@ -7,6 +7,14 @@ from anion_vector_db import VectorDBLayer
 from gi.repository import GLib
 from pydbus import SessionBus
 
+# Phase S: Unified semantic ranking
+try:
+    from semantic_ranker import SemanticRanker
+    HAS_RANKER = True
+except ImportError:
+    HAS_RANKER = False
+    SemanticRanker = None
+
 
 class AnionSearchService:
     """
@@ -29,6 +37,7 @@ class AnionSearchService:
         self.logger = EventLogger()
         self.vdb = VectorDBLayer(self.logger)
         self.embedder = Embedder()
+        self.ranker = SemanticRanker() if HAS_RANKER else None
 
         # Cache: keyed by (op, query, limit) -> (timestamp, result_str)
         self.cache = {}
@@ -90,6 +99,22 @@ class AnionSearchService:
                 hits.sort(key=lambda x: x.get("score", 0), reverse=True)
         except Exception:
             pass  # Workspace service not available, skip boost
+        # Phase S: Apply unified semantic ranker for deterministic scoring
+        if self.ranker and hits:
+            try:
+                # Enrich hits with fields the ranker expects
+                for h in hits:
+                    h.setdefault("semantic_sim", h.get("score", 0))
+                    h.setdefault("canonical_path", h.get("path", ""))
+                    h.setdefault("last_modified", h.get("mtime", 0))
+                    h.setdefault("summary", h.get("snippet", ""))
+                hits = self.ranker.rank(hits, query=query, k=limit)
+                # Map rank_score back to score for downstream consumers
+                for h in hits:
+                    if "rank_score" in h:
+                        h["score"] = h["rank_score"]
+            except Exception:
+                pass  # Fall back to vector-only ordering
 
         res_str = json.dumps(hits)
 
@@ -101,7 +126,8 @@ class AnionSearchService:
             "subsystem": "dbus_search",
             "query": query,
             "latency_ms": latency,
-            "result_count": len(hits)
+            "result_count": len(hits),
+            "ranker_active": self.ranker is not None,
         })
         return res_str
 

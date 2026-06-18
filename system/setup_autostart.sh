@@ -125,11 +125,28 @@ fi
 
 # Supporting services (anion.target)
 add_service "anion-agentd"      "Anion Background Agent"          "${VENV_PY} ${SYSTEM_DIR}/anion_agentd.py"           "aniond.service" "" "always"     "anion.target" "ANION_AGENT_IDLE_SECS=25 ANION_AGENT_MIN_TICK=30 ANION_AGENT_POLL_SECS=5"
-add_service "anion-ct"          "Anion Context Engine"            "${VENV_PY} ${SYSTEM_DIR}/anion_ct.py serve"         "network.target" "" "on-failure" "anion.target" ""
-add_service "anion-fs-watch"    "Anion Filesystem Watcher"        "${VENV_PY} ${SYSTEM_DIR}/anion_fs_watch.py"         "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-ctx"         "Anion Extended Context Engine"   "${VENV_PY} ${SYSTEM_DIR}/anion_ctx.py"              "network.target" "" "on-failure" "anion.target" ""
+add_service "anion-semantic"    "Anion Semantic Indexer"          "${VENV_PY} ${SYSTEM_DIR}/anion_semantic.py"         "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-extract"     "Anion Semantic Text Extractor"   "${VENV_PY} ${SYSTEM_DIR}/anion_extract.py"          "anion-semantic.service" "" "always" "anion.target" ""
+add_service "anion-embed"       "Anion Semantic Embedder"         "${VENV_PY} ${SYSTEM_DIR}/anion_embed.py"            "anion-extract.service" "" "always" "anion.target" ""
+add_service "anion-fswatch"     "Anion FS Watcher"                "${VENV_PY} ${SYSTEM_DIR}/anion_fs_watch.py"         "aniond.service" "" "always"     "anion.target" ""
 add_service "anion-search"      "Anion D-Bus Search API"          "${VENV_PY} ${SYSTEM_DIR}/anion_search_dbus.py"      "aniond.service" "" "always"     "anion.target" ""
 add_service "anion-fuse"        "Anion Semantic FUSE Filesystem"  "${VENV_PY} ${SYSTEM_DIR}/anion_fuse.py $HOME/semantic" "anion-search.service" "" "on-failure" "anion.target" ""
-add_service "anion-semantic"    "Anion Semantic Indexer"          "${VENV_PY} ${SYSTEM_DIR}/anion_semantic.py"         "aniond.service" "" "on-failure" "anion.target" ""
+
+# DBus Microservices (Phase 8A)
+add_service "anion-workspace"   "Anion D-Bus Workspace API"       "${VENV_PY} ${SYSTEM_DIR}/anion_workspace.py"        "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-triage"      "Anion D-Bus Triage API"          "${VENV_PY} ${SYSTEM_DIR}/anion_triage.py"           "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-intent"      "Anion D-Bus Intent API"          "${VENV_PY} ${SYSTEM_DIR}/anion_intent.py"           "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-coordinator" "Anion D-Bus Coordinator API"     "${VENV_PY} ${SYSTEM_DIR}/anion_coordinator.py"      "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-devices"     "Anion D-Bus Devices API"         "${VENV_PY} ${SYSTEM_DIR}/anion_devices.py"          "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-clipboard-sync" "Anion D-Bus Clipboard Sync"   "${VENV_PY} ${SYSTEM_DIR}/anion_clipboard_sync.py"   "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-snapshots"   "Anion D-Bus Snapshots API"       "${VENV_PY} ${SYSTEM_DIR}/anion_snapshots.py"        "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-memory"      "Anion D-Bus Memory API"          "${VENV_PY} ${SYSTEM_DIR}/anion_memory.py"           "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-assistant"   "Anion D-Bus Assistant API"       "${VENV_PY} ${SYSTEM_DIR}/anion_assistant.py"        "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-graph"       "Anion D-Bus Graph API"           "${VENV_PY} ${SYSTEM_DIR}/anion_graph.py"            "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-sync"        "Anion D-Bus Sync API"            "${VENV_PY} ${SYSTEM_DIR}/anion_sync.py"             "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-qos"         "Anion D-Bus QoS API"             "${VENV_PY} ${SYSTEM_DIR}/anion_qos.py"              "aniond.service" "" "always"     "anion.target" ""
+add_service "anion-awareness"   "Anion Awareness Engine"          "${VENV_PY} ${SYSTEM_DIR}/anion_awareness.py"        "aniond.service" "" "always"     "anion.target" ""
 
 # ─── Diagnose phase ───────────────────────────────────────────────────
 step "Phase 1 — Diagnose"

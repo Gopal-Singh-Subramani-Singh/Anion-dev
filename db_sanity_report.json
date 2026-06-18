@@ -11,6 +11,36 @@
       "schema_version": 1
     },
     {
+      "path": "/home/aniondev/.anion/snapshots/2026-06-16_23-21-28_workspace_384ae0ed/anion/aria/data/aria.sqlite",
+      "size": 57344,
+      "last_modified": "2026-06-02T17:51:06.511558",
+      "tables": [
+        "memories",
+        "sqlite_sequence",
+        "memories_fts",
+        "memories_fts_data",
+        "memories_fts_idx",
+        "memories_fts_docsize",
+        "memories_fts_config",
+        "conversation_turns",
+        "tasks",
+        "notes",
+        "action_log"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 0
+    },
+    {
+      "path": "/home/aniondev/.anion/audit.db",
+      "size": 8192,
+      "last_modified": "2026-06-13T02:30:40.898537",
+      "tables": [
+        "audit_chain"
+      ],
+      "journal_mode": "wal",
+      "schema_version": 1
+    },
+    {
       "path": "/home/aniondev/.anion/cross_device_timeline.db",
       "size": 24576,
       "last_modified": "2026-06-13T02:02:53.841283",
@@ -38,27 +68,9 @@
       "schema_version": 1
     },
     {
-      "path": "/home/aniondev/.anion/audit.db",
-      "size": 8192,
-      "last_modified": "2026-06-13T02:30:40.898537",
-      "tables": [
-        "audit_chain"
-      ],
-      "journal_mode": "wal",
-      "schema_version": 1
-    },
-    {
-      "path": "/home/aniondev/.anion/anion_semantic.db",
-      "size": 0,
-      "last_modified": "2026-06-13T23:02:44.744945",
-      "tables": [],
-      "journal_mode": "unknown",
-      "schema_version": "unknown"
-    },
-    {
       "path": "/home/aniondev/.anion/context/events.db",
-      "size": 35229696,
-      "last_modified": "2026-06-14T00:23:06.535128",
+      "size": 187043840,
+      "last_modified": "2026-06-16T16:26:18.776066",
       "tables": [
         "events",
         "sqlite_sequence",
@@ -116,22 +128,71 @@
       ],
       "journal_mode": "wal",
       "schema_version": 1
+    },
+    {
+      "path": "/home/aniondev/.anion/anion.db",
+      "size": 36864,
+      "last_modified": "2026-06-16T16:21:34.706639",
+      "tables": [
+        "triage_scans",
+        "sqlite_sequence",
+        "triage_file_cache",
+        "triage_actions",
+        "snapshots",
+        "time_travel_snapshots"
+      ],
+      "journal_mode": "delete",
+      "schema_version": 0
     }
   ],
   "issues": [
     {
       "severity": "critical",
-      "store": "/home/aniondev/.anion/anion_semantic.db",
-      "issue": "zero-byte DB",
+      "store": "/home/aniondev/.anion/context/events.db",
+      "issue": "quick_check failed: [('malformed inverted index for FTS5 table main.events_fts',)]",
+      "repair_available": false,
+      "repair_action": null,
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/anion.db",
+      "issue": "WAL mode not enabled (current: delete)",
       "repair_available": true,
-      "repair_action": "DELETE_ZERO_BYTE_DB",
-      "destructive": true
+      "repair_action": "ENABLE_WAL",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/snapshots/2026-06-16_23-21-28_workspace_384ae0ed/anion/aria/data/aria.sqlite",
+      "issue": "missing schema versioning (user_version=0, no schema_migrations)",
+      "repair_available": true,
+      "repair_action": "SET_SCHEMA_VERSION_1",
+      "destructive": false
+    },
+    {
+      "severity": "warning",
+      "store": "/home/aniondev/.anion/anion.db",
+      "issue": "missing schema versioning (user_version=0, no schema_migrations)",
+      "repair_available": true,
+      "repair_action": "SET_SCHEMA_VERSION_1",
+      "destructive": false
     }
   ],
   "repairs_applied": [
     {
-      "store": "/home/aniondev/.anion/anion_semantic.db",
-      "action": "DELETE_ZERO_BYTE_DB",
+      "store": "/home/aniondev/.anion/anion.db",
+      "action": "ENABLE_WAL",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/snapshots/2026-06-16_23-21-28_workspace_384ae0ed/anion/aria/data/aria.sqlite",
+      "action": "SET_SCHEMA_VERSION_1",
+      "status": "success"
+    },
+    {
+      "store": "/home/aniondev/.anion/anion.db",
+      "action": "SET_SCHEMA_VERSION_1",
       "status": "success"
     }
   ],

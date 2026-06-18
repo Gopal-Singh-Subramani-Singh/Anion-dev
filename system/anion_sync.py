@@ -32,6 +32,16 @@ from pydbus.generic import signal
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from anion_ct import EventLogger
 
+# Phase Cx-D: Cross-device encrypted data plane
+try:
+    from anion_cross_device_crypto import KeyStore
+    from anion_cross_device_dataplane import DataPlane
+    HAS_DATAPLANE = True
+except ImportError:
+    HAS_DATAPLANE = False
+    DataPlane = None
+    KeyStore = None
+
 
 def _iso_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -96,6 +106,16 @@ class SyncEngine:
         self.bus = bus
         self._config_path = config_path or SYNC_CONFIG_PATH
         self.config = self._load_config()
+        # Phase Cx-D: Initialize data plane for encrypted cross-device state transfer
+        self._dataplane = None
+        if HAS_DATAPLANE:
+            try:
+                keystore = KeyStore()
+                self._dataplane = DataPlane(self, keystore, device_id=self._get_local_device_id())
+                self.logger.log_event("system", "sync.dataplane_init", {"status": "ok"})
+            except Exception as e:
+                self.logger.log_event("system", "sync.dataplane_init", {"status": "failed", "error": str(e)})
+                self._dataplane = None
 
     def _load_config(self) -> dict:
         defaults = {cat: False for cat in SYNC_CATEGORIES}
@@ -807,6 +827,75 @@ class SyncEngine:
             "device_id": device_id, "category": category,
         })
         return {"ok": True, "device_id": device_id, "category": category}
+
+    # ── DataPlane helpers ──
+
+    def _get_local_device_id(self) -> str:
+        """Get local device ID for dataplane envelope addressing."""
+        try:
+            with self.logger._lock:
+                cur = self.logger._conn.cursor()
+                cur.execute("SELECT device_id FROM devices WHERE is_local=1 LIMIT 1")
+                row = cur.fetchone()
+                if row:
+                    return row["device_id"]
+        except Exception:
+            pass
+        import socket
+        return socket.gethostname()
+
+    def export_state_items(self) -> list:
+        """Export all enabled sync category state for dataplane transfer."""
+        items = []
+        for cat in SYNC_CATEGORIES:
+            if self.is_category_enabled(cat):
+                payload = self.prepare_sync_payload(cat)
+                if "error" not in payload:
+                    items.append(payload)
+        return items
+
+    def apply_state_items(self, items: list) -> dict:
+        """Apply incoming state items from dataplane. Returns summary."""
+        applied = 0
+        skipped = 0
+        for item in items:
+            cat = item.get("category", "")
+            data = item.get("data", {})
+            if not cat or cat not in SYNC_CATEGORIES:
+                skipped += 1
+                continue
+            try:
+                data_str = json.dumps(data) if not isinstance(data, str) else data
+                result = self.receive_sync_payload("dataplane", cat, data_str)
+                if result.get("ok"):
+                    applied += 1
+                else:
+                    skipped += 1
+            except Exception:
+                skipped += 1
+        return {"applied": applied, "skipped": skipped}
+
+    def push_encrypted_state(self, peer_id: str) -> dict:
+        """Push encrypted state to a peer via the dataplane."""
+        if not self._dataplane:
+            return {"ok": False, "error": "Dataplane not available"}
+        frame = self._dataplane.push_frame(peer_id)
+        if frame is None:
+            return {"ok": False, "error": "Encryption channel not ready for peer"}
+        self.logger.log_event("system", "sync.dataplane_pushed", {"peer_id": peer_id})
+        return {"ok": True, "peer_id": peer_id, "frame": frame}
+
+    def receive_encrypted_state(self, frame: dict) -> dict:
+        """Receive and apply an encrypted state frame from a peer."""
+        if not self._dataplane:
+            return {"ok": False, "error": "Dataplane not available"}
+        result = self._dataplane.receive_frame(frame)
+        self.logger.log_event("system", "sync.dataplane_received", {
+            "ok": result.get("ok", False),
+            "from": result.get("from", "unknown"),
+            "applied": result.get("applied", 0),
+        })
+        return result
 
 
 class AnionSyncService:

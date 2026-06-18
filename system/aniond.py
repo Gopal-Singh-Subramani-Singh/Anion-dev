@@ -52,6 +52,30 @@ except ImportError:
     ContinuityEngine = None
     MemoryRetrieval = None
 
+# Phase M: In-process message bus for reactive inter-agent coordination
+try:
+    from anion_message_bus import get_bus as get_message_bus
+    HAS_MESSAGE_BUS = True
+except ImportError:
+    HAS_MESSAGE_BUS = False
+    get_message_bus = None
+
+# Phase R: Recovery engine for control-plane state checkpointing
+try:
+    from anion_recovery import RecoveryEngine
+    HAS_RECOVERY = True
+except ImportError:
+    HAS_RECOVERY = False
+    RecoveryEngine = None
+
+# Phase P: Canonical path resolution
+try:
+    from anion_paths import AnionPaths
+    HAS_PATHS = True
+except ImportError:
+    HAS_PATHS = False
+    AnionPaths = None
+
 
 DEFAULT_SOCKET = os.path.expanduser("~/.anion/aniond.sock")
 DEFAULT_DB = os.path.expanduser("~/.anion/context/events.db")
@@ -73,6 +97,12 @@ _awareness_engine = None
 
 # Phase C: module-level continuity engine (initialized in main())
 _continuity_engine = None
+
+# Phase M: module-level message bus (initialized in main())
+_message_bus = None
+
+# Phase R: module-level recovery engine (initialized in main())
+_recovery_engine = None
 
 
 def _ensure_parent_dir(path: str) -> None:
@@ -1554,6 +1584,44 @@ def main() -> None:
         logger.log_event("system", "job_runner_init", {"status": "ok"})
     except Exception as e:
         logger.log_event("system", "job_runner_init", {"status": "failed", "error": str(e)})
+
+    # Phase M: Initialize global message bus
+    global _message_bus
+    if HAS_MESSAGE_BUS:
+        try:
+            _message_bus = get_message_bus()
+            # Publish system lifecycle events on the bus
+            _message_bus.publish("system.startup", {"pid": os.getpid(), "sock": sock_path})
+            logger.log_event("system", "message_bus_init", {"status": "ok", "replay_size": 256})
+        except Exception as e:
+            logger.log_event("system", "message_bus_init", {"status": "failed", "error": str(e)})
+            _message_bus = None
+
+    # Phase R: Initialize recovery engine with periodic checkpointing
+    global _recovery_engine
+    if HAS_RECOVERY:
+        try:
+            _recovery_engine = RecoveryEngine(logger)
+            # Capture initial state on startup
+            for scope in ("workspace", "plan", "context"):
+                _recovery_engine.capture_state(scope, metadata={"trigger": "startup"})
+            logger.log_event("system", "recovery_engine_init", {"status": "ok"})
+        except Exception as e:
+            logger.log_event("system", "recovery_engine_init", {"status": "failed", "error": str(e)})
+            _recovery_engine = None
+
+    # Phase P: Log canonical paths for diagnostics
+    if HAS_PATHS:
+        try:
+            mode = AnionPaths.get_mode()
+            logger.log_event("system", "paths_init", {
+                "mode": mode,
+                "install_root": str(AnionPaths.install_root()),
+                "data_dir": str(AnionPaths.data_dir()),
+                "semantic_mount": str(AnionPaths.semantic_mount()),
+            })
+        except Exception as e:
+            logger.log_event("system", "paths_init", {"status": "failed", "error": str(e)})
 
     # Optional: enable file feed (watchdog) so CT indexes files continuously
     if os.environ.get("ANION_FILE_FEED", "0") == "1":
