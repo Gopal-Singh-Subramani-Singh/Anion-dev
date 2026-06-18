@@ -983,6 +983,9 @@ class SemanticQueryEngine:
             fid = meta["file_id"]
             canon = meta["canonical_path"]
 
+            if canon.endswith(".pyc") or "__pycache__" in canon:
+                continue
+
             # Semantic score: compare query vector with file embedding
             file_vector = self._embeddings.get_file_vector(canon)
             if file_vector and len(file_vector) == len(query_vector):
@@ -1072,6 +1075,9 @@ class SemanticQueryEngine:
             if fid == source_fid:
                 continue  # Skip the source file itself
 
+            if meta["canonical_path"].endswith(".pyc") or "__pycache__" in meta["canonical_path"]:
+                continue
+
             file_vector = self._embeddings.get_file_vector(meta["canonical_path"])
             if file_vector and len(file_vector) == len(source_vector):
                 semantic_sim = max(0.0, _cosine_sim(source_vector, file_vector))
@@ -1150,6 +1156,9 @@ class SemanticQueryEngine:
             fid = meta["file_id"]
             if fid in ws_file_ids:
                 continue  # Skip files already in workspace
+
+            if meta["canonical_path"].endswith(".pyc") or "__pycache__" in meta["canonical_path"]:
+                continue
 
             # Score based on relationships to workspace files
             relation_score = 0.0

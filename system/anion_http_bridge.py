@@ -2003,6 +2003,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
             resp = daemon_call("preflight", {"plan_id": plan_id, "approve": False})
             self._json_response(resp)
 
+        elif path == "/api/semantic/search":
+            query = payload.get("query", "")
+            limit = int(payload.get("limit", 5))
+            if hasattr(_state, "semantic_system") and _state.semantic_system:
+                results = _state.semantic_system.search(query, k=limit)
+                self._json_response({"ok": True, "results": results})
+            else:
+                self._json_response({"ok": False, "error": "semantic system offline"}, 404)
+
         elif path == "/api/intent":
             text = payload.get("text", "")
             resp = daemon_call("intent_v1", {"text": text, "client": "tauri"})

@@ -2255,8 +2255,19 @@ class AnionShell:
 
     def banner(self):
         user = getpass.getuser()
-        printc(f"ANION — AI Shell (model: {self.model})", "cyan")
-        printc(f"Mode: {'BEGINNER' if self.beginner else 'POWER'}", "dim")
+        banner_text = r"""
+     █████╗  ███╗   ██╗ ██╗  ██████╗  ███╗   ██╗
+    ██╔══██╗ ████╗  ██║ ██║ ██╔═══██╗ ████╗  ██║
+    ███████║ ██╔██╗ ██║ ██║ ██║   ██║ ██╔██╗ ██║
+    ██╔══██║ ██║╚██╗██║ ██║ ██║   ██║ ██║╚██╗██║
+    ██║  ██║ ██║ ╚████║ ██║ ╚██████╔╝ ██║ ╚████║
+    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═╝  ╚═════╝  ╚═╝  ╚═══╝
+          < Local AI Layer for Linux >
+    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"""
+        printc(banner_text, "cyan")
+        printc(f"Model: {self.model} | Mode: {'BEGINNER' if self.beginner else 'POWER'}", "dim")
         # Phase T: show thread context
         if getattr(self, '_phaseT_enabled', False):
             try:

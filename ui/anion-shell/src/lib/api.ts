@@ -259,7 +259,7 @@ export async function recordFeedback(
     const json = await res.json();
     if (json.ok && action === "shown") return json.data?.event_id;
     return eventId || null;
-  } catch (e) {}
+  } catch (e) { }
   return null;
 }
 
@@ -633,18 +633,41 @@ export async function getActivity(): Promise<any[]> {
 
 // ─── Semantic Search — LIVE ───
 export async function semanticSearch(query: string): Promise<SemanticThread[]> {
-  const data = await apiPost<{ results?: any[] }>("/api/intent", { input: query, source: "search" }, {});
-  // Fallback: filter threads client-side
-  if (!data?.results) {
-    const threads = await getThreads();
-    const q = query.toLowerCase();
-    return threads.filter(t =>
-      t.name.toLowerCase().includes(q) ||
-      t.summary.toLowerCase().includes(q) ||
-      t.key_files.some(f => f.toLowerCase().includes(q))
-    );
+  try {
+    const data = await apiPost<{ results?: any[] }>("/api/semantic/search", { query, limit: 10 }, {});
+    if (data?.results && data.results.length > 0) {
+      return data.results
+        .filter((row: any) => {
+          const path = row.canonical_path || "";
+          return !path.endsWith(".pyc") && !path.includes("__pycache__");
+        })
+        .map((row: any) => ({
+          id: row.canonical_path || row.file_id || "file",
+          slug: row.file_id || "file",
+          name: row.canonical_path ? row.canonical_path.split('/').pop() : "File Result",
+          summary: row.summary || row.canonical_path || "",
+          workspace: "local",
+          status: "active",
+          key_files: row.canonical_path ? [row.canonical_path] : [],
+          linked_goals: [],
+          last_active: new Date().toISOString(),
+          confidence: row.score || 0.5
+        }));
+    }
+  } catch (e) {
+    console.warn("Semantic search API unavailable, falling back to client-side filtering", e);
   }
-  return (data.results || []).map(normalizeThread);
+
+  // Fallback: filter threads client-side
+  const threads = await getThreads();
+  const q = query.toLowerCase();
+  return threads.filter(t =>
+    t.name.toLowerCase().includes(q) ||
+    t.summary.toLowerCase().includes(q) ||
+    t.key_files.some(f => f.toLowerCase().includes(q))
+  ).filter(t => {
+    return !t.key_files.some(f => f.endsWith(".pyc") || f.includes("__pycache__"));
+  });
 }
 
 // ─── Cleanup API ───
@@ -838,7 +861,7 @@ export function streamCompanionChat(
               const parsed = JSON.parse(payload);
               if (parsed.text) onChunk(parsed.text);
               if (parsed.error && onError) onError(parsed.error);
-            } catch {}
+            } catch { }
           }
         }
       }
@@ -1260,7 +1283,7 @@ export function connectCrossDeviceEventStream(
         if (data && typeof data.kind === "string") {
           onEvent(data.kind, data.payload || {});
         }
-      } catch {}
+      } catch { }
     });
     return es;
   } catch {
